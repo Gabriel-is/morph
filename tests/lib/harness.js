@@ -67,13 +67,14 @@ async function freePort() {
 }
 
 /** Launch Morph off-screen and wait until its CDP endpoint answers. */
-export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false } = {}) {
+export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [] } = {}) {
   const port = await freePort();
   // ownProfile: let Morph create (and clean up) its own temp profile.
   const profile = ownProfile ? null : (profileDir ?? mkdtempSync(join(tmpdir(), 'morph-test-')));
   const keep = Boolean(profileDir);
   const args = [`--url=${url}`, `--cdp-port=${port}`];
   if (profile) args.push(`--profile-dir=${profile}`);
+  args.push(...extraArgs);
   const proc = spawn(morphBinary(), args, {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
