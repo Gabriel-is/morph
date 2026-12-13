@@ -40,7 +40,7 @@ target/debug/morph-mcp --cdp http://127.0.0.1:9222     # or MORPH_CDP=...
 Register it with an MCP client as a stdio server, e.g.
 `claude mcp add morph -- /path/to/morph/target/debug/morph-mcp --cdp http://127.0.0.1:9222`.
 
-Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(ref, option)`, `snapshot` (compact a11y tree with `ref=eN` per actionable element; see [docs/metrics.md](docs/metrics.md)).
+Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(ref, option)`, `snapshot`. Actions return a one-line digest plus only what changed since your last snapshot (`observe: diff|full|none`), and `snapshot {diff: true}` polls for async changes (compact a11y tree with `ref=eN` per actionable element; see [docs/metrics.md](docs/metrics.md)).
 
 ## Test
 

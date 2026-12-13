@@ -4,6 +4,7 @@
 
 mod actions;
 mod browser;
+mod diff;
 mod cdp;
 mod mcp;
 mod snapshot;

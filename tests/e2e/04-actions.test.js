@@ -88,5 +88,5 @@ test('stale and unknown refs are rejected with guidance', async (t) => {
   await mcp.tool('navigate', { url: site.url('hello.html') });
   const stale = await mcp.client.callTool({ name: 'click', arguments: { ref: btn } });
   assert.equal(stale.isError, true);
-  assert.match(stale.content[0].text, /page changed since the last snapshot/);
+  assert.match(stale.content[0].text, /page changed since the snapshot that gave you e\d+/);
 });

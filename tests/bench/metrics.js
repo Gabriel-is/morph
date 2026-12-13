@@ -2,13 +2,41 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { launchMorph, serveFixtures, connectBridge, ROOT } from '../lib/harness.js';
-import { measure, METRIC_PAGES } from '../lib/metrics.js';
+import { measure, METRIC_PAGES, tokens } from '../lib/metrics.js';
 
 const site = await serveFixtures();
 const morph = await launchMorph({ url: site.url('hello.html') });
 const mcp = await connectBridge(morph);
 const rows = [];
 for (const f of METRIC_PAGES) rows.push(await measure(morph, mcp, site, f));
+
+// Action diffs: what an agent receives after each step vs a fresh full snapshot.
+const steps = [];
+async function flow(page, actions) {
+  await mcp.tool('navigate', { url: site.url(page), observe: 'none' });
+  const base = (await mcp.tool('snapshot')).snapshot;
+  const ref = (re) => base.split('\n').find((l) => re.test(l)).match(/ref=(e\d+)/)[1];
+  for (const [label, name, args] of actions(ref)) {
+    const r = await mcp.client.callTool({ name, arguments: args });
+    const full = await mcp.client.callTool({ name: 'snapshot', arguments: { mode: 'full' } });
+    steps.push({ page, label, diff: tokens(r.content[0].text), full: tokens(full.content[0].text), digest: r.structuredContent.digest });
+  }
+}
+await flow('form.html', (ref) => [
+  ['type name', 'type', { ref: ref(/"Full name"/), text: 'Ada Lovelace' }],
+  ['type email', 'type', { ref: ref(/"Email"/), text: 'ada@example.test' }],
+  ['select plan', 'select_option', { ref: ref(/combobox/), option: 'Pro' }],
+  ['tick checkbox', 'click', { ref: ref(/checkbox/) }],
+  ['submit', 'click', { ref: ref(/button "Create/) }],
+]);
+await flow('shop.html', (ref) => [
+  ['sort select', 'select_option', { ref: ref(/combobox "Sort by"/), option: 'Price: low to high' }],
+  ['tick in-stock', 'click', { ref: ref(/checkbox/) }],
+]);
+await flow('dynamic.html', (ref) => [
+  ['add item', 'click', { ref: ref(/"Add item"/) }],
+  ['remove item', 'click', { ref: ref(/"Remove last"/) }],
+]);
 await mcp.close(); await morph.close(); await site.close();
 
 const pct = (a, b) => `${((100 * a) / b).toFixed(1)}%`;
@@ -30,6 +58,15 @@ ${line(total)}
 - **ariaSnapshot**: Playwright's YAML accessibility snapshot of \`body\`, a strong existing baseline.
 - **full** keeps interactive + semantic nodes and merged visible text (paragraphs truncated to 100 chars); **interactive** drops free text.
 - Each actionable element carries \`ref=eN\`, stable until the document changes.
+
+## Action results: diff vs full snapshot
+
+After each action the bridge returns a one-line digest plus only what changed since the agent's last snapshot (\`observe: "diff"\`, the default). A navigation returns the new page in full.
+
+| Page | Step | Digest | Diff result tokens | Full snapshot tokens | Diff / full |
+|---|---|---|---|---|---|
+${steps.map((x) => `| ${x.page} | ${x.label} | ${x.digest.replace(/http:\/\/127\.0\.0\.1:\d+/g, '').replace(/\|/g, '\\|')} | ${x.diff} | ${x.full} | ${pct(x.diff, x.full)} |`).join('\n')}
+| **total** | | | ${steps.reduce((t, x) => t + x.diff, 0)} | ${steps.reduce((t, x) => t + x.full, 0)} | ${pct(steps.reduce((t, x) => t + x.diff, 0), steps.reduce((t, x) => t + x.full, 0))} |
 `;
 writeFileSync(join(ROOT, 'docs', 'metrics.md'), md);
 console.log(md);
