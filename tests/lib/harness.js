@@ -103,3 +103,31 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000 } = {
   };
   return { proc, port, cdpUrl, close, log: () => log };
 }
+
+export function bridgeBinary() {
+  if (process.env.MORPH_MCP_BIN) return process.env.MORPH_MCP_BIN;
+  const p = join(ROOT, 'target/debug/morph-mcp');
+  if (!existsSync(p)) throw new Error('morph-mcp not built; run `cargo build -p morph-bridge`');
+  return p;
+}
+
+/** Start morph-mcp against a running Morph and return a connected MCP client. */
+export async function connectBridge(morph) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const transport = new StdioClientTransport({
+    command: bridgeBinary(),
+    args: ['--cdp', morph.cdpUrl],
+    stderr: 'pipe',
+  });
+  const client = new Client({ name: 'morph-tests', version: '0.0.0' });
+  await client.connect(transport);
+  /** Call a tool and return its parsed JSON result (throws on tool error). */
+  const tool = async (name, args = {}) => {
+    const r = await client.callTool({ name, arguments: args });
+    const text = r.content?.[0]?.text ?? '';
+    if (r.isError) throw new Error(`${name} failed: ${text}`);
+    return r.structuredContent ?? JSON.parse(text);
+  };
+  return { client, tool, close: () => client.close() };
+}
