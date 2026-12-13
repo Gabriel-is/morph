@@ -88,7 +88,8 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000 } = {
       await exited;
       clearTimeout(t);
     }
-    rmSync(profile, { recursive: true, force: true });
+    // Helpers may still be flushing the profile for a moment after exit.
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   };
   return { proc, port, cdpUrl, close, log: () => log };
 }
