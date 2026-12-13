@@ -9,9 +9,9 @@ Tokens counted with **o200k_base** (js-tiktoken). That's a common proxy, not Cla
 | form.html | 499 | 6959 (65 nodes) | 143 | 140 | 123 | 2.0% | 97.9% | 7 |
 | article.html | 1518 | 25232 (253 nodes) | 1391 | 695 | 400 | 2.8% | 50.0% | 24 |
 | shop.html | 2142 | 31868 (324 nodes) | 933 | 814 | 712 | 2.6% | 87.2% | 35 |
-| dashboard.html | 1345 | 35931 (362 nodes) | 1356 | 634 | 612 | 1.8% | 46.8% | 24 |
+| dashboard.html | 1345 | 35931 (362 nodes) | 1356 | 634 | 371 | 1.8% | 46.8% | 24 |
 | docs.html | 1451 | 27922 (271 nodes) | 1503 | 919 | 504 | 3.3% | 61.1% | 29 |
-| **total** | 6955 | 127912 (1275 nodes) | 5326 | 3202 | 2351 | 2.5% | 60.1% | 119 |
+| **total** | 6955 | 127912 (1275 nodes) | 5326 | 3202 | 2110 | 2.5% | 60.1% | 119 |
 
 - **Raw dump**: what an agent gets by forwarding `Accessibility.getFullAXTree` unfiltered.
 - **ariaSnapshot**: Playwright's YAML accessibility snapshot of `body`, a strong existing baseline.
@@ -24,13 +24,13 @@ After each action the bridge returns a one-line digest plus only what changed si
 
 | Page | Step | Digest | Diff result tokens | Full snapshot tokens | Diff / full |
 |---|---|---|---|---|---|
-| form.html | type name | typed into e1 · 1 changed | 31 | 147 | 21.1% |
-| form.html | type email | typed into e2 · 1 changed | 29 | 153 | 19.0% |
-| form.html | select plan | selected "Pro" in e3 · 1 changed | 38 | 153 | 24.8% |
-| form.html | tick checkbox | clicked e5 · 1 changed | 26 | 154 | 16.9% |
-| form.html | submit | clicked e6 · navigated · new page: Submitted — /submit | 35 | 26 | 134.6% |
-| shop.html | sort select | selected "Price: low to high" in e6 · 1 changed | 55 | 818 | 6.7% |
-| shop.html | tick in-stock | clicked e7 · 1 changed | 24 | 819 | 2.9% |
-| dynamic.html | add item | clicked e1 · 1 added | 21 | 96 | 21.9% |
-| dynamic.html | remove item | clicked e3 · 1 removed | 21 | 89 | 23.6% |
+| form.html | type name | typed into e120 · 1 changed | 31 | 147 | 21.1% |
+| form.html | type email | typed into e121 · 1 changed | 29 | 153 | 19.0% |
+| form.html | select plan | selected "Pro" in e122 · 1 changed | 38 | 153 | 24.8% |
+| form.html | tick checkbox | clicked e124 · 1 changed | 26 | 154 | 16.9% |
+| form.html | submit | clicked e125 · navigated · new page: Submitted — /submit | 35 | 26 | 134.6% |
+| shop.html | sort select | selected "Price: low to high" in e132 · 1 changed | 55 | 818 | 6.7% |
+| shop.html | tick in-stock | clicked e133 · 1 changed | 24 | 819 | 2.9% |
+| dynamic.html | add item | clicked e162 · 1 added | 21 | 96 | 21.9% |
+| dynamic.html | remove item | clicked e164 · 1 removed | 21 | 89 | 23.6% |
 | **total** | | | 280 | 2455 | 11.4% |

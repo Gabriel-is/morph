@@ -35,7 +35,9 @@ const NAMED_ONLY: &[&str] = &["region", "img", "image", "figure", "list"];
 const TEXT_MAX: usize = 100;
 
 /// Allocates refs per DOM node and keeps them stable across snapshots of the
-/// same document, so diffs and follow-up actions can rely on them.
+/// same document, so diffs and follow-up actions can rely on them. Numbering
+/// never restarts within a bridge session, so a ref from an earlier document
+/// can never alias an element of the current one.
 #[derive(Default)]
 pub struct RefMap {
     pub document: String,
@@ -52,7 +54,8 @@ impl RefMap {
         if self.document != document {
             let mut retired = std::mem::take(&mut self.retired);
             retired.extend(self.by_ref.keys().cloned());
-            *self = RefMap { document: document.to_string(), retired, ..Default::default() };
+            let next = self.next;
+            *self = RefMap { document: document.to_string(), retired, next, ..Default::default() };
         }
     }
 
@@ -230,7 +233,16 @@ fn walk(
 
     // Table rows collapse to one line of cell text.
     if !ignored && r == "row" {
-        let cells: Vec<String> = children(ax, n).iter().map(|c| row_cell(ax, c, refs)).collect();
+        let cells: Vec<String> = children(ax, n).iter().map(|c| row_cell(ax, c, refs, mode)).collect();
+        if mode == Mode::Interactive {
+            // No free text: keep only the controls, drop rows without any.
+            let controls: Vec<&String> = cells.iter().filter(|c| !c.is_empty()).collect();
+            if !controls.is_empty() {
+                let joined: Vec<&str> = controls.iter().map(|c| c.as_str()).collect();
+                out.line(depth, &format!("row: {}", joined.join(" ")));
+            }
+            return;
+        }
         out.line(depth, &format!("row: {}", cells.join(" | ")));
         return;
     }
@@ -339,13 +351,13 @@ fn option_names(ax: &Ax, n: &Value) -> Vec<String> {
 }
 
 /// A cell's text, or its interactive content with refs.
-fn row_cell(ax: &Ax, cell: &Value, refs: &mut RefMap) -> String {
+fn row_cell(ax: &Ax, cell: &Value, refs: &mut RefMap, mode: Mode) -> String {
     let mut parts = Vec::new();
-    collect_cell(ax, cell, refs, &mut parts);
-    if parts.is_empty() { name(cell) } else { parts.join(" ") }
+    collect_cell(ax, cell, refs, mode, &mut parts);
+    if parts.is_empty() && mode == Mode::Full { name(cell) } else { parts.join(" ") }
 }
 
-fn collect_cell(ax: &Ax, n: &Value, refs: &mut RefMap, parts: &mut Vec<String>) {
+fn collect_cell(ax: &Ax, n: &Value, refs: &mut RefMap, mode: Mode, parts: &mut Vec<String>) {
     for c in children(ax, n) {
         let r = role(c);
         if INTERACTIVE.contains(&r) && !c["ignored"].as_bool().unwrap_or(false) {
@@ -356,11 +368,11 @@ fn collect_cell(ax: &Ax, n: &Value, refs: &mut RefMap, parts: &mut Vec<String>) 
             parts.push(format!("[{l}]"));
         } else if r == "StaticText" {
             let t = name(c);
-            if !t.is_empty() {
+            if !t.is_empty() && mode == Mode::Full {
                 parts.push(t);
             }
         } else {
-            collect_cell(ax, c, refs, parts);
+            collect_cell(ax, c, refs, mode, parts);
         }
     }
 }

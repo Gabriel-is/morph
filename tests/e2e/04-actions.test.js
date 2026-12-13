@@ -90,3 +90,46 @@ test('stale and unknown refs are rejected with guidance', async (t) => {
   assert.equal(stale.isError, true);
   assert.match(stale.content[0].text, /page changed since the snapshot that gave you e\d+/);
 });
+
+test('a ref from a previous page is rejected even if the new page has that many refs', async (t) => {
+  const { mcp, site } = await setup(t, 'shop.html');
+  const shop = (await mcp.tool('snapshot')).snapshot;
+  const refs = shop.match(/ref=e\d+/g).map((x) => x.slice(4));
+  await mcp.tool('navigate', { url: site.url('form.html') });
+  for (const r of [refs[0], refs[2], refs[5]]) {
+    const res = await mcp.client.callTool({ name: 'click', arguments: { ref: r } });
+    assert.equal(res.isError, true, `${r} from shop.html was accepted on form.html`);
+    assert.match(res.content[0].text, new RegExp(`page changed since the snapshot that gave you ${r}`));
+  }
+});
+
+test('in-page anchors and #fragment navigation return promptly', async (t) => {
+  const { mcp, site } = await setup(t, 'anchors.html');
+  const s = (await mcp.tool('snapshot')).snapshot;
+  let t0 = Date.now();
+  const jump = await mcp.tool('click', { ref: ref(s, /link "Jump to pricing"/) });
+  assert.ok(Date.now() - t0 < 5000, `anchor click took ${Date.now() - t0}ms`);
+  assert.equal(jump.navigated, false);
+  assert.match(jump.url, /#pricing$/);
+
+  t0 = Date.now();
+  const frag = await mcp.tool('navigate', { url: site.url('anchors.html#top') });
+  assert.ok(Date.now() - t0 < 3000, `fragment navigate took ${Date.now() - t0}ms`);
+  assert.equal(frag.navigated, false);
+
+  const push = await mcp.tool('click', { ref: ref(s, /button "Push state"/) });
+  assert.equal(push.navigated, false);
+  assert.match(push.url, /\?tab=2$/);
+
+  const real = await mcp.tool('click', { ref: ref(s, /link "Go to form"/) });
+  assert.equal(real.navigated, true);
+  assert.equal(real.title, 'Morph Fixture: Sign up');
+});
+
+test('type refuses non-text inputs and points to click', async (t) => {
+  const { mcp } = await setup(t, 'form.html');
+  const s = (await mcp.tool('snapshot')).snapshot;
+  const r = await mcp.client.callTool({ name: 'type', arguments: { ref: ref(s, /checkbox "I agree/), text: 'x' } });
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text, /is a checkbox input; use click/);
+});

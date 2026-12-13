@@ -12,6 +12,10 @@ use tokio::sync::broadcast::error::RecvError;
 const NAV_WINDOW: Duration = Duration::from_millis(400);
 /// Typing and selecting rarely navigate; only catch immediate ones.
 const QUIET_WINDOW: Duration = Duration::from_millis(50);
+/// A requested navigation that hasn't started loading by now never will
+/// (download, 204, handled elsewhere).
+const COMMIT_WINDOW: Duration = Duration::from_secs(3);
+const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A ref resolved against the current document.
 pub struct Target {
@@ -60,11 +64,24 @@ impl Browser {
         Ok(r["result"]["value"].clone())
     }
 
-    /// Center of the element's first visible box, after scrolling it into view.
+    /// A point inside the visible part of the element's first box, scrolling
+    /// it into view first. Partly off-screen elements are clicked at the
+    /// center of their on-screen part.
     async fn click_point(&self, t: &Target) -> Result<(f64, f64)> {
         let _ = self
             .page_call("DOM.scrollIntoViewIfNeeded", json!({ "backendNodeId": t.backend }))
             .await;
+        if let Some(p) = self.visible_point(t).await? {
+            return Ok(p);
+        }
+        // Still not on screen: center it explicitly and look again.
+        self.on_element(t, "function(){ this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }) }", vec![]).await?;
+        self.visible_point(t)
+            .await?
+            .ok_or_else(|| anyhow!("element is outside the visible page"))
+    }
+
+    async fn visible_point(&self, t: &Target) -> Result<Option<(f64, f64)>> {
         let q = self
             .page_call("DOM.getContentQuads", json!({ "backendNodeId": t.backend }))
             .await
@@ -73,34 +90,41 @@ impl Browser {
             .as_array()
             .and_then(|qs| qs.iter().find(|q| area(q) > 1.0))
             .ok_or_else(|| anyhow!("element has no visible box"))?;
+        let m = self.page_call("Page.getLayoutMetrics", json!({})).await?;
+        let vw = m["cssVisualViewport"]["clientWidth"].as_f64().unwrap_or(f64::MAX);
+        let vh = m["cssVisualViewport"]["clientHeight"].as_f64().unwrap_or(f64::MAX);
         let xs: Vec<f64> = (0..4).map(|i| quad[i * 2].as_f64().unwrap_or(0.0)).collect();
         let ys: Vec<f64> = (0..4).map(|i| quad[i * 2 + 1].as_f64().unwrap_or(0.0)).collect();
-        Ok((xs.iter().sum::<f64>() / 4.0, ys.iter().sum::<f64>() / 4.0))
+        let fold = |v: &[f64], f: fn(f64, f64) -> f64, init| v.iter().copied().fold(init, f);
+        // Intersect the box's bounds with the viewport (1px inset).
+        let (l, r) = (fold(&xs, f64::min, f64::MAX).max(1.0), fold(&xs, f64::max, f64::MIN).min(vw - 1.0));
+        let (top, bot) = (fold(&ys, f64::min, f64::MAX).max(1.0), fold(&ys, f64::max, f64::MIN).min(vh - 1.0));
+        if r - l < 1.0 || bot - top < 1.0 {
+            return Ok(None);
+        }
+        Ok(Some(((l + r) / 2.0, (top + bot) / 2.0)))
     }
 
     /// Fail clearly if something else would receive a click at (x, y).
+    /// Hit-tests in the page with elementFromPoint (viewport coordinates,
+    /// through open shadow roots); DOM.getNodeForLocation misreports once
+    /// the page is scrolled.
     async fn ensure_hit(&self, t: &Target, x: f64, y: f64) -> Result<()> {
-        let hit = self
-            .page_call("DOM.getNodeForLocation",
-                json!({ "x": x as i64, "y": y as i64, "includeUserAgentShadowDOM": true }))
-            .await?;
-        let Some(hit_backend) = hit["backendNodeId"].as_i64() else { return Ok(()) };
-        if hit_backend == t.backend {
-            return Ok(());
-        }
-        let hit_obj = self
-            .page_call("DOM.resolveNode", json!({ "backendNodeId": hit_backend }))
-            .await?;
-        let hit_id = hit_obj["object"]["objectId"].as_str().unwrap_or_default();
-        let r = self
-            .page_call("Runtime.callFunctionOn", json!({
-                "objectId": t.object_id,
-                "functionDeclaration": "function(o){ const r=o.getRootNode(); const h=(r&&r.host)||o; return this===o||this.contains(o)||this.contains(h)||(o.control===this)||(this.labels&&[...this.labels].some(l=>l.contains(o))) ? '' : (o.outerHTML||o.nodeName).slice(0,80) }",
-                "arguments": [{ "objectId": hit_id }],
-                "returnByValue": true
-            }))
-            .await?;
-        match r["result"]["value"].as_str() {
+        let verdict = self.on_element(t, r#"function(x, y){
+            let hit = document.elementFromPoint(x, y);
+            while (hit && hit.shadowRoot) {
+                const inner = hit.shadowRoot.elementFromPoint(x, y);
+                if (!inner || inner === hit) break;
+                hit = inner;
+            }
+            if (!hit) return 'nothing at the click point';
+            const host = (n) => { const r = n.getRootNode(); return r && r.host ? r.host : null; };
+            for (let n = hit; n; n = n.parentNode || host(n)) if (n === this) return '';
+            if (hit.control === this) return '';
+            if (this.labels && [...this.labels].some((l) => l.contains(hit))) return '';
+            return (hit.outerHTML || hit.nodeName).slice(0, 80);
+        }"#, vec![json!(x), json!(y)]).await?;
+        match verdict.as_str() {
             Some("") | None => Ok(()),
             Some(other) => bail!("element is covered by another element: {other}"),
         }
@@ -127,9 +151,12 @@ impl Browser {
     /// and optionally press Enter.
     pub async fn type_text(&self, r: &str, text: &str, clear: bool, submit: bool) -> Result<Value> {
         let t = self.resolve_ref(r).await?;
-        let editable = self.on_element(&t, "function(){ return this.isContentEditable || ['INPUT','TEXTAREA'].includes(this.tagName) && !this.readOnly && !this.disabled }", vec![]).await?;
-        if editable != json!(true) {
-            bail!("{r} is not an editable field");
+        let editable = self.on_element(&t, "function(){ if (this.isContentEditable) return 'ok'; if (this.disabled || this.readOnly) return 'readonly'; if (this.tagName === 'TEXTAREA') return 'ok'; if (this.tagName !== 'INPUT') return 'no'; return ['checkbox','radio','button','submit','reset','file','image','color','range','hidden'].includes(this.type) ? 'input:' + this.type : 'ok' }", vec![]).await?;
+        match editable.as_str().unwrap_or("no") {
+            "ok" => {}
+            "readonly" => bail!("{r} is disabled or read-only"),
+            k if k.starts_with("input:") => bail!("{r} is a {} input; use click instead of type", &k[6..]),
+            _ => bail!("{r} is not an editable field"),
         }
         self.page_call("DOM.focus", json!({ "backendNodeId": t.backend })).await?;
         if clear {
@@ -190,45 +217,59 @@ impl Browser {
         let mut events = self.cdp.subscribe();
         action.await?;
         let session = page.session_id.clone();
-        let is_main = |p: &Value| {
-            p["frameId"].as_str().or(p["frame"]["id"].as_str()) == Some(main_frame.as_str())
-        };
-        let mut navigated = false;
-        // Short window for a navigation to start, then wait for its load.
-        let started = tokio::time::timeout(window, async {
-            loop {
-                match events.recv().await {
-                    Ok(e) if e.session_id.as_deref() == Some(session.as_str())
-                        && matches!(e.method.as_str(), "Page.frameRequestedNavigation" | "Page.frameStartedNavigating" | "Page.frameStartedLoading")
-                        && is_main(&e.params) => return true,
-                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
-                    Err(_) => return false,
-                }
-            }
-        })
-        .await
-        .unwrap_or(false);
-        if started {
-            navigated = true;
-            let loaded = tokio::time::timeout(Duration::from_secs(30), async {
-                loop {
-                    match events.recv().await {
-                        Ok(e) if e.session_id.as_deref() == Some(session.as_str())
-                            && e.method == "Page.loadEventFired" => break,
-                        Ok(_) | Err(RecvError::Lagged(_)) => continue,
-                        Err(_) => break,
-                    }
-                }
-            })
-            .await;
-            if loaded.is_err() {
-                bail!("navigation started but the page did not finish loading in 30s");
-            }
-        }
+        let navigated = wait_for_navigation(&mut events, &session, &main_frame, window).await?;
         let mut info = self.page_info().await?;
         info["navigated"] = json!(navigated);
         Ok(info)
     }
+}
+
+/// After an action: did it navigate the main frame to a new document? Waits
+/// for that document's load. Same-document navigations (#fragment,
+/// pushState) and navigations that never commit (downloads, 204s, new tabs)
+/// return without waiting for a load that will not come.
+pub async fn wait_for_navigation(
+    events: &mut tokio::sync::broadcast::Receiver<crate::cdp::Event>,
+    session: &str,
+    main_frame: &str,
+    window: Duration,
+) -> Result<bool> {
+    use tokio::time::{Instant, timeout_at};
+    let is_main = |p: &Value| p["frameId"].as_str().or(p["frame"]["id"].as_str()) == Some(main_frame);
+    // Phase 1: did anything start within the window?
+    let mut deadline = Instant::now() + window;
+    let mut requested = false;
+    let mut loading = false;
+    loop {
+        let e = match timeout_at(deadline, events.recv()).await {
+            Err(_) => break,
+            Ok(Err(RecvError::Lagged(_))) => continue,
+            Ok(Err(_)) => return Ok(false),
+            Ok(Ok(e)) => e,
+        };
+        if e.session_id.as_deref() != Some(session) || !is_main(&e.params) && e.method != "Page.loadEventFired" {
+            continue;
+        }
+        match e.method.as_str() {
+            "Page.navigatedWithinDocument" => return Ok(false),
+            "Page.frameRequestedNavigation" | "Page.frameStartedNavigating" if !requested && !loading => {
+                // Give the request time to commit before declaring it a no-op.
+                requested = true;
+                deadline = Instant::now() + COMMIT_WINDOW;
+            }
+            "Page.frameStartedLoading" | "Page.frameNavigated" => {
+                loading = true;
+                deadline = Instant::now() + LOAD_TIMEOUT;
+            }
+            "Page.loadEventFired" if loading => return Ok(true),
+            "Page.frameStoppedLoading" if loading => return Ok(true),
+            _ => {}
+        }
+    }
+    if loading {
+        bail!("navigation started but the page did not finish loading in {}s", LOAD_TIMEOUT.as_secs());
+    }
+    Ok(false)
 }
 
 fn area(q: &Value) -> f64 {

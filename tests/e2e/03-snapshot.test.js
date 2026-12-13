@@ -36,14 +36,23 @@ test('snapshot lists form controls with refs and no wrapper noise', async (t) =>
   assert.equal(refs, ids.length);
 });
 
-test('refs are stable across snapshots and reset on navigation', async (t) => {
+test('refs are stable across snapshots and never reused on a new document', async (t) => {
   const { mcp, site } = await setup(t, 'form.html');
   const a = (await mcp.tool('snapshot')).snapshot;
   const b = (await mcp.tool('snapshot')).snapshot;
   assert.equal(a, b);
+  const max = (s) => Math.max(...s.match(/ref=e(\d+)/g).map((x) => Number(x.slice(5))));
   await mcp.tool('navigate', { url: site.url('shop.html') });
   const c = (await mcp.tool('snapshot')).snapshot;
-  assert.match(c, /link "Widgetry" ref=e1\b/, 'refs restart at e1 on a new document');
+  const first = Math.min(...c.match(/ref=e(\d+)/g).map((x) => Number(x.slice(5))));
+  assert.ok(first > max(a), `new document reused ref numbers (first e${first}, previous max e${max(a)})`);
+});
+
+test('interactive mode keeps table controls but drops cell text', async (t) => {
+  const { mcp } = await setup(t, 'dashboard.html');
+  const inter = (await mcp.tool('snapshot', { mode: 'interactive' })).snapshot;
+  assert.match(inter, /^\s*row: \[button "Open INV-1001" ref=e\d+\]$/m);
+  assert.doesNotMatch(inter, /Customer 1|\$\d|Number \|/);
 });
 
 test('interactive mode drops free text', async (t) => {

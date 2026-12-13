@@ -147,22 +147,28 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            let open: Vec<Browser> = BROWSERS.with(|v| v.borrow().clone());
-            if open.is_empty() {
-                quit_message_loop();
-            }
-            for b in open {
-                if let Some(host) = b.host() {
-                    host.close_browser(1);
-                }
-            }
+            close_all_browsers();
+        }
+    }
+}
+
+/// Orderly shutdown, UI thread only: close every browser; the last
+/// `on_before_close` quits the run loop. With none open, quit directly.
+pub fn close_all_browsers() {
+    let open: Vec<Browser> = BROWSERS.with(|v| v.borrow().clone());
+    if open.is_empty() {
+        quit_message_loop();
+    }
+    for b in open {
+        if let Some(host) = b.host() {
+            host.close_browser(1);
         }
     }
 }
 
 /// Turn termination signals into an orderly CEF shutdown, so `main` gets to
-/// clean up. A second signal exits immediately.
-pub fn install_signal_shutdown() {
+/// clean up. A second signal exits immediately, still removing `scratch`.
+pub fn install_signal_shutdown(scratch: Option<std::path::PathBuf>) {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     // Chromium installs its own handlers during initialize, which exit the
     // process without returning from the run loop. signal-hook would chain to
@@ -179,6 +185,9 @@ pub fn install_signal_shutdown() {
             seen += 1;
             eprintln!("morph: signal {sig}, closing browsers");
             if seen > 1 {
+                if let Some(dir) = &scratch {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
                 std::process::exit(130);
             }
             let mut task = ShutdownTask::new();

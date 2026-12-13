@@ -45,13 +45,17 @@ fn main() {
 
     let mut app = app::MorphApp::new(config.clone());
     let ok = initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut());
+    let scratch = config.temp_profile.then(|| config.profile_dir.clone());
     if ok != 1 {
         eprintln!("morph: CEF failed to initialize");
+        if let Some(dir) = &scratch {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         std::process::exit(1);
     }
     platform::prepare_surface(config.surface);
     // After initialize, so these replace Chromium's default signal handling.
-    app::install_signal_shutdown();
+    app::install_signal_shutdown(scratch.clone());
 
     eprintln!(
         "morph: {:?} surface, CDP on 127.0.0.1:{}, url {}",
@@ -60,8 +64,8 @@ fn main() {
     run_message_loop();
     shutdown();
     eprintln!("morph: shut down");
-    if config.temp_profile {
-        // Our own scratch profile; a caller-supplied --profile-dir is kept.
-        let _ = std::fs::remove_dir_all(&config.profile_dir);
+    // Our own scratch profile; a caller-supplied --profile-dir is kept.
+    if let Some(dir) = scratch {
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

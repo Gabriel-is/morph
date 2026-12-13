@@ -43,10 +43,11 @@ define_class!(
         }
 
         /// Chromium needs to leave its run loop to shut down cleanly, so turn
-        /// Cocoa's quit into a CEF quit instead of calling exit().
+        /// Cocoa's quit (Cmd-Q, Dock > Quit) into the same orderly close as
+        /// SIGTERM instead of calling exit().
         #[unsafe(method(terminate:))]
         unsafe fn terminate(&self, _sender: Option<&AnyObject>) {
-            cef::quit_message_loop();
+            crate::app::close_all_browsers();
         }
     }
 
