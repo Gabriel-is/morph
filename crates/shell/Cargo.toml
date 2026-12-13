@@ -19,6 +19,8 @@ helper_name = "morph_helper"
 
 [dependencies]
 cef.workspace = true
+libc = "0.2"
+signal-hook = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

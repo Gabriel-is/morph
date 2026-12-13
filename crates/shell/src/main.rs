@@ -50,6 +50,8 @@ fn main() {
         std::process::exit(1);
     }
     platform::prepare_surface(config.surface);
+    // After initialize, so these replace Chromium's default signal handling.
+    app::install_signal_shutdown();
 
     eprintln!(
         "morph: {:?} surface, CDP on 127.0.0.1:{}, url {}",
@@ -57,4 +59,9 @@ fn main() {
     );
     run_message_loop();
     shutdown();
+    eprintln!("morph: shut down");
+    if config.temp_profile {
+        // Our own scratch profile; a caller-supplied --profile-dir is kept.
+        let _ = std::fs::remove_dir_all(&config.profile_dir);
+    }
 }

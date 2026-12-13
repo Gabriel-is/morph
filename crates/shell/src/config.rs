@@ -23,6 +23,8 @@ pub struct Config {
     pub cdp_port: u16,
     pub surface: Surface,
     pub profile_dir: PathBuf,
+    /// True when Morph made the profile dir itself (and should remove it).
+    pub temp_profile: bool,
 }
 
 pub const DEFAULT_CDP_PORT: u16 = 9222;
@@ -51,10 +53,17 @@ impl Config {
         } else {
             Surface::Offscreen
         };
-        let profile_dir = match switch(cmd, "profile-dir").filter(|d| !d.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => std::env::temp_dir().join(format!("morph-profile-{}", std::process::id())),
+        let (profile_dir, temp_profile) = match switch(cmd, "profile-dir").filter(|d| !d.is_empty()) {
+            Some(d) => (PathBuf::from(d), false),
+            None => (std::env::temp_dir().join(format!("morph-profile-{}", std::process::id())), true),
         };
-        Ok(Self { url, cdp_port, surface, profile_dir })
+        // CEF canonicalizes root_cache_path but not cache_path; on macOS
+        // /var -> /private/var then makes the cache "not a child" of the root
+        // and CEF silently falls back to an in-memory profile. Resolve it here.
+        std::fs::create_dir_all(&profile_dir)
+            .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
+        let profile_dir = std::fs::canonicalize(&profile_dir)
+            .map_err(|e| format!("cannot resolve profile dir {}: {e}", profile_dir.display()))?;
+        Ok(Self { url, cdp_port, surface, profile_dir, temp_profile })
     }
 }
