@@ -1,8 +1,15 @@
 name: ci
+# Runs only for main: pushes to main and PRs targeting main. Stacked PRs
+# (based on another branch) skip CI until they're retargeted to main.
 on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   e2e-macos:
     runs-on: macos-15
