@@ -1,7 +1,17 @@
 // Test harness: serves fixtures over HTTP and launches the Morph shell.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync as fsRmSync, existsSync } from 'node:fs';
+
+/** Best-effort profile cleanup: a killed shell's helpers can keep writing for a
+ * while (slow CI runners especially), which must not fail the test itself. */
+function rmSync(path, opts) {
+  try {
+    fsRmSync(path, opts);
+  } catch (e) {
+    console.warn(`morph-tests: could not remove ${path}: ${e.code ?? e.message}`);
+  }
+}
 import { tmpdir } from 'node:os';
 import { join, dirname, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
