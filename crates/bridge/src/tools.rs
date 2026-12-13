@@ -1,6 +1,7 @@
 //! MCP tools exposed by the bridge. Each tool returns JSON.
 
 use crate::browser::Browser;
+use crate::snapshot::Mode;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -21,16 +22,56 @@ pub fn list() -> Value {
                 "required": ["url"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "snapshot",
+            "description": "Compact accessibility snapshot of the current page: one line per interactive or semantic element, indented by nesting. Actionable elements carry ref=eN; pass that ref to action tools. Refs stay stable until the page navigates.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["full", "interactive"],
+                        "description": "full (default) includes visible text; interactive keeps only structure and controls"
+                    }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
 
-pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Value> {
+/// What a tool hands back: JSON for programs, text for the model.
+pub struct Output {
+    pub structured: Value,
+    pub text: String,
+}
+
+impl From<Value> for Output {
+    fn from(v: Value) -> Self {
+        Output { text: v.to_string(), structured: v }
+    }
+}
+
+pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output> {
     match name {
-        "get_url" => browser.page_info().await,
+        "get_url" => Ok(browser.page_info().await?.into()),
         "navigate" => {
             let url = args["url"].as_str().ok_or_else(|| anyhow!("`url` is required"))?;
-            navigate(browser, url).await
+            Ok(navigate(browser, url).await?.into())
+        }
+        "snapshot" => {
+            let mode = match args["mode"].as_str() {
+                None | Some("full") => Mode::Full,
+                Some("interactive") => Mode::Interactive,
+                Some(m) => bail!("unknown mode: {m}"),
+            };
+            let snap = browser.snapshot(mode).await?;
+            let text = format!("# {} — {}\n{}", snap.title, snap.url, snap.text);
+            Ok(Output {
+                structured: json!({ "url": snap.url, "title": snap.title, "refs": snap.refs, "snapshot": snap.text }),
+                text,
+            })
         }
         other => bail!("unknown tool: {other}"),
     }

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Morph Fixture: Sign up</title>
+<style>.wrap{max-width:480px;margin:2rem auto;font-family:sans-serif}.row{margin:.5rem 0}.hint{color:#666;font-size:.8rem}</style></head>
+<body>
+<div class="wrap"><div class="card"><div class="card-header"><div class="title-wrap">
+<h1>Create your account</h1><p class="hint">It takes less than a minute.</p></div></div>
+<div class="card-body">
+<form id="signup" action="/submit" method="post">
+  <div class="row"><div class="field"><label for="name">Full name</label><div class="control"><input id="name" name="name" autocomplete="name" required></div></div></div>
+  <div class="row"><div class="field"><label for="email">Email</label><div class="control"><input id="email" name="email" type="email" required></div><span class="hint">We never share it.</span></div></div>
+  <div class="row"><div class="field"><label for="plan">Plan</label><div class="control"><select id="plan" name="plan"><option value="free">Free</option><option value="pro">Pro</option><option value="team">Team</option></select></div></div></div>
+  <div class="row"><div class="field"><label for="bio">About you</label><div class="control"><textarea id="bio" name="bio" rows="3"></textarea></div></div></div>
+  <div class="row"><div class="field"><label><input type="checkbox" name="tos" id="tos" required> I agree to the terms</label></div></div>
+  <div class="row"><div class="actions"><button type="submit">Create account</button> <a href="/login.html">I already have an account</a></div></div>
+</form></div></div></div>
+<script>document.getElementById('email').addEventListener('input',e=>{document.getElementById('signup').dataset.dirty='1'})</script>
+</body></html>
