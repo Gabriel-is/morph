@@ -37,8 +37,47 @@ pub fn list() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "click",
+            "description": "Click the element with this ref (from snapshot). Waits for any navigation it causes. Fails if the element is hidden or covered.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "ref": { "type": "string", "description": "Element ref, e.g. e12" } },
+                "required": ["ref"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "type",
+            "description": "Type text into the editable element with this ref. Replaces existing content unless clear=false; submit=true presses Enter afterwards.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ref": { "type": "string" },
+                    "text": { "type": "string" },
+                    "clear": { "type": "boolean", "default": true },
+                    "submit": { "type": "boolean", "default": false }
+                },
+                "required": ["ref", "text"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "select_option",
+            "description": "Choose an option of a select (combobox with options=[...]) by its label.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "ref": { "type": "string" }, "option": { "type": "string" } },
+                "required": ["ref", "option"],
+                "additionalProperties": false
+            }
         }
     ])
+}
+
+fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args[key].as_str().ok_or_else(|| anyhow!("`{key}` is required"))
 }
 
 /// What a tool hands back: JSON for programs, text for the model.
@@ -73,6 +112,13 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
                 text,
             })
         }
+        "click" => Ok(browser.click(arg(args, "ref")?).await?.into()),
+        "type" => {
+            let clear = args["clear"].as_bool().unwrap_or(true);
+            let submit = args["submit"].as_bool().unwrap_or(false);
+            Ok(browser.type_text(arg(args, "ref")?, arg(args, "text")?, clear, submit).await?.into())
+        }
+        "select_option" => Ok(browser.select_option(arg(args, "ref")?, arg(args, "option")?).await?.into()),
         other => bail!("unknown tool: {other}"),
     }
 }
