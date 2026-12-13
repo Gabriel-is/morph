@@ -1,0 +1,60 @@
+//! Morph browser process.
+
+mod app;
+mod config;
+mod platform;
+mod surface;
+
+use cef::{args::Args, *};
+use config::Config;
+
+fn main() {
+    let _guard = platform::load_cef(false);
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    platform::install_application();
+
+    let args = Args::new();
+    let Some(cmd) = args.as_cmd_line() else {
+        eprintln!("morph: failed to parse command line");
+        std::process::exit(2);
+    };
+
+    // Sub-processes re-enter here on platforms without a separate helper.
+    let code = execute_process(Some(args.as_main_args()), None::<&mut App>, std::ptr::null_mut());
+    if code >= 0 {
+        std::process::exit(code);
+    }
+
+    let config = match Config::from_command_line(&cmd) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("morph: {e}");
+            std::process::exit(2);
+        }
+    };
+
+    let settings = Settings {
+        no_sandbox: true as _,
+        windowless_rendering_enabled: true as _,
+        remote_debugging_port: config.cdp_port as _,
+        root_cache_path: CefString::from(config.profile_dir.to_string_lossy().as_ref()),
+        cache_path: CefString::from(config.profile_dir.join("default").to_string_lossy().as_ref()),
+        log_severity: LogSeverity::WARNING,
+        ..Default::default()
+    };
+
+    let mut app = app::MorphApp::new(config.clone());
+    let ok = initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut());
+    if ok != 1 {
+        eprintln!("morph: CEF failed to initialize");
+        std::process::exit(1);
+    }
+    platform::prepare_surface(config.surface);
+
+    eprintln!(
+        "morph: {:?} surface, CDP on 127.0.0.1:{}, url {}",
+        config.surface, config.cdp_port, config.url
+    );
+    run_message_loop();
+    shutdown();
+}

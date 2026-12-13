@@ -1,0 +1,41 @@
+# Morph
+
+An agent-native browser: a Rust shell embedding Chromium through
+[CEF](https://bitbucket.org/chromiumembedded/cef) (via [cef-rs](https://github.com/tauri-apps/cef-rs)).
+The agent sees everything (network via CDP, the DOM, history) and reshapes the UI live.
+
+License: AGPL-3.0-only.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/shell` | `morph` (browser process) + `morph_helper` (Chromium sub-processes) |
+| `crates/shell/src/platform` | Per-OS setup (macOS `NSApplication`, others no-op) |
+| `crates/bundle` | `cargo run -p morph-bundle` → `target/bundle/morph.app` |
+| `tests/` | Node + `playwright-core` end-to-end tests against local fixtures |
+
+## Build and run
+
+Requires Rust, CMake, Ninja (`brew install ninja`), Node 22+.
+
+```sh
+cargo run -p morph-bundle                      # builds and bundles (first run downloads CEF to ./.cef)
+target/bundle/morph.app/Contents/MacOS/morph --url=https://example.com --cdp-port=9222
+```
+
+Switches: `--url`, `--cdp-port` (default 9222), `--headed` (native window; default is off-screen),
+`--profile-dir` (default: fresh temp dir).
+
+Off-screen is the default so it runs headless in CI and on the Mini without a Dock icon.
+
+## Test
+
+```sh
+./scripts/test.sh
+```
+
+## Disk
+
+CEF lives in `./.cef` (~500 MB) and the build in `./target` (~2 GB). Both are gitignored and
+rebuildable. Delete them to reclaim space.

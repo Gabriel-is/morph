@@ -1,0 +1,94 @@
+// Test harness: serves fixtures over HTTP and launches the Morph shell.
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname, extname, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const FIXTURES = join(ROOT, 'tests', 'fixtures');
+
+export function morphBinary() {
+  if (process.env.MORPH_BIN) return process.env.MORPH_BIN;
+  const mac = join(ROOT, 'target/bundle/morph.app/Contents/MacOS/morph');
+  const linux = join(ROOT, 'target/bundle/morph/morph');
+  for (const p of [mac, linux]) if (existsSync(p)) return p;
+  throw new Error('Morph bundle not found; run `cargo run -p morph-bundle` first');
+}
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
+
+/** Static server for tests/fixtures on an ephemeral port. Records POST bodies. */
+export async function serveFixtures() {
+  const posts = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        posts.push({ path: url.pathname, body: new URLSearchParams(body) });
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><title>Submitted</title><h1>Thanks</h1>');
+      });
+      return;
+    }
+    const rel = normalize(url.pathname).replace(/^(\.\.[/\\])+/, '');
+    const file = join(FIXTURES, rel);
+    if (!file.startsWith(FIXTURES) || !existsSync(file)) {
+      res.writeHead(404).end('not found');
+      return;
+    }
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+    res.end(readFileSync(file));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return { base, posts, url: (p) => `${base}/${p}`, close: () => new Promise((r) => server.close(r)) };
+}
+
+async function freePort() {
+  const s = createServer();
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  const { port } = s.address();
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+/** Launch Morph off-screen and wait until its CDP endpoint answers. */
+export async function launchMorph({ url = 'about:blank', timeoutMs = 30000 } = {}) {
+  const port = await freePort();
+  const profile = mkdtempSync(join(tmpdir(), 'morph-test-'));
+  const proc = spawn(morphBinary(), [`--url=${url}`, `--cdp-port=${port}`, `--profile-dir=${profile}`], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  proc.stdout.on('data', (d) => (log += d));
+  proc.stderr.on('data', (d) => (log += d));
+  const cdpUrl = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (proc.exitCode !== null) throw new Error(`morph exited early (${proc.exitCode}):\n${log}`);
+    try {
+      const r = await fetch(`${cdpUrl}/json/version`);
+      if (r.ok) break;
+    } catch {}
+    if (Date.now() > deadline) {
+      proc.kill('SIGKILL');
+      throw new Error(`CDP never came up on ${cdpUrl}:\n${log}`);
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const close = async () => {
+    if (proc.exitCode === null) {
+      const exited = new Promise((r) => proc.once('exit', r));
+      proc.kill('SIGTERM');
+      const t = setTimeout(() => proc.kill('SIGKILL'), 5000);
+      await exited;
+      clearTimeout(t);
+    }
+    rmSync(profile, { recursive: true, force: true });
+  };
+  return { proc, port, cdpUrl, close, log: () => log };
+}
