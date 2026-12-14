@@ -55,7 +55,7 @@ impl Config {
         };
         let (profile_dir, temp_profile) = match switch(cmd, "profile-dir").filter(|d| !d.is_empty()) {
             Some(d) => (PathBuf::from(d), false),
-            None => (std::env::temp_dir().join(format!("morph-profile-{}", std::process::id())), true),
+            None => (fresh_temp_profile()?, true),
         };
         // CEF canonicalizes root_cache_path but not cache_path; on macOS
         // /var -> /private/var then makes the cache "not a child" of the root
@@ -66,4 +66,29 @@ impl Config {
             .map_err(|e| format!("cannot resolve profile dir {}: {e}", profile_dir.display()))?;
         Ok(Self { url, cdp_port, surface, profile_dir, temp_profile })
     }
+}
+
+/// A brand-new, owner-only (0700) profile dir with an unguessable name, so a
+/// crashed run's cookies are never picked up by a later run.
+fn fresh_temp_profile() -> Result<PathBuf, String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    for attempt in 0..16u32 {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let name = format!("morph-profile-{}-{:x}{:x}", std::process::id(), nanos, attempt);
+        let dir = std::env::temp_dir().join(name);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                        .map_err(|e| format!("cannot secure {}: {e}", dir.display()))?;
+                }
+                return Ok(dir);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create temp profile: {e}")),
+        }
+    }
+    Err("cannot create a unique temp profile".into())
 }

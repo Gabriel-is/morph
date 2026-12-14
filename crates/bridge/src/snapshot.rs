@@ -93,6 +93,9 @@ struct Ax<'a> {
     /// DOM nodes (labels) that supplied a control's name, mapped to that
     /// name. Their text is already on the control's line, so it is dropped.
     label_for: HashMap<i64, String>,
+    /// DOM nodes whose value is a secret (passwords, card numbers, one-time
+    /// codes). Their value is shown as a mask, never as text.
+    secrets: &'a std::collections::HashSet<i64>,
 }
 
 /// Output buffer that merges consecutive text runs at the same depth.
@@ -173,7 +176,7 @@ fn quote(t: &str) -> String {
 }
 
 /// Render the compact snapshot from `Accessibility.getFullAXTree` nodes.
-pub fn render(nodes: &[Value], refs: &mut RefMap, mode: Mode) -> String {
+pub fn render(nodes: &[Value], refs: &mut RefMap, mode: Mode, secrets: &std::collections::HashSet<i64>) -> String {
     let mut label_for = HashMap::new();
     for n in nodes.iter().filter(|n| INTERACTIVE.contains(&role(n))) {
         let control = s(&n["name"]["value"]).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -190,7 +193,7 @@ pub fn render(nodes: &[Value], refs: &mut RefMap, mode: Mode) -> String {
             }
         }
     }
-    let ax = Ax { nodes: nodes.iter().map(|n| (s(&n["nodeId"]), n)).collect(), label_for };
+    let ax = Ax { nodes: nodes.iter().map(|n| (s(&n["nodeId"]), n)).collect(), label_for, secrets };
     let Some(root) = nodes.iter().find(|n| n.get("parentId").is_none()) else {
         return String::new();
     };
@@ -260,7 +263,7 @@ fn walk(
             l.push(' ');
             l.push_str(&quote(&nm));
         }
-        l.push_str(&attrs(n));
+        l.push_str(&attrs(n, ax.secrets));
         // A native select's options fold into one attribute; pick by label.
         let options = if matches!(r, "combobox" | "listbox") { option_names(ax, n) } else { vec![] };
         if !options.is_empty() {
@@ -377,10 +380,15 @@ fn collect_cell(ax: &Ax, n: &Value, refs: &mut RefMap, mode: Mode, parts: &mut V
     }
 }
 
-fn attrs(n: &Value) -> String {
+fn attrs(n: &Value, secrets: &std::collections::HashSet<i64>) -> String {
     let mut a = String::new();
     if let Some(v) = n["value"]["value"].as_str().filter(|v| !v.is_empty()) {
-        a.push_str(&format!(" value={}", quote(&clean(v))));
+        let secret = n["backendDOMNodeId"].as_i64().is_some_and(|b| secrets.contains(&b));
+        if secret {
+            a.push_str(" value=\"•••\"");
+        } else {
+            a.push_str(&format!(" value={}", quote(&clean(v))));
+        }
     }
     if let Some(l) = prop(n, "level").and_then(Value::as_i64) {
         a.push_str(&format!(" level={l}"));

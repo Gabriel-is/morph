@@ -69,7 +69,9 @@ impl Browser {
             .as_str()
             .ok_or_else(|| anyhow!("attachToTarget returned no sessionId"))?
             .to_string();
-        for domain in ["Page.enable", "Runtime.enable", "DOM.enable", "Accessibility.enable"] {
+        // Runtime is not enabled: callFunctionOn works without it, and enabling
+        // it floods the event stream with console messages.
+        for domain in ["Page.enable", "DOM.enable", "Accessibility.enable"] {
             self.cdp.call(domain, json!({}), Some(&session_id)).await?;
         }
         let handle = PageHandle { target_id, session_id };
@@ -117,6 +119,36 @@ impl Browser {
         Ok(format!("{}:{loader}", p.target_id))
     }
 
+    /// Filled fields whose values must never reach the agent: password
+    /// inputs and fields marked as card data or one-time codes. Only fields
+    /// that have a value are inspected, so this costs a few CDP calls at most.
+    async fn secret_fields(&self, nodes: &[Value]) -> std::collections::HashSet<i64> {
+        let mut out = std::collections::HashSet::new();
+        for n in nodes {
+            let has_value = n["value"]["value"].as_str().is_some_and(|v| !v.is_empty());
+            let Some(b) = n["backendDOMNodeId"].as_i64() else { continue };
+            if !has_value {
+                continue;
+            }
+            let Ok(d) = self.page_call("DOM.describeNode", json!({ "backendNodeId": b })).await else {
+                // If we can't tell, treat it as secret: fail closed.
+                out.insert(b);
+                continue;
+            };
+            let attrs = d["node"]["attributes"].as_array().cloned().unwrap_or_default();
+            let get = |k: &str| {
+                attrs.chunks(2).find(|c| c[0] == k).and_then(|c| c[1].as_str()).unwrap_or("").to_ascii_lowercase()
+            };
+            let (ty, ac) = (get("type"), get("autocomplete"));
+            if ty == "password"
+                || ac.split_whitespace().any(|t| t.starts_with("cc-") || t == "one-time-code" || t.ends_with("-password"))
+            {
+                out.insert(b);
+            }
+        }
+        out
+    }
+
     pub async fn raw_ax_tree(&self) -> Result<Vec<Value>> {
         let r = self.page_call("Accessibility.getFullAXTree", json!({})).await?;
         Ok(r["nodes"].as_array().cloned().unwrap_or_default())
@@ -148,9 +180,10 @@ impl Browser {
         let doc = self.document_id().await?;
         let nodes = self.raw_ax_tree().await?;
         let info = self.page_info().await?;
+        let secrets = self.secret_fields(&nodes).await;
         let mut refs = self.refs.lock().await;
         refs.reset_for(&doc);
-        let text = snapshot::render(&nodes, &mut refs, mode);
+        let text = snapshot::render(&nodes, &mut refs, mode, &secrets);
         let count = text.matches(" ref=").count();
         Ok((
             Snapshot {
