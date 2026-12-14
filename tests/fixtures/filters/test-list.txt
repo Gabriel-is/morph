@@ -1,0 +1,5 @@
+! Morph's own test filter list (AGPL-3.0). Adblock Plus syntax, like EasyList.
+/ads/*
+@@/ads/allowed.js
+||tracker.example.test^$third-party
+/pixel/track.gif$third-party

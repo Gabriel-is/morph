@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Morph Fixture: Adblock</title></head>
+<body><h1>Ad blocking fixture</h1>
+<script>
+  // Built at runtime so the fixture works on any port.
+  const p = location.port;
+  const add = (tag, attrs) => { const el = document.createElement(tag); Object.assign(el, attrs); document.body.append(el); };
+  add('script', { src: '/ads/banner.js' });                                   // blocked: /ads/*
+  add('script', { src: '/ads/allowed.js' });                                  // allowed: @@ exception
+  add('script', { src: '/content/main.js' });                                 // allowed: no rule
+  add('img', { src: '/pixel/track.gif?fp=1', alt: '' });                       // allowed: first-party
+  add('img', { src: `http://tracker.example.test:${p}/pixel/track.gif?tp=1`, alt: '' }); // blocked: third-party tracker
+  add('iframe', { src: '/ads/frame.html' });                                  // blocked: ad frame
+</script></body></html>

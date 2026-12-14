@@ -1,5 +1,6 @@
 //! Morph browser process.
 
+mod adblock;
 mod app;
 mod config;
 mod platform;
@@ -33,6 +34,22 @@ fn main() {
         }
     };
 
+    // Ad and tracker blocking (docs/design/adblock.md).
+    let lists = CefString::from("adblock-lists");
+    if cmd.has_switch(Some(&lists)) != 0 {
+        let dir = CefString::from(&cmd.switch_value(Some(&lists))).to_string();
+        match adblock::init(std::path::Path::new(&dir)) {
+            Ok(l) => eprintln!(
+                "morph: adblock: {} list{}, {} rules, loaded in {} ms",
+                l.lists,
+                if l.lists == 1 { "" } else { "s" },
+                l.rules,
+                l.millis
+            ),
+            Err(e) => eprintln!("morph: adblock disabled: {e}"),
+        }
+    }
+
     let settings = Settings {
         no_sandbox: true as _,
         windowless_rendering_enabled: true as _,
@@ -62,6 +79,10 @@ fn main() {
         config.surface, config.cdp_port, config.url
     );
     run_message_loop();
+    if adblock::enabled() {
+        let (blocked, checked) = adblock::stats();
+        eprintln!("morph: adblock blocked {blocked} of {checked} requests");
+    }
     shutdown();
     eprintln!("morph: shut down");
     // Our own scratch profile; a caller-supplied --profile-dir is kept.

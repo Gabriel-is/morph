@@ -1,0 +1,68 @@
+// Ad/tracker blocking, ported from Grab (docs/design/adblock.md), bite 1:
+// network blocking in the shell. "Blocked" means the request never reached
+// the fixture server.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { launchMorph, serveFixtures, connectBridge, FIXTURES } from '../lib/harness.js';
+
+const LISTS = join(FIXTURES, 'filters');
+// Fake hosts resolve to the local fixture server: no real DNS, fully offline.
+const hosts = ['--host-resolver-rules=MAP www.morph.test 127.0.0.1, MAP tracker.example.test 127.0.0.1'];
+
+async function load(t, { adblock, page = 'adblock.html' }) {
+  const site = await serveFixtures();
+  t.after(() => site.close());
+  const url = `http://www.morph.test:${site.port}/${page}`;
+  const morph = await launchMorph({ url, extraArgs: [...hosts, ...(adblock ? [`--adblock-lists=${LISTS}`] : [])] });
+  t.after(() => morph.close());
+  const mcp = await connectBridge(morph);
+  t.after(() => mcp.close());
+  // Wait until the page (and, on the fixture page, its last allowed script) has loaded.
+  const marker = page === 'adblock.html' ? '/content/main.js' : `/${page}`;
+  for (let i = 0; i < 50 && !site.requests.some((r) => r.path === marker); i++) await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => setTimeout(r, 700));
+  const seen = (host, path, query = '') => site.requests.some((r) => r.host === host && r.path === path && r.query.startsWith(query));
+  return { site, morph, mcp, seen };
+}
+
+test('blocks ads and third-party trackers, honours exceptions and first-party use', async (t) => {
+  const { seen, morph } = await load(t, { adblock: true });
+  assert.ok(seen('www.morph.test', '/adblock.html'), 'page itself loads');
+  assert.ok(!seen('www.morph.test', '/ads/banner.js'), '/ads/* script must be blocked');
+  assert.ok(!seen('www.morph.test', '/ads/frame.html'), 'ad iframe must be blocked');
+  assert.ok(!seen('tracker.example.test', '/pixel/track.gif'), 'third-party tracker must be blocked');
+  assert.ok(seen('www.morph.test', '/ads/allowed.js'), '@@ exception must let allowed.js through');
+  assert.ok(seen('www.morph.test', '/content/main.js'), 'ordinary content loads');
+  assert.ok(seen('www.morph.test', '/pixel/track.gif', '?fp=1'), 'same path first-party is not blocked ($third-party)');
+  assert.match(morph.log(), /morph: adblock: 1 list, \d+ rules/);
+});
+
+test('without --adblock-lists nothing is blocked', async (t) => {
+  const { seen } = await load(t, { adblock: false });
+  for (const [h, p] of [['www.morph.test', '/ads/banner.js'], ['www.morph.test', '/ads/frame.html'], ['tracker.example.test', '/pixel/track.gif']]) {
+    assert.ok(seen(h, p), `${h}${p} should load when blocking is off`);
+  }
+});
+
+test('never blocks the top-level document, even if its URL matches a rule', async (t) => {
+  const { mcp, seen } = await load(t, { adblock: true, page: 'ads/page.html' });
+  assert.ok(seen('www.morph.test', '/ads/page.html'));
+  assert.equal((await mcp.tool('get_url')).title, 'Morph Fixture: Ads Page');
+});
+
+test('reports blocking stats on shutdown', async (t) => {
+  const { morph } = await load(t, { adblock: true });
+  await morph.close();
+  const m = morph.log().match(/morph: adblock blocked (\d+) of (\d+) requests/);
+  assert.ok(m, morph.log());
+  assert.ok(Number(m[1]) >= 3, `blocked ${m[1]}`);
+});
+
+test('a missing lists folder logs a warning and runs unblocked', async (t) => {
+  const site = await serveFixtures();
+  t.after(() => site.close());
+  const morph = await launchMorph({ url: site.url('hello.html'), extraArgs: ['--adblock-lists=/nonexistent/morph-lists'] });
+  t.after(() => morph.close());
+  assert.match(morph.log(), /morph: adblock disabled: /);
+});
