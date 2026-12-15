@@ -2,6 +2,7 @@
 //!
 //! Usage: morph-mcp [--cdp http://127.0.0.1:9222]   (or MORPH_CDP env)
 
+mod actions;
 mod browser;
 mod cdp;
 mod mcp;
