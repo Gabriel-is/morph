@@ -12,6 +12,7 @@ License: AGPL-3.0-only.
 |---|---|
 | `crates/shell` | `morph` (browser process) + `morph_helper` (Chromium sub-processes) |
 | `crates/shell/src/platform` | Per-OS setup (macOS `NSApplication`, others no-op) |
+| `crates/bridge` | `morph-mcp`: MCP server (stdio) that drives Morph over CDP |
 | `crates/bundle` | `cargo run -p morph-bundle` → `target/bundle/morph.app` |
 | `tests/` | Node + `playwright-core` end-to-end tests against local fixtures |
 
@@ -28,6 +29,18 @@ Switches: `--url`, `--cdp-port` (default 9222), `--headed` (native window; defau
 `--profile-dir` (default: fresh temp dir).
 
 Off-screen is the default so it runs headless in CI and on the Mini without a Dock icon.
+
+## Agent bridge (MCP)
+
+```sh
+cargo build -p morph-bridge
+target/debug/morph-mcp --cdp http://127.0.0.1:9222     # or MORPH_CDP=...
+```
+
+Register it with an MCP client as a stdio server, e.g.
+`claude mcp add morph -- /path/to/morph/target/debug/morph-mcp --cdp http://127.0.0.1:9222`.
+
+Tools: `get_url`, `navigate`.
 
 ## Test
 
