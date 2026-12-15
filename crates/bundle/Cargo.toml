@@ -1,0 +1,12 @@
+[package]
+name = "morph-bundle"
+description = "Builds the Morph app bundle (macOS .app with CEF helpers)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cef = { workspace = true, features = ["build-util"] }
+anyhow = "1"
+semver = "1"

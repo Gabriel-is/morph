@@ -1,0 +1,5 @@
+# CEF binaries are downloaded once into ./.cef (gitignored) and shared by every
+# crate that links cef-dll-sys, so the ~1 GB distribution is not duplicated per
+# build profile. Delete ./.cef and ./target to reclaim all build space.
+[env]
+CEF_PATH = { value = ".cef", relative = true }

@@ -1,0 +1,30 @@
+name: ci
+# Runs only for main: pushes to main and PRs targeting main. Stacked PRs
+# (based on another branch) skip CI until they're retargeted to main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  e2e-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cef
+            ~/.cargo/registry
+            target
+          key: cef-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: brew install ninja
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cd tests && npm ci
+      - run: ./scripts/test.sh

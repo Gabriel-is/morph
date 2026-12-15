@@ -1,0 +1,12 @@
+{
+  "name": "morph-tests",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --test-reporter=spec e2e/*.test.js"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  }
+}
