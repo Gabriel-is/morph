@@ -177,11 +177,17 @@ The hung instance ignored both SIGTERMs. The second one calls `std::process::exi
 - **Garden-derived key:** a compromised Garden master means every profile everywhere. Derive per profile, and never cache it outside the Keychain.
 - **Licenses:** `tungstenite` (MIT/Apache-2.0) and `getrandom` (MIT/Apache-2.0) are AGPL-compatible; no new copyleft conflicts.
 
-## Open questions for Gabe
-1. Is **same-uid** an acceptable trust boundary, or do you want per-client attach approval in headed mode?
-2. OK to **remove `--cdp-port`** and require `--cdp-loopback` + token for Playwright and DevTools?
-3. **Idle exit**: 10 min default for off-screen runs with no lifeline?
-4. Kept profiles: OK with Keychain prompts, or should dev builds get a **stable self-signed identity**? Do you have a Developer ID for release signing?
-5. Hidden text: **omit by default** (with a count), or always include it, tagged?
-6. Accept **`--no-sandbox` on Linux CI** if the runner blocks user namespaces?
-7. Pinch-zoomed pages: **convert coordinates**, or simply refuse?
+## Decisions (Gabe, 2026-12-15)
+1. **Ask before an agent attaches to a visible window.** The first time a new client connects to a headed Morph, Morph shows "<client> wants to control Morph. Allow?" and remembers the answer. Background instances started by the agent itself need no prompt (the agent owns them).
+2. **Remove `--cdp-port`.** There's no TCP port by default; `--cdp-loopback` (with a token) is opt-in for Playwright tests and DevTools.
+3. **Idle exit: 10 minutes**, for background (off-screen) instances with nothing connected only. Visible windows never quit by themselves.
+4. **Keychain prompts are OK.** Sign builds with Gabe's existing "Apple Development" certificate so the Keychain remembers "Always Allow" across rebuilds. A "Developer ID Application" certificate (same paid account, one-time setup, walkthrough later) is needed only to distribute Morph to other people.
+5. **Hidden page text is a user setting**, default **omitted** (safer against hidden prompt injection, and cheaper), with a toggle in settings.
+6. **Linux comes later, not yet.** Decide the Linux-CI sandbox question when Linux support starts. Omarchy integration is on the roadmap.
+7. **Pinch/page zoom: convert coordinates**, and refuse only when the conversion can't be done reliably. More importantly, the *addressing* model should be semantic, like Playwright locators. Agents address elements by role + accessible name, label, text or test id (`click(role="button", name="Create account")`) as well as by ref. A locator re-resolves on every call, so it never goes stale. Coordinates stay an internal detail of the final click. (New design item; see below.)
+
+## Added by decision 7: semantic locators (Playwright-style)
+- **Tools accept a locator wherever they accept a ref:** `{ role, name }`, `{ label }`, `{ text }`, `{ placeholder }`, `{ testId }`, with an optional `nth` and `exact`. It's resolved against the current a11y tree at call time.
+- **Strictness like Playwright:** zero matches is an error that lists the near misses; more than one match is an error that lists the candidates with refs, unless `nth` is given. No guessing.
+- **Refs stay** for speed and for unlabelled elements. Snapshots can show a suggested locator for each ref, so an agent can switch to a stable address for multi-step tasks.
+- **Test:** the form fixture is filled using locators only; the same task still works after the page re-renders and every ref changes.
