@@ -1,0 +1,1 @@
+window.bannerRan = true;

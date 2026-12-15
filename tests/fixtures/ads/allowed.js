@@ -1,0 +1,1 @@
+window.allowedRan = true;

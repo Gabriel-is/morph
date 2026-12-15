@@ -64,6 +64,10 @@ wrap_client! {
     }
 
     impl Client {
+        fn request_handler(&self) -> Option<RequestHandler> {
+            crate::adblock::enabled().then(crate::adblock::BlockingRequestHandler::new)
+        }
+
         fn render_handler(&self) -> Option<RenderHandler> {
             Some(self.render_handler.clone())
         }

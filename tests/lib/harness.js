@@ -32,8 +32,10 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 /** Static server for tests/fixtures on an ephemeral port. Records POST bodies. */
 export async function serveFixtures() {
   const posts = [];
+  const requests = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
+    requests.push({ host: (req.headers.host || '').split(':')[0], path: url.pathname, query: url.search });
     if (req.method === 'POST') {
       let body = '';
       req.on('data', (c) => (body += c));
@@ -55,7 +57,8 @@ export async function serveFixtures() {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  return { base, posts, url: (p) => `${base}/${p}`, close: () => new Promise((r) => server.close(r)) };
+  const port = server.address().port;
+  return { base, port, posts, requests, url: (p) => `${base}/${p}`, close: () => new Promise((r) => server.close(r)) };
 }
 
 async function freePort() {
@@ -67,13 +70,14 @@ async function freePort() {
 }
 
 /** Launch Morph off-screen and wait until its CDP endpoint answers. */
-export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false } = {}) {
+export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [] } = {}) {
   const port = await freePort();
   // ownProfile: let Morph create (and clean up) its own temp profile.
   const profile = ownProfile ? null : (profileDir ?? mkdtempSync(join(tmpdir(), 'morph-test-')));
   const keep = Boolean(profileDir);
   const args = [`--url=${url}`, `--cdp-port=${port}`];
   if (profile) args.push(`--profile-dir=${profile}`);
+  args.push(...extraArgs);
   const proc = spawn(morphBinary(), args, {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
