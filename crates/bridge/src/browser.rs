@@ -2,6 +2,7 @@
 //! attached CDP session.
 
 use crate::cdp::Cdp;
+use crate::snapshot::{self, Mode, RefMap};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -15,6 +16,7 @@ pub struct PageHandle {
 pub struct Browser {
     pub cdp: Cdp,
     page: Mutex<Option<PageHandle>>,
+    pub refs: Mutex<RefMap>,
 }
 
 fn is_user_page(t: &Value) -> bool {
@@ -26,7 +28,7 @@ fn is_user_page(t: &Value) -> bool {
 
 impl Browser {
     pub fn new(cdp: Cdp) -> Self {
-        Self { cdp, page: Mutex::new(None) }
+        Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()) }
     }
 
     async fn page_targets(&self) -> Result<Vec<Value>> {
@@ -57,7 +59,7 @@ impl Browser {
             .as_str()
             .ok_or_else(|| anyhow!("attachToTarget returned no sessionId"))?
             .to_string();
-        for domain in ["Page.enable", "Runtime.enable"] {
+        for domain in ["Page.enable", "Runtime.enable", "DOM.enable", "Accessibility.enable"] {
             self.cdp.call(domain, json!({}), Some(&session_id)).await?;
         }
         let handle = PageHandle { target_id, session_id };
@@ -78,5 +80,44 @@ impl Browser {
             .call("Target.getTargetInfo", json!({ "targetId": p.target_id }), None)
             .await?;
         Ok(json!({ "url": r["targetInfo"]["url"], "title": r["targetInfo"]["title"] }))
+    }
+}
+
+/// A rendered snapshot plus the page it came from.
+pub struct Snapshot {
+    pub url: String,
+    pub title: String,
+    pub text: String,
+    pub refs: usize,
+}
+
+impl Browser {
+    /// Identity of the current document; refs reset when it changes.
+    pub async fn document_id(&self) -> Result<String> {
+        let p = self.page().await?;
+        let tree = self.page_call("Page.getFrameTree", json!({})).await?;
+        let loader = tree["frameTree"]["frame"]["loaderId"].as_str().unwrap_or_default();
+        Ok(format!("{}:{loader}", p.target_id))
+    }
+
+    pub async fn raw_ax_tree(&self) -> Result<Vec<Value>> {
+        let r = self.page_call("Accessibility.getFullAXTree", json!({})).await?;
+        Ok(r["nodes"].as_array().cloned().unwrap_or_default())
+    }
+
+    pub async fn snapshot(&self, mode: Mode) -> Result<Snapshot> {
+        let doc = self.document_id().await?;
+        let nodes = self.raw_ax_tree().await?;
+        let info = self.page_info().await?;
+        let mut refs = self.refs.lock().await;
+        refs.reset_for(&doc);
+        let text = snapshot::render(&nodes, &mut refs, mode);
+        let count = text.matches(" ref=").count();
+        Ok(Snapshot {
+            url: info["url"].as_str().unwrap_or_default().to_string(),
+            title: info["title"].as_str().unwrap_or_default().to_string(),
+            text,
+            refs: count,
+        })
     }
 }

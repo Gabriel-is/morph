@@ -5,6 +5,7 @@
 mod browser;
 mod cdp;
 mod mcp;
+mod snapshot;
 mod tools;
 
 use std::sync::Arc;

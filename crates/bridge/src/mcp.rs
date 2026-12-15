@@ -66,9 +66,9 @@ async fn handle(browser: &Browser, line: &str) -> Option<Value> {
             let name = params["name"].as_str().unwrap_or_default();
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             match tools::call(browser, name, &args).await {
-                Ok(v) => json!({
-                    "content": [{ "type": "text", "text": v.to_string() }],
-                    "structuredContent": v,
+                Ok(out) => json!({
+                    "content": [{ "type": "text", "text": out.text }],
+                    "structuredContent": out.structured,
                     "isError": false
                 }),
                 Err(e) => json!({

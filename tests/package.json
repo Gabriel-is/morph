@@ -4,10 +4,12 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "test": "node --test --test-concurrency=1 --test-reporter=spec e2e/*.test.js"
+    "test": "node --test --test-concurrency=1 --test-reporter=spec e2e/*.test.js",
+    "metrics": "node bench/metrics.js"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "js-tiktoken": "^1.0.21",
     "playwright-core": "1.66.0"
   }
 }
