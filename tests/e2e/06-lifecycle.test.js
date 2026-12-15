@@ -1,7 +1,7 @@
 // Shell lifecycle: orderly shutdown on signals and a real on-disk profile.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -9,14 +9,16 @@ import { launchMorph, serveFixtures } from '../lib/harness.js';
 
 test('SIGTERM shuts down cleanly and removes the auto-created profile', async () => {
   const morph = await launchMorph({ ownProfile: true });
-  const m = morph.log().match(/morph: \w+ surface/);
-  assert.ok(m, morph.log());
-  const profile = join(tmpdir(), `morph-profile-${morph.proc.pid}`);
+  assert.match(morph.log(), /morph: \w+ surface/);
+  const mine = () => readdirSync(tmpdir()).filter((n) => n.startsWith(`morph-profile-${morph.proc.pid}-`));
+  const live = mine();
+  assert.equal(live.length, 1, `expected one auto profile, found ${live}`);
+  assert.equal(statSync(join(tmpdir(), live[0])).mode & 0o777, 0o700, 'auto profile must be owner-only');
   const { code, forced } = await morph.close();
   assert.equal(forced, false, 'needed SIGKILL');
   assert.equal(code, 0);
   assert.match(morph.log(), /morph: shut down/);
-  assert.equal(existsSync(profile), false, `${profile} left behind`);
+  assert.deepEqual(mine(), [], 'auto profile left behind');
 });
 
 test('--profile-dir persists storage across restarts (not in-memory)', async (t) => {

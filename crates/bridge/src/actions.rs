@@ -117,16 +117,28 @@ impl Browser {
                 if (!inner || inner === hit) break;
                 hit = inner;
             }
-            if (!hit) return 'nothing at the click point';
+            if (!hit) return 'covered:nothing at the click point';
+            const desc = (n) => 'covered:' + String(n.outerHTML || n.nodeName).slice(0, 80);
             const host = (n) => { const r = n.getRootNode(); return r && r.host ? r.host : null; };
-            for (let n = hit; n; n = n.parentNode || host(n)) if (n === this) return '';
-            if (hit.control === this) return '';
-            if (this.labels && [...this.labels].some((l) => l.contains(hit))) return '';
-            return (hit.outerHTML || hit.nodeName).slice(0, 80);
+            if (hit.control === this) return 'ok';
+            if (this.labels && [...this.labels].some((l) => l.contains(hit))) return 'ok';
+            let inside = false;
+            for (let n = hit; n; n = n.parentNode || host(n)) if (n === this) { inside = true; break; }
+            if (!inside) return desc(hit);
+            // Inside the target, but on a *different* control nested in it
+            // (e.g. a Delete button in a card): refuse rather than misclick.
+            const CTL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=menuitem],[role=tab],[role=switch],[contenteditable=""],[contenteditable=true]';
+            for (let n = hit; n && n !== this; n = n.parentNode || host(n)) {
+              if (n.nodeType === 1 && n.matches(CTL)) return 'nested:' + String(n.outerHTML || n.nodeName).slice(0, 80);
+            }
+            return 'ok';
         }"#, vec![json!(x), json!(y)]).await?;
+        // Fail closed: anything but an explicit "ok" refuses the click.
         match verdict.as_str() {
-            Some("") | None => Ok(()),
-            Some(other) => bail!("element is covered by another element: {other}"),
+            Some("ok") => Ok(()),
+            Some(v) if v.starts_with("nested:") => bail!("the click would land on a different control inside this element: {}", &v[7..]),
+            Some(v) if v.starts_with("covered:") => bail!("element is covered by another element: {}", &v[8..]),
+            _ => bail!("could not verify what the click would hit; refusing to click"),
         }
     }
 
@@ -151,7 +163,7 @@ impl Browser {
     /// and optionally press Enter.
     pub async fn type_text(&self, r: &str, text: &str, clear: bool, submit: bool) -> Result<Value> {
         let t = self.resolve_ref(r).await?;
-        let editable = self.on_element(&t, "function(){ if (this.isContentEditable) return 'ok'; if (this.disabled || this.readOnly) return 'readonly'; if (this.tagName === 'TEXTAREA') return 'ok'; if (this.tagName !== 'INPUT') return 'no'; return ['checkbox','radio','button','submit','reset','file','image','color','range','hidden'].includes(this.type) ? 'input:' + this.type : 'ok' }", vec![]).await?;
+        let editable = self.on_element(&t, "function(){ if (this.isContentEditable) return 'ok'; if (this.matches(':disabled') || this.readOnly) return 'readonly'; if (this.tagName === 'TEXTAREA') return 'ok'; if (this.tagName !== 'INPUT') return 'no'; return ['checkbox','radio','button','submit','reset','file','image','color','range','hidden'].includes(this.type) ? 'input:' + this.type : 'ok' }", vec![]).await?;
         match editable.as_str().unwrap_or("no") {
             "ok" => {}
             "readonly" => bail!("{r} is disabled or read-only"),
@@ -159,6 +171,11 @@ impl Browser {
             _ => bail!("{r} is not an editable field"),
         }
         self.page_call("DOM.focus", json!({ "backendNodeId": t.backend })).await?;
+        // insertText goes to whatever has focus, so make sure that's us.
+        let focused = self.on_element(&t, "function(){ let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a === this || this.contains(a) }", vec![]).await?;
+        if focused != json!(true) {
+            bail!("{r} could not be focused; nothing was typed");
+        }
         if clear {
             // Select existing content; insertText below replaces the selection.
             self.on_element(&t, "function(){ if (this.select) this.select(); else { const s=getSelection(); s.selectAllChildren(this); } }", vec![]).await?;
@@ -217,7 +234,7 @@ impl Browser {
         let mut events = self.cdp.subscribe();
         action.await?;
         let session = page.session_id.clone();
-        let navigated = wait_for_navigation(&mut events, &session, &main_frame, window).await?;
+        let navigated = wait_for_navigation(self, &mut events, &session, &main_frame, window).await?;
         let mut info = self.page_info().await?;
         info["navigated"] = json!(navigated);
         Ok(info)
@@ -229,6 +246,7 @@ impl Browser {
 /// pushState) and navigations that never commit (downloads, 204s, new tabs)
 /// return without waiting for a load that will not come.
 pub async fn wait_for_navigation(
+    browser: &Browser,
     events: &mut tokio::sync::broadcast::Receiver<crate::cdp::Event>,
     session: &str,
     main_frame: &str,
@@ -236,14 +254,17 @@ pub async fn wait_for_navigation(
 ) -> Result<bool> {
     use tokio::time::{Instant, timeout_at};
     let is_main = |p: &Value| p["frameId"].as_str().or(p["frame"]["id"].as_str()) == Some(main_frame);
-    // Phase 1: did anything start within the window?
     let mut deadline = Instant::now() + window;
-    let mut requested = false;
-    let mut loading = false;
+    let mut requested: Option<String> = None;
+    let mut committed = false; // a new document was committed (frameNavigated)
+    let mut lagged = false;
     loop {
         let e = match timeout_at(deadline, events.recv()).await {
             Err(_) => break,
-            Ok(Err(RecvError::Lagged(_))) => continue,
+            Ok(Err(RecvError::Lagged(_))) => {
+                lagged = true;
+                continue;
+            }
             Ok(Err(_)) => return Ok(false),
             Ok(Ok(e)) => e,
         };
@@ -251,22 +272,43 @@ pub async fn wait_for_navigation(
             continue;
         }
         match e.method.as_str() {
-            "Page.navigatedWithinDocument" => return Ok(false),
-            "Page.frameRequestedNavigation" | "Page.frameStartedNavigating" if !requested && !loading => {
-                // Give the request time to commit before declaring it a no-op.
-                requested = true;
-                deadline = Instant::now() + COMMIT_WINDOW;
+            // A #fragment jump is unambiguous: same document, done.
+            // History-API changes (pushState/replaceState) are not: a scroll
+            // handler on a docs site fires them too, wrapped in the same
+            // loading events, and the action's real navigation can follow.
+            // So note them and keep watching until the window closes.
+            "Page.navigatedWithinDocument" if !committed => {
+                if e.params["navigationType"] == "fragment" {
+                    return Ok(false);
+                }
             }
-            "Page.frameStartedLoading" | "Page.frameNavigated" => {
-                loading = true;
+            "Page.frameRequestedNavigation" | "Page.frameStartedNavigating" if !committed => {
+                let same_doc = e.params["navigationType"].as_str().is_some_and(|t| t.to_ascii_lowercase().contains("samedocument"));
+                if !same_doc && requested.is_none() {
+                    requested = Some(e.params["url"].as_str().unwrap_or_default().to_string());
+                    deadline = Instant::now() + COMMIT_WINDOW;
+                }
+            }
+            "Page.frameNavigated" => {
+                committed = true;
                 deadline = Instant::now() + LOAD_TIMEOUT;
             }
-            "Page.loadEventFired" if loading => return Ok(true),
-            "Page.frameStoppedLoading" if loading => return Ok(true),
+            "Page.loadEventFired" if committed => return Ok(true),
+            "Page.frameStoppedLoading" if committed => return Ok(true),
+            // Stopped without a new document (history-API change, cancelled
+            // request): keep watching until the window closes.
+            "Page.frameStoppedLoading" => {}
             _ => {}
         }
     }
-    if loading {
+    if committed {
+        // We may have missed loadEventFired while the event stream lagged.
+        if lagged {
+            let state = browser.page_call("Runtime.evaluate", json!({ "expression": "document.readyState", "returnByValue": true })).await?;
+            if state["result"]["value"] == "complete" {
+                return Ok(true);
+            }
+        }
         bail!("navigation started but the page did not finish loading in {}s", LOAD_TIMEOUT.as_secs());
     }
     Ok(false)

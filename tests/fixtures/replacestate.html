@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Morph Fixture: ReplaceState</title></head>
+<body><div style="height:3000px">Long docs page</div>
+<a href="second.html">Next chapter</a>
+<script>addEventListener('scroll', () => history.replaceState({}, '', '?y=' + Math.round(scrollY)));</script>
+</body></html>

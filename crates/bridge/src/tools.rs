@@ -191,7 +191,20 @@ fn report(obs: Observation, verb: String, info: Value) -> Result<Output> {
     })
 }
 
+/// Agents may only load web pages: never file://, chrome://, devtools://,
+/// javascript: or view-source: (a prompt-injected page could otherwise ask
+/// the agent to open local files and leak them).
+fn check_scheme(url: &str) -> Result<()> {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower == "about:blank" {
+        Ok(())
+    } else {
+        bail!("refused: navigate allows only http, https and about:blank URLs")
+    }
+}
+
 async fn navigate(browser: &Browser, url: &str) -> Result<Value> {
+    check_scheme(url)?;
     let page = browser.page().await?;
     let tree = browser.page_call("Page.getFrameTree", json!({})).await?;
     let main_frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_string();
@@ -207,7 +220,7 @@ async fn navigate(browser: &Browser, url: &str) -> Result<Value> {
         i
     } else {
         let navigated = crate::actions::wait_for_navigation(
-            &mut events, &page.session_id, &main_frame, Duration::from_secs(5),
+            browser, &mut events, &page.session_id, &main_frame, Duration::from_secs(5),
         )
         .await?;
         let mut i = browser.page_info().await?;
