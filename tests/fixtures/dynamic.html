@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Morph Fixture: Dynamic</title></head>
+<body><main><h1>Todo</h1>
+<ul aria-label="Items" id="items"><li>Milk</li><li>Bread</li></ul>
+<button onclick="add('Eggs')">Add item</button>
+<button onclick="setTimeout(()=>add('Coffee'),1000)">Add later</button>
+<button onclick="items.lastElementChild?.remove()">Remove last</button>
+<button onclick="document.title='Todo (edited)'">Rename</button>
+</main>
+<script>const items=document.getElementById('items');function add(t){const li=document.createElement('li');li.textContent=t;items.append(li)}</script>
+</body></html>

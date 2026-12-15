@@ -42,13 +42,17 @@ pub struct RefMap {
     next: u32,
     by_backend: HashMap<i64, String>,
     by_ref: HashMap<String, i64>,
+    /// Refs handed out for earlier documents, to explain stale refs.
+    retired: std::collections::HashSet<String>,
 }
 
 impl RefMap {
     /// Forget all refs when the page moves to a new document.
     pub fn reset_for(&mut self, document: &str) {
         if self.document != document {
-            *self = RefMap { document: document.to_string(), ..Default::default() };
+            let mut retired = std::mem::take(&mut self.retired);
+            retired.extend(self.by_ref.keys().cloned());
+            *self = RefMap { document: document.to_string(), retired, ..Default::default() };
         }
     }
 
@@ -61,6 +65,11 @@ impl RefMap {
         self.by_backend.insert(backend, r.clone());
         self.by_ref.insert(r.clone(), backend);
         r
+    }
+
+    /// True if `r` was issued for an earlier document, not this one.
+    pub fn is_retired(&self, r: &str) -> bool {
+        !self.by_ref.contains_key(r) && self.retired.contains(r)
     }
 
     pub fn backend_for(&self, r: &str) -> Option<i64> {
@@ -107,6 +116,11 @@ impl Writer {
     fn line(&mut self, depth: usize, l: &str) {
         self.flush();
         push_line(&mut self.out, depth, l);
+    }
+
+    fn raw(&mut self, text: &str) {
+        self.flush();
+        self.out.push_str(text);
     }
 
     fn flush(&mut self) {
@@ -254,6 +268,30 @@ fn walk(
         for c in children(ax, n) {
             walk(ax, c, depth + 1, &nm, refs, mode, out);
         }
+    } else if !ignored && r == "listitem" {
+        // Render the item on its own; one text line becomes `listitem "..."`,
+        // one element is hoisted as-is, anything more keeps the wrapper.
+        out.flush();
+        let mut sub = Writer::default();
+        for c in children(ax, n) {
+            walk(ax, c, depth + 1, parent_name, refs, mode, &mut sub);
+        }
+        let body = sub.finish();
+        let lines: Vec<&str> = body.lines().collect();
+        match lines.as_slice() {
+            [] => {}
+            [one] => {
+                let one = one.trim_start();
+                match one.strip_prefix("text ") {
+                    Some(q) => out.line(depth, &format!("listitem {q}")),
+                    None => out.line(depth, one),
+                }
+            }
+            _ => {
+                out.line(depth, "listitem");
+                out.raw(&body);
+            }
+        }
     } else if r == "caption" {
         // Skipped caption: its text is the table name already shown.
     } else {
@@ -265,11 +303,22 @@ fn walk(
             None if nm.is_empty() => parent_name,
             None => nm.as_str(),
         };
+        // Block boundaries end a text run so paragraphs don't merge.
+        let block = BLOCKS.contains(&r);
+        if block {
+            out.flush();
+        }
         for c in children(ax, n) {
             walk(ax, c, depth, pass, refs, mode, out);
         }
+        if block {
+            out.flush();
+        }
     }
 }
+
+/// Transparent roles that still separate text runs.
+const BLOCKS: &[&str] = &["paragraph", "blockquote", "listitem", "section", "group", "term", "definition"];
 
 /// Option labels under a select-like control, if it holds only options.
 fn option_names(ax: &Ax, n: &Value) -> Vec<String> {

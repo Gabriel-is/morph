@@ -1,6 +1,6 @@
 //! MCP tools exposed by the bridge. Each tool returns JSON.
 
-use crate::browser::Browser;
+use crate::browser::{Browser, Observation};
 use crate::snapshot::Mode;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ pub fn list() -> Value {
             "description": "Load a URL in the current page and wait for the load event.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "url": { "type": "string", "description": "Absolute URL" } },
+                "properties": { "url": { "type": "string", "description": "Absolute URL" }, "observe": { "type": "string", "enum": ["diff", "full", "none"], "default": "diff", "description": "What to return about the page afterwards: only what changed since your last snapshot (diff), the whole snapshot (full), or nothing" } },
                 "required": ["url"],
                 "additionalProperties": false
             }
@@ -33,17 +33,18 @@ pub fn list() -> Value {
                         "type": "string",
                         "enum": ["full", "interactive"],
                         "description": "full (default) includes visible text; interactive keeps only structure and controls"
-                    }
+                    },
+                    "diff": { "type": "boolean", "default": false, "description": "Return only what changed since your last snapshot (e.g. to watch async updates)" }
                 },
                 "additionalProperties": false
             }
         },
         {
             "name": "click",
-            "description": "Click the element with this ref (from snapshot). Waits for any navigation it causes. Fails if the element is hidden or covered.",
+            "description": "Click the element with this ref (from snapshot). Waits for any navigation it causes, then returns what changed on the page. Fails if the element is hidden or covered.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "ref": { "type": "string", "description": "Element ref, e.g. e12" } },
+                "properties": { "ref": { "type": "string", "description": "Element ref, e.g. e12" }, "observe": { "type": "string", "enum": ["diff", "full", "none"], "default": "diff", "description": "What to return about the page afterwards: only what changed since your last snapshot (diff), the whole snapshot (full), or nothing" } },
                 "required": ["ref"],
                 "additionalProperties": false
             }
@@ -57,7 +58,8 @@ pub fn list() -> Value {
                     "ref": { "type": "string" },
                     "text": { "type": "string" },
                     "clear": { "type": "boolean", "default": true },
-                    "submit": { "type": "boolean", "default": false }
+                    "submit": { "type": "boolean", "default": false },
+                    "observe": { "type": "string", "enum": ["diff", "full", "none"], "default": "diff", "description": "What to return about the page afterwards: only what changed since your last snapshot (diff), the whole snapshot (full), or nothing" }
                 },
                 "required": ["ref", "text"],
                 "additionalProperties": false
@@ -68,7 +70,7 @@ pub fn list() -> Value {
             "description": "Choose an option of a select (combobox with options=[...]) by its label.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "ref": { "type": "string" }, "option": { "type": "string" } },
+                "properties": { "ref": { "type": "string" }, "option": { "type": "string" }, "observe": { "type": "string", "enum": ["diff", "full", "none"], "default": "diff", "description": "What to return about the page afterwards: only what changed since your last snapshot (diff), the whole snapshot (full), or nothing" } },
                 "required": ["ref", "option"],
                 "additionalProperties": false
             }
@@ -96,31 +98,98 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
     match name {
         "get_url" => Ok(browser.page_info().await?.into()),
         "navigate" => {
-            let url = args["url"].as_str().ok_or_else(|| anyhow!("`url` is required"))?;
-            Ok(navigate(browser, url).await?.into())
+            let url = arg(args, "url")?;
+            let mut info = navigate(browser, url).await?;
+            info["navigated"] = json!(true);
+            act(browser, args, format!("navigated to {url}"), info).await
         }
         "snapshot" => {
             let mode = match args["mode"].as_str() {
-                None | Some("full") => Mode::Full,
-                Some("interactive") => Mode::Interactive,
+                None => None,
+                Some("full") => Some(Mode::Full),
+                Some("interactive") => Some(Mode::Interactive),
                 Some(m) => bail!("unknown mode: {m}"),
             };
-            let snap = browser.snapshot(mode).await?;
+            if args["diff"].as_bool().unwrap_or(false) {
+                let info = browser.page_info().await?;
+                return report(browser.observe(mode).await?, "snapshot".into(), info);
+            }
+            let snap = browser.snapshot(mode.unwrap_or(Mode::Full)).await?;
             let text = format!("# {} — {}\n{}", snap.title, snap.url, snap.text);
             Ok(Output {
                 structured: json!({ "url": snap.url, "title": snap.title, "refs": snap.refs, "snapshot": snap.text }),
                 text,
             })
         }
-        "click" => Ok(browser.click(arg(args, "ref")?).await?.into()),
+        "click" => {
+            let r = arg(args, "ref")?;
+            let info = browser.click(r).await?;
+            act(browser, args, format!("clicked {r}"), info).await
+        }
         "type" => {
+            let r = arg(args, "ref")?;
             let clear = args["clear"].as_bool().unwrap_or(true);
             let submit = args["submit"].as_bool().unwrap_or(false);
-            Ok(browser.type_text(arg(args, "ref")?, arg(args, "text")?, clear, submit).await?.into())
+            let info = browser.type_text(r, arg(args, "text")?, clear, submit).await?;
+            let verb = if submit { format!("typed into {r} and pressed Enter") } else { format!("typed into {r}") };
+            act(browser, args, verb, info).await
         }
-        "select_option" => Ok(browser.select_option(arg(args, "ref")?, arg(args, "option")?).await?.into()),
+        "select_option" => {
+            let r = arg(args, "ref")?;
+            let option = arg(args, "option")?;
+            let info = browser.select_option(r, option).await?;
+            act(browser, args, format!("selected {option:?} in {r}"), info).await
+        }
         other => bail!("unknown tool: {other}"),
     }
+}
+
+/// After an action, attach what the agent should see per `observe`.
+async fn act(browser: &Browser, args: &Value, verb: String, info: Value) -> Result<Output> {
+    match args["observe"].as_str().unwrap_or("diff") {
+        "none" => {
+            let mut info = info;
+            info["digest"] = json!(verb);
+            Ok(Output { text: format!("{verb} · {} — {}", info["title"].as_str().unwrap_or(""), info["url"].as_str().unwrap_or("")), structured: info })
+        }
+        "full" => {
+            let snap = browser.snapshot(Mode::Full).await?;
+            report(Observation::Full(snap, "full snapshot requested"), verb, info)
+        }
+        "diff" => report(browser.observe(None).await?, verb, info),
+        other => bail!("unknown observe value: {other}"),
+    }
+}
+
+/// Render an observation: a one-line digest, then the diff or full snapshot.
+fn report(obs: Observation, verb: String, info: Value) -> Result<Output> {
+    let navigated = info["navigated"].as_bool().unwrap_or(false);
+    let mut digest = vec![verb];
+    if navigated {
+        digest.push("navigated".into());
+    }
+    let (body, changes, new_page, snap) = match obs {
+        Observation::Diff(d, snap, prev_title) => {
+            if snap.title != prev_title {
+                digest.push(format!("title now {:?}", snap.title));
+            }
+            digest.push(d.summary());
+            let changes = json!({ "added": d.added, "removed": d.removed, "changed": d.changed });
+            (d.text, changes, false, snap)
+        }
+        Observation::Full(snap, why) => {
+            digest.push(format!("{why}: {} — {}", snap.title, snap.url));
+            (snap.text.clone(), Value::Null, true, snap)
+        }
+    };
+    let digest = digest.join(" · ");
+    Ok(Output {
+        text: if body.is_empty() { digest.clone() } else { format!("{digest}\n{body}") },
+        structured: json!({
+            "url": snap.url, "title": snap.title, "navigated": navigated,
+            "digest": digest, "new_page": new_page, "changes": changes, "snapshot": body
+        }),
+    })
 }
 
 async fn navigate(browser: &Browser, url: &str) -> Result<Value> {

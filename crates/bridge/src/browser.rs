@@ -2,6 +2,7 @@
 //! attached CDP session.
 
 use crate::cdp::Cdp;
+use crate::diff::{self, Diff};
 use crate::snapshot::{self, Mode, RefMap};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
@@ -17,6 +18,15 @@ pub struct Browser {
     pub cdp: Cdp,
     page: Mutex<Option<PageHandle>>,
     pub refs: Mutex<RefMap>,
+    /// The last snapshot the agent saw; actions report changes against it.
+    baseline: Mutex<Option<Baseline>>,
+}
+
+struct Baseline {
+    document: String,
+    title: String,
+    mode: Mode,
+    text: String,
 }
 
 fn is_user_page(t: &Value) -> bool {
@@ -28,7 +38,7 @@ fn is_user_page(t: &Value) -> bool {
 
 impl Browser {
     pub fn new(cdp: Cdp) -> Self {
-        Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()) }
+        Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None) }
     }
 
     async fn page_targets(&self) -> Result<Vec<Value>> {
@@ -83,6 +93,13 @@ impl Browser {
     }
 }
 
+pub enum Observation {
+    /// Same document as the baseline: only what changed.
+    Diff(Diff, Snapshot, String),
+    /// New document (or no baseline yet): the whole snapshot, with why.
+    Full(Snapshot, &'static str),
+}
+
 /// A rendered snapshot plus the page it came from.
 pub struct Snapshot {
     pub url: String,
@@ -105,7 +122,29 @@ impl Browser {
         Ok(r["nodes"].as_array().cloned().unwrap_or_default())
     }
 
+    /// Take a snapshot and make it the new baseline.
     pub async fn snapshot(&self, mode: Mode) -> Result<Snapshot> {
+        let (snap, doc) = self.take(mode).await?;
+        *self.baseline.lock().await = Some(Baseline { document: doc, title: snap.title.clone(), mode, text: snap.text.clone() });
+        Ok(snap)
+    }
+
+    /// What the agent should see after an action: a diff against its last
+    /// snapshot of this document, or the full snapshot of a new document.
+    pub async fn observe(&self, mode: Option<Mode>) -> Result<Observation> {
+        let previous = self.baseline.lock().await.take();
+        let mode = mode.or(previous.as_ref().map(|b| b.mode)).unwrap_or(Mode::Full);
+        let snap = self.snapshot(mode).await?;
+        let doc = self.baseline.lock().await.as_ref().map(|b| b.document.clone()).unwrap_or_default();
+        Ok(match previous {
+            Some(p) if p.document == doc && p.mode == mode => Observation::Diff(diff::diff(&p.text, &snap.text), snap, p.title),
+            Some(p) if p.document == doc => Observation::Full(snap, "snapshot mode changed"),
+            Some(_) => Observation::Full(snap, "new page"),
+            None => Observation::Full(snap, "first snapshot"),
+        })
+    }
+
+    async fn take(&self, mode: Mode) -> Result<(Snapshot, String)> {
         let doc = self.document_id().await?;
         let nodes = self.raw_ax_tree().await?;
         let info = self.page_info().await?;
@@ -113,11 +152,14 @@ impl Browser {
         refs.reset_for(&doc);
         let text = snapshot::render(&nodes, &mut refs, mode);
         let count = text.matches(" ref=").count();
-        Ok(Snapshot {
-            url: info["url"].as_str().unwrap_or_default().to_string(),
-            title: info["title"].as_str().unwrap_or_default().to_string(),
-            text,
-            refs: count,
-        })
+        Ok((
+            Snapshot {
+                url: info["url"].as_str().unwrap_or_default().to_string(),
+                title: info["title"].as_str().unwrap_or_default().to_string(),
+                text,
+                refs: count,
+            },
+            doc,
+        ))
     }
 }

@@ -27,6 +27,9 @@ impl Browser {
             if refs.document != doc {
                 bail!("the page changed since the last snapshot; take a new snapshot to get fresh refs");
             }
+            if refs.is_retired(r) {
+                bail!("the page changed since the snapshot that gave you {r}; use the refs from the latest snapshot");
+            }
             refs.backend_for(r)
                 .ok_or_else(|| anyhow!("unknown ref {r}; take a new snapshot"))?
         };
