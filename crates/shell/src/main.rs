@@ -2,6 +2,7 @@
 
 mod adblock;
 mod app;
+mod cdp_socket;
 mod config;
 mod platform;
 mod surface;
@@ -33,6 +34,12 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    // LAB: CDP on a private unix socket via CEF's in-process DevTools API.
+    let sock = CefString::from("cdp-socket");
+    if cmd.has_switch(Some(&sock)) != 0 {
+        cdp_socket::configure(std::path::PathBuf::from(CefString::from(&cmd.switch_value(Some(&sock))).to_string()));
+    }
 
     // Ad and tracker blocking (docs/design/adblock.md).
     let lists = CefString::from("adblock-lists");
