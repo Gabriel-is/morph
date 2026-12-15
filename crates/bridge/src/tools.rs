@@ -15,7 +15,7 @@ pub fn list() -> Value {
         },
         {
             "name": "navigate",
-            "description": "Load a URL in the current page and wait for the load event.",
+            "description": "Load a URL in the current page and wait for it to load (same-document #fragment changes return at once), then return the new page.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "url": { "type": "string", "description": "Absolute URL" }, "observe": { "type": "string", "enum": ["diff", "full", "none"], "default": "diff", "description": "What to return about the page afterwards: only what changed since your last snapshot (diff), the whole snapshot (full), or nothing" } },
@@ -99,8 +99,7 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
         "get_url" => Ok(browser.page_info().await?.into()),
         "navigate" => {
             let url = arg(args, "url")?;
-            let mut info = navigate(browser, url).await?;
-            info["navigated"] = json!(true);
+            let info = navigate(browser, url).await?;
             act(browser, args, format!("navigated to {url}"), info).await
         }
         "snapshot" => {
@@ -194,23 +193,26 @@ fn report(obs: Observation, verb: String, info: Value) -> Result<Output> {
 
 async fn navigate(browser: &Browser, url: &str) -> Result<Value> {
     let page = browser.page().await?;
+    let tree = browser.page_call("Page.getFrameTree", json!({})).await?;
+    let main_frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_string();
     let mut events = browser.cdp.subscribe();
     let r = browser.page_call("Page.navigate", json!({ "url": url })).await?;
     if let Some(err) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
         bail!("navigation failed: {err}");
     }
-    let wait = async {
-        loop {
-            match events.recv().await {
-                Ok(e) if e.method == "Page.loadEventFired"
-                    && e.session_id.as_deref() == Some(page.session_id.as_str()) => break,
-                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
-            }
-        }
+    // No loaderId means a same-document navigation (e.g. #fragment): done.
+    let info = if r.get("loaderId").and_then(Value::as_str).is_none() {
+        let mut i = browser.page_info().await?;
+        i["navigated"] = json!(false);
+        i
+    } else {
+        let navigated = crate::actions::wait_for_navigation(
+            &mut events, &page.session_id, &main_frame, Duration::from_secs(5),
+        )
+        .await?;
+        let mut i = browser.page_info().await?;
+        i["navigated"] = json!(navigated);
+        i
     };
-    if tokio::time::timeout(Duration::from_secs(30), wait).await.is_err() {
-        bail!("timed out waiting for load");
-    }
-    browser.page_info().await
+    Ok(info)
 }

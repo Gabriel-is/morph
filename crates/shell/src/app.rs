@@ -111,13 +111,87 @@ wrap_render_handler! {
     }
 }
 
+thread_local! {
+    /// Open browsers, touched only on the UI thread.
+    static BROWSERS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
+}
+
 wrap_life_span_handler! {
     pub struct MorphLifeSpanHandler;
 
     impl LifeSpanHandler {
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            // Single-browser shell: closing it ends the app.
-            quit_message_loop();
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(b) = browser {
+                BROWSERS.with(|v| v.borrow_mut().push(b.clone()));
+            }
+        }
+
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            let id = browser.map(|b| b.identifier());
+            let empty = BROWSERS.with(|v| {
+                let mut v = v.borrow_mut();
+                v.retain(|b| Some(b.identifier()) != id);
+                v.is_empty()
+            });
+            // Last browser gone: the app is done.
+            if empty {
+                quit_message_loop();
+            }
         }
     }
+}
+
+wrap_task! {
+    // Posted to the UI thread on SIGTERM/SIGINT/SIGHUP.
+    pub struct ShutdownTask;
+
+    impl Task {
+        fn execute(&self) {
+            close_all_browsers();
+        }
+    }
+}
+
+/// Orderly shutdown, UI thread only: close every browser; the last
+/// `on_before_close` quits the run loop. With none open, quit directly.
+pub fn close_all_browsers() {
+    let open: Vec<Browser> = BROWSERS.with(|v| v.borrow().clone());
+    if open.is_empty() {
+        quit_message_loop();
+    }
+    for b in open {
+        if let Some(host) = b.host() {
+            host.close_browser(1);
+        }
+    }
+}
+
+/// Turn termination signals into an orderly CEF shutdown, so `main` gets to
+/// clean up. A second signal exits immediately, still removing `scratch`.
+pub fn install_signal_shutdown(scratch: Option<std::path::PathBuf>) {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    // Chromium installs its own handlers during initialize, which exit the
+    // process without returning from the run loop. signal-hook would chain to
+    // them, so drop them first and own these signals outright.
+    for sig in [SIGTERM, SIGINT, SIGHUP] {
+        // SAFETY: resetting a disposition to SIG_DFL before any handler of ours exists.
+        unsafe { libc::signal(sig, libc::SIG_DFL) };
+    }
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
+        .expect("install signal handlers");
+    std::thread::spawn(move || {
+        let mut seen = 0;
+        for sig in signals.forever() {
+            seen += 1;
+            eprintln!("morph: signal {sig}, closing browsers");
+            if seen > 1 {
+                if let Some(dir) = &scratch {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                std::process::exit(130);
+            }
+            let mut task = ShutdownTask::new();
+            post_task(ThreadId::UI, Some(&mut task));
+        }
+    });
 }

@@ -67,10 +67,14 @@ async function freePort() {
 }
 
 /** Launch Morph off-screen and wait until its CDP endpoint answers. */
-export async function launchMorph({ url = 'about:blank', timeoutMs = 30000 } = {}) {
+export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false } = {}) {
   const port = await freePort();
-  const profile = mkdtempSync(join(tmpdir(), 'morph-test-'));
-  const proc = spawn(morphBinary(), [`--url=${url}`, `--cdp-port=${port}`, `--profile-dir=${profile}`], {
+  // ownProfile: let Morph create (and clean up) its own temp profile.
+  const profile = ownProfile ? null : (profileDir ?? mkdtempSync(join(tmpdir(), 'morph-test-')));
+  const keep = Boolean(profileDir);
+  const args = [`--url=${url}`, `--cdp-port=${port}`];
+  if (profile) args.push(`--profile-dir=${profile}`);
+  const proc = spawn(morphBinary(), args, {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -90,16 +94,19 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000 } = {
     }
     await new Promise((r) => setTimeout(r, 200));
   }
+  let forced = false;
+  /** Stop Morph with SIGTERM (SIGKILL after 5s); resolves to the exit code. */
   const close = async () => {
-    if (proc.exitCode === null) {
+    if (proc.exitCode === null && proc.signalCode === null) {
       const exited = new Promise((r) => proc.once('exit', r));
       proc.kill('SIGTERM');
-      const t = setTimeout(() => proc.kill('SIGKILL'), 5000);
+      const t = setTimeout(() => { forced = true; proc.kill('SIGKILL'); }, 5000);
       await exited;
       clearTimeout(t);
     }
     // Helpers may still be flushing the profile for a moment after exit.
-    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (profile && !keep) rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    return { code: proc.exitCode, forced };
   };
   return { proc, port, cdpUrl, close, log: () => log };
 }
