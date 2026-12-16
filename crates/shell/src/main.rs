@@ -1,5 +1,16 @@
 //! Morph browser process.
 
+/// Log a line to stderr, never panicking. `eprintln!` panics when stderr is
+/// a broken pipe (e.g. the process that launched us was killed), and a panic
+/// on a shutdown path once left an orphan that never exited. A failed log
+/// write is ignored instead.
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod adblock;
 mod app;
 mod cdp_socket;
@@ -20,7 +31,7 @@ fn main() {
 
     let args = Args::new();
     let Some(cmd) = args.as_cmd_line() else {
-        eprintln!("morph: failed to parse command line");
+        log!("morph: failed to parse command line");
         std::process::exit(2);
     };
 
@@ -33,10 +44,14 @@ fn main() {
     let config = match Config::from_command_line(&cmd) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("morph: {e}");
+            log!("morph: {e}");
             std::process::exit(2);
         }
     };
+
+    if let Some(fd) = config.lifeline_fd {
+        app::protect_lifeline(fd); // before CEF spawns helpers
+    }
 
     // CDP on a private unix socket (docs/design/security.md, S2).
     let sock = CefString::from("cdp-socket");
@@ -53,14 +68,14 @@ fn main() {
     if cmd.has_switch(Some(&lists)) != 0 {
         let dir = CefString::from(&cmd.switch_value(Some(&lists))).to_string();
         match adblock::init(std::path::Path::new(&dir)) {
-            Ok(l) => eprintln!(
+            Ok(l) => log!(
                 "morph: adblock: {} list{}, {} rules, loaded in {} ms",
                 l.lists,
                 if l.lists == 1 { "" } else { "s" },
                 l.rules,
                 l.millis
             ),
-            Err(e) => eprintln!("morph: adblock disabled: {e}"),
+            Err(e) => log!("morph: adblock disabled: {e}"),
         }
     }
 
@@ -78,7 +93,7 @@ fn main() {
     let ok = initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut());
     let scratch = config.temp_profile.then(|| config.profile_dir.clone());
     if ok != 1 {
-        eprintln!("morph: CEF failed to initialize");
+        log!("morph: CEF failed to initialize");
         if let Some(dir) = &scratch {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -86,25 +101,40 @@ fn main() {
     }
     platform::prepare_surface(config.surface);
     // After initialize, so these replace Chromium's default signal handling.
-    app::install_signal_shutdown(app::ShutdownPolicy {
+    app::set_shutdown_policy(app::ShutdownPolicy {
         scratch: scratch.clone(),
         deadline: config.shutdown_deadline,
         stall: config.stall_shutdown,
     });
+    app::install_signal_shutdown();
+    if let Some(fd) = config.lifeline_fd {
+        app::watch_lifeline(fd);
+    }
+    // Idle exit only works where we can see clients: on the private socket.
+    // Clients on a TCP debugging port are invisible to us, so it stays off.
+    match config.idle_exit {
+        Some(_) if config.cdp_port != 0 => log!("morph: idle exit off: TCP debugging port is open"),
+        Some(idle) if cdp_socket::enabled() => {
+            log!("morph: idle exit after {} with no client", config::human(idle));
+            app::watch_idle(idle);
+        }
+        Some(_) => log!("morph: idle exit off: no CDP socket"),
+        None => {}
+    }
     if config.swept > 0 {
-        eprintln!("morph: swept {} stale temp profile{}", config.swept, if config.swept == 1 { "" } else { "s" });
+        log!("morph: swept {} stale temp profile{}", config.swept, if config.swept == 1 { "" } else { "s" });
     }
 
     let cdp = if config.cdp_port == 0 { "no TCP port".to_string() } else { format!("CDP on 127.0.0.1:{}", config.cdp_port) };
-    eprintln!("morph: {:?} surface, {cdp}, url {}", config.surface, config.url);
+    log!("morph: {:?} surface, {cdp}, url {}", config.surface, config.url);
     run_message_loop();
     if adblock::enabled() {
         let (blocked, checked) = adblock::stats();
-        eprintln!("morph: adblock blocked {blocked} of {checked} requests");
+        log!("morph: adblock blocked {blocked} of {checked} requests");
     }
     shutdown();
     cdp_socket::cleanup();
-    eprintln!("morph: shut down");
+    log!("morph: shut down");
     // Our own scratch profile; a caller-supplied --profile-dir is kept.
     if let Some(dir) = scratch {
         let _ = std::fs::remove_dir_all(dir);

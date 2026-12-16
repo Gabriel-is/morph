@@ -31,6 +31,35 @@ pub struct Config {
     pub stall_shutdown: bool,
     /// Stale temp profiles removed at startup.
     pub swept: usize,
+    /// `--lifeline-fd=N`: shut down when this inherited pipe hits EOF.
+    pub lifeline_fd: Option<i32>,
+    /// `--idle-exit=<dur>` (e.g. 30s, 10m, off). Default 10m for off-screen
+    /// runs without a lifeline; never for headed windows (Gabe owns those).
+    pub idle_exit: Option<std::time::Duration>,
+}
+
+/// "2s", "10m", "1500ms", "0"/"off" -> duration (None = off).
+pub fn parse_duration(v: &str) -> Result<Option<std::time::Duration>, String> {
+    let v = v.trim();
+    if v.is_empty() || v == "0" || v == "off" {
+        return Ok(None);
+    }
+    let (num, unit) = v.split_at(v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len()));
+    let n: u64 = num.parse().map_err(|_| format!("invalid duration: {v}"))?;
+    let d = match unit {
+        "ms" => std::time::Duration::from_millis(n),
+        "" | "s" => std::time::Duration::from_secs(n),
+        "m" => std::time::Duration::from_secs(n * 60),
+        "h" => std::time::Duration::from_secs(n * 3600),
+        _ => return Err(format!("invalid duration unit in {v} (use ms, s, m, h)")),
+    };
+    Ok(Some(d))
+}
+
+/// Short human form of a duration for logs ("2s", "10m").
+pub fn human(d: std::time::Duration) -> String {
+    let s = d.as_secs();
+    if s >= 60 && s % 60 == 0 { format!("{}m", s / 60) } else if s > 0 { format!("{s}s") } else { format!("{}ms", d.as_millis()) }
 }
 
 pub const DEFAULT_CDP_PORT: u16 = 9222;
@@ -65,6 +94,15 @@ impl Config {
         };
         let stall_shutdown = switch(cmd, "test-only-stall-shutdown").is_some();
         let swept = sweep_stale_profiles();
+        let lifeline_fd = match switch(cmd, "lifeline-fd") {
+            Some(v) => Some(v.parse::<i32>().map_err(|_| format!("invalid --lifeline-fd: {v}"))?),
+            None => None,
+        };
+        let idle_exit = match switch(cmd, "idle-exit") {
+            Some(v) => parse_duration(&v)?,
+            None if surface == Surface::Offscreen && lifeline_fd.is_none() => Some(std::time::Duration::from_secs(600)),
+            None => None,
+        };
         let (profile_dir, temp_profile) = match switch(cmd, "profile-dir").filter(|d| !d.is_empty()) {
             Some(d) => (PathBuf::from(d), false),
             None => (fresh_temp_profile()?, true),
@@ -76,7 +114,7 @@ impl Config {
             .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
         let profile_dir = std::fs::canonicalize(&profile_dir)
             .map_err(|e| format!("cannot resolve profile dir {}: {e}", profile_dir.display()))?;
-        Ok(Self { url, cdp_port, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept })
+        Ok(Self { url, cdp_port, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit })
     }
 }
 

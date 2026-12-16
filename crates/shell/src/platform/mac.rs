@@ -47,7 +47,7 @@ define_class!(
         /// SIGTERM instead of calling exit().
         #[unsafe(method(terminate:))]
         unsafe fn terminate(&self, _sender: Option<&AnyObject>) {
-            crate::app::close_all_browsers();
+            crate::app::begin_shutdown("quit requested (Cmd-Q)");
         }
     }
 
