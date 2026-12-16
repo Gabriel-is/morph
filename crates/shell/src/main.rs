@@ -86,7 +86,14 @@ fn main() {
     }
     platform::prepare_surface(config.surface);
     // After initialize, so these replace Chromium's default signal handling.
-    app::install_signal_shutdown(scratch.clone());
+    app::install_signal_shutdown(app::ShutdownPolicy {
+        scratch: scratch.clone(),
+        deadline: config.shutdown_deadline,
+        stall: config.stall_shutdown,
+    });
+    if config.swept > 0 {
+        eprintln!("morph: swept {} stale temp profile{}", config.swept, if config.swept == 1 { "" } else { "s" });
+    }
 
     let cdp = if config.cdp_port == 0 { "no TCP port".to_string() } else { format!("CDP on 127.0.0.1:{}", config.cdp_port) };
     eprintln!("morph: {:?} surface, {cdp}, url {}", config.surface, config.url);
