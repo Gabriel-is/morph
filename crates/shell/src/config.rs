@@ -25,6 +25,12 @@ pub struct Config {
     pub profile_dir: PathBuf,
     /// True when Morph made the profile dir itself (and should remove it).
     pub temp_profile: bool,
+    /// Orderly-shutdown deadline (`--shutdown-deadline-ms`, default 10 s).
+    pub shutdown_deadline: std::time::Duration,
+    /// Test hook (`--test-only-stall-shutdown`): the orderly close never finishes.
+    pub stall_shutdown: bool,
+    /// Stale temp profiles removed at startup.
+    pub swept: usize,
 }
 
 pub const DEFAULT_CDP_PORT: u16 = 9222;
@@ -53,6 +59,12 @@ impl Config {
         } else {
             Surface::Offscreen
         };
+        let shutdown_deadline = match switch(cmd, "shutdown-deadline-ms") {
+            Some(v) => std::time::Duration::from_millis(v.parse().map_err(|_| format!("invalid --shutdown-deadline-ms: {v}"))?),
+            None => std::time::Duration::from_secs(10),
+        };
+        let stall_shutdown = switch(cmd, "test-only-stall-shutdown").is_some();
+        let swept = sweep_stale_profiles();
         let (profile_dir, temp_profile) = match switch(cmd, "profile-dir").filter(|d| !d.is_empty()) {
             Some(d) => (PathBuf::from(d), false),
             None => (fresh_temp_profile()?, true),
@@ -64,7 +76,7 @@ impl Config {
             .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
         let profile_dir = std::fs::canonicalize(&profile_dir)
             .map_err(|e| format!("cannot resolve profile dir {}: {e}", profile_dir.display()))?;
-        Ok(Self { url, cdp_port, surface, profile_dir, temp_profile })
+        Ok(Self { url, cdp_port, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept })
     }
 }
 
@@ -76,19 +88,49 @@ fn fresh_temp_profile() -> Result<PathBuf, String> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let name = format!("morph-profile-{}-{:x}{:x}", std::process::id(), nanos, attempt);
         let dir = std::env::temp_dir().join(name);
-        match std::fs::create_dir(&dir) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                        .map_err(|e| format!("cannot secure {}: {e}", dir.display()))?;
-                }
-                return Ok(dir);
-            }
+        // Created 0700 atomically (no window where it's world-readable).
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("cannot create temp profile: {e}")),
         }
     }
     Err("cannot create a unique temp profile".into())
+}
+
+/// Remove `morph-profile-<pid>-*` temp profiles whose process is gone (a
+/// crash or SIGKILL skips our own cleanup). Only folders we own, only dead pids.
+fn sweep_stale_profiles() -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let me = std::process::id();
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return 0 };
+    let mut swept = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(rest) = name.strip_prefix("morph-profile-") else { continue };
+        let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<u32>().ok()) else { continue };
+        if pid == me {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_dir() || meta.uid() != uid {
+            continue;
+        }
+        // kill(pid, 0) fails with ESRCH when no such process exists.
+        // SAFETY: signal 0 only checks for existence.
+        let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        if !alive && std::fs::remove_dir_all(entry.path()).is_ok() {
+            swept += 1;
+        }
+    }
+    swept
 }

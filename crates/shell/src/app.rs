@@ -181,9 +181,33 @@ pub fn close_all_browsers() {
     }
 }
 
+/// How shutdown behaves; from the command line (see config.rs).
+#[derive(Clone)]
+pub struct ShutdownPolicy {
+    /// Our own temp profile, removed on every exit path.
+    pub scratch: Option<std::path::PathBuf>,
+    /// After the first signal, force-exit if orderly shutdown takes longer.
+    pub deadline: std::time::Duration,
+    /// Test hook: make the orderly close never finish (to test the deadline
+    /// and the second-signal path). `--test-only-stall-shutdown`.
+    pub stall: bool,
+}
+
+/// Exit right now without running atexit handlers or CEF/C++ destructors,
+/// which can deadlock in a hung process (seen 2026-12-13: a wedged instance
+/// ignored two SIGTERMs and held 3.7 GB). Removes our temp profile first.
+pub fn hard_exit(code: i32, scratch: &Option<std::path::PathBuf>) -> ! {
+    if let Some(dir) = scratch {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    crate::cdp_socket::cleanup();
+    // SAFETY: _exit is async-signal-safe and never returns.
+    unsafe { libc::_exit(code) }
+}
+
 /// Turn termination signals into an orderly CEF shutdown, so `main` gets to
-/// clean up. A second signal exits immediately, still removing `scratch`.
-pub fn install_signal_shutdown(scratch: Option<std::path::PathBuf>) {
+/// clean up. A second signal, or the deadline expiring, exits immediately.
+pub fn install_signal_shutdown(policy: ShutdownPolicy) {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     // Chromium installs its own handlers during initialize, which exit the
     // process without returning from the run loop. signal-hook would chain to
@@ -198,15 +222,23 @@ pub fn install_signal_shutdown(scratch: Option<std::path::PathBuf>) {
         let mut seen = 0;
         for sig in signals.forever() {
             seen += 1;
-            eprintln!("morph: signal {sig}, closing browsers");
             if seen > 1 {
-                if let Some(dir) = &scratch {
-                    let _ = std::fs::remove_dir_all(dir);
-                }
-                std::process::exit(130);
+                eprintln!("morph: second signal {sig}, exiting now");
+                hard_exit(130, &policy.scratch);
             }
-            let mut task = ShutdownTask::new();
-            post_task(ThreadId::UI, Some(&mut task));
+            eprintln!("morph: signal {sig}, closing browsers");
+            // Deadline: orderly shutdown must finish in time, or we cut it off.
+            let deadline = policy.deadline;
+            let scratch = policy.scratch.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(deadline);
+                eprintln!("morph: shutdown did not finish in {} ms; exiting", deadline.as_millis());
+                hard_exit(1, &scratch);
+            });
+            if !policy.stall {
+                let mut task = ShutdownTask::new();
+                post_task(ThreadId::UI, Some(&mut task));
+            }
         }
     });
 }
