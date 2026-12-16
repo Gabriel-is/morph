@@ -46,6 +46,12 @@ export async function serveFixtures() {
       });
       return;
     }
+    const delay = Number(url.searchParams.get('delay') || 0);
+    if (delay > 0 && !req.headers['x-morph-delayed']) {
+      req.headers['x-morph-delayed'] = '1';
+      setTimeout(() => server.emit('request', req, res), delay);
+      return;
+    }
     const rel = normalize(url.pathname).replace(/^(\.\.[/\\])+/, '');
     const file = join(FIXTURES, rel);
     if (!file.startsWith(FIXTURES) || !existsSync(file)) {
