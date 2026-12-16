@@ -108,7 +108,12 @@ pub struct Snapshot {
     pub title: String,
     pub text: String,
     pub refs: usize,
+    /// The page was still loading when the snapshot was taken (timed out).
+    pub loading: bool,
 }
+
+/// How long a snapshot waits for a loading page before taking what's there.
+const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Browser {
     /// Identity of the current document; refs reset when it changes.
@@ -176,7 +181,36 @@ impl Browser {
         })
     }
 
+    /// Wait (up to `READY_TIMEOUT`) until the page the tab is loading has
+    /// committed and parsed. A pending navigation shows an initial blank
+    /// document that reports itself "complete", so readyState alone isn't
+    /// enough: the committed URL must also match the URL being loaded.
+    /// Returns false if the page was still loading when time ran out.
+    async fn wait_until_ready(&self) -> Result<bool> {
+        let page = self.page().await?;
+        let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+        loop {
+            let target = self.cdp.call("Target.getTargetInfo", json!({ "targetId": page.target_id }), None).await?;
+            let loading_url = target["targetInfo"]["url"].as_str().unwrap_or_default();
+            let loading_url = loading_url.split('#').next().unwrap_or_default();
+            let tree = self.page_call("Page.getFrameTree", json!({})).await?;
+            let committed = tree["frameTree"]["frame"]["url"].as_str().unwrap_or_default();
+            let state = self
+                .page_call("Runtime.evaluate", json!({ "expression": "document.readyState", "returnByValue": true }))
+                .await?;
+            let parsed = state["result"]["value"].as_str().is_some_and(|s| s != "loading");
+            if parsed && (loading_url.is_empty() || loading_url == committed) {
+                return Ok(true);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
     async fn take(&self, mode: Mode) -> Result<(Snapshot, String)> {
+        let ready = self.wait_until_ready().await?;
         let doc = self.document_id().await?;
         let nodes = self.raw_ax_tree().await?;
         let info = self.page_info().await?;
@@ -191,6 +225,7 @@ impl Browser {
                 title: info["title"].as_str().unwrap_or_default().to_string(),
                 text,
                 refs: count,
+                loading: !ready,
             },
             doc,
         ))

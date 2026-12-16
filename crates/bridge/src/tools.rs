@@ -114,9 +114,10 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
                 return report(browser.observe(mode).await?, "snapshot".into(), info);
             }
             let snap = browser.snapshot(mode.unwrap_or(Mode::Full)).await?;
-            let text = format!("# {} — {}\n{}", snap.title, snap.url, snap.text);
+            let note = if snap.loading { " (page still loading; snapshot may be partial)" } else { "" };
+            let text = format!("# {} — {}{note}\n{}", snap.title, snap.url, snap.text);
             Ok(Output {
-                structured: json!({ "url": snap.url, "title": snap.title, "refs": snap.refs, "snapshot": snap.text }),
+                structured: json!({ "url": snap.url, "title": snap.title, "refs": snap.refs, "loading": snap.loading, "snapshot": snap.text }),
                 text,
             })
         }

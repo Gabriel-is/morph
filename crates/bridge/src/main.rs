@@ -21,7 +21,7 @@ async fn main() -> anyhow::Result<()> {
             "--cdp" => endpoint = args.next().expect("--cdp needs a value"),
             s if s.starts_with("--cdp=") => endpoint = s["--cdp=".len()..].to_string(),
             "-h" | "--help" => {
-                eprintln!("morph-mcp [--cdp http://127.0.0.1:9222]");
+                eprintln!("morph-mcp [--cdp http://127.0.0.1:9222 | --cdp unix:<socket path>]");
                 return Ok(());
             }
             other => anyhow::bail!("unknown argument: {other}"),

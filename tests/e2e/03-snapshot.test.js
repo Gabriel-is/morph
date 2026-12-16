@@ -73,3 +73,15 @@ test('compact snapshot is far smaller than the raw a11y dump on all 5 fixtures',
     assert.ok(m.full < m.aria, `${page}: full ${m.full} not below ariaSnapshot ${m.aria}`);
   }
 });
+
+test('snapshot waits for a page that is still loading instead of returning it empty', async (t) => {
+  const site = await serveFixtures();
+  t.after(() => site.close());
+  // The server holds form.html for 1.5 s, like a slow site or a slow CI machine.
+  const morph = await launchMorph({ url: `${site.url('form.html')}?delay=1500` });
+  t.after(() => morph.close());
+  const mcp = await connectBridge(morph);
+  t.after(() => mcp.close());
+  const { snapshot } = await mcp.tool('snapshot'); // called while the page is still loading
+  assert.match(snapshot, /button "Create account" ref=e\d+/, 'snapshot must show the loaded page');
+});

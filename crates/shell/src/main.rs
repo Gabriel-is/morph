@@ -2,12 +2,16 @@
 
 mod adblock;
 mod app;
+mod cdp_socket;
 mod config;
 mod platform;
 mod surface;
 
 use cef::{args::Args, *};
 use config::Config;
+
+/// The TCP debugging port in use (0 = none), for log messages.
+pub static CDP_TCP_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
 fn main() {
     let _guard = platform::load_cef(false);
@@ -33,6 +37,16 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    // CDP on a private unix socket (docs/design/security.md, S2).
+    let sock = CefString::from("cdp-socket");
+    if cmd.has_switch(Some(&sock)) != 0 {
+        let p = CefString::from(&cmd.switch_value(Some(&sock))).to_string();
+        if !p.is_empty() {
+            cdp_socket::configure(std::path::PathBuf::from(p));
+        }
+    }
+    let _ = CDP_TCP_PORT.set(config.cdp_port);
 
     // Ad and tracker blocking (docs/design/adblock.md).
     let lists = CefString::from("adblock-lists");
@@ -74,16 +88,15 @@ fn main() {
     // After initialize, so these replace Chromium's default signal handling.
     app::install_signal_shutdown(scratch.clone());
 
-    eprintln!(
-        "morph: {:?} surface, CDP on 127.0.0.1:{}, url {}",
-        config.surface, config.cdp_port, config.url
-    );
+    let cdp = if config.cdp_port == 0 { "no TCP port".to_string() } else { format!("CDP on 127.0.0.1:{}", config.cdp_port) };
+    eprintln!("morph: {:?} surface, {cdp}, url {}", config.surface, config.url);
     run_message_loop();
     if adblock::enabled() {
         let (blocked, checked) = adblock::stats();
         eprintln!("morph: adblock blocked {blocked} of {checked} requests");
     }
     shutdown();
+    cdp_socket::cleanup();
     eprintln!("morph: shut down");
     // Our own scratch profile; a caller-supplied --profile-dir is kept.
     if let Some(dir) = scratch {

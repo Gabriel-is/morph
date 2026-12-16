@@ -46,6 +46,12 @@ export async function serveFixtures() {
       });
       return;
     }
+    const delay = Number(url.searchParams.get('delay') || 0);
+    if (delay > 0 && !req.headers['x-morph-delayed']) {
+      req.headers['x-morph-delayed'] = '1';
+      setTimeout(() => server.emit('request', req, res), delay);
+      return;
+    }
     const rel = normalize(url.pathname).replace(/^(\.\.[/\\])+/, '');
     const file = join(FIXTURES, rel);
     if (!file.startsWith(FIXTURES) || !existsSync(file)) {
@@ -70,13 +76,16 @@ async function freePort() {
 }
 
 /** Launch Morph off-screen and wait until its CDP endpoint answers. */
-export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [] } = {}) {
+export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [], socket = process.env.MORPH_TRANSPORT === 'socket' } = {}) {
   const port = await freePort();
   // ownProfile: let Morph create (and clean up) its own temp profile.
   const profile = ownProfile ? null : (profileDir ?? mkdtempSync(join(tmpdir(), 'morph-test-')));
   const keep = Boolean(profileDir);
   const args = [`--url=${url}`, `--cdp-port=${port}`];
   if (profile) args.push(`--profile-dir=${profile}`);
+  // socket: CDP only on a private unix socket in the profile dir, no TCP port.
+  const socketPath = socket ? join(profile ?? mkdtempSync(join(tmpdir(), 'morph-sock-')), 'cdp.sock') : null;
+  if (socketPath) args.push('--cdp-port=0', `--cdp-socket=${socketPath}`);
   args.push(...extraArgs);
   const proc = spawn(morphBinary(), args, {
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -88,10 +97,14 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (proc.exitCode !== null) throw new Error(`morph exited early (${proc.exitCode}):\n${log}`);
-    try {
-      const r = await fetch(`${cdpUrl}/json/version`);
-      if (r.ok) break;
-    } catch {}
+    if (socketPath) {
+      if (log.includes('CDP on unix socket')) break;
+    } else {
+      try {
+        const r = await fetch(`${cdpUrl}/json/version`);
+        if (r.ok) break;
+      } catch {}
+    }
     if (Date.now() > deadline) {
       proc.kill('SIGKILL');
       throw new Error(`CDP never came up on ${cdpUrl}:\n${log}`);
@@ -112,7 +125,7 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
     if (profile && !keep) rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     return { code: proc.exitCode, forced };
   };
-  return { proc, port, cdpUrl, close, log: () => log };
+  return { proc, port, cdpUrl, socketPath, close, log: () => log };
 }
 
 export function bridgeBinary() {
@@ -128,7 +141,7 @@ export async function connectBridge(morph) {
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
   const transport = new StdioClientTransport({
     command: bridgeBinary(),
-    args: ['--cdp', morph.cdpUrl],
+    args: ['--cdp', morph.socketPath ? `unix:${morph.socketPath}` : morph.cdpUrl],
     stderr: 'pipe',
   });
   const client = new Client({ name: 'morph-tests', version: '0.0.0' });

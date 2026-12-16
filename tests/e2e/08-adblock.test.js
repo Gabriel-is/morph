@@ -19,9 +19,14 @@ async function load(t, { adblock, page = 'adblock.html' }) {
   const mcp = await connectBridge(morph);
   t.after(() => mcp.close());
   // Wait until the page (and, on the fixture page, its last allowed script) has loaded.
-  const marker = page === 'adblock.html' ? '/content/main.js' : `/${page}`;
-  for (let i = 0; i < 50 && !site.requests.some((r) => r.path === marker); i++) await new Promise((r) => setTimeout(r, 100));
-  await new Promise((r) => setTimeout(r, 700));
+  // Poll for every request we expect to arrive (no fixed sleeps), then give
+  // blocked ones a short grace period in which they'd have shown up if not blocked.
+  const expected = page === 'adblock.html'
+    ? (adblock ? ['/content/main.js', '/ads/allowed.js', '/pixel/track.gif'] : ['/content/main.js', '/ads/banner.js', '/ads/frame.html', '/pixel/track.gif'])
+    : [`/${page}`];
+  const arrived = () => expected.every((p) => site.requests.some((r) => r.path === p));
+  for (let i = 0; i < 60 && !arrived(); i++) await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 300));
   const seen = (host, path, query = '') => site.requests.some((r) => r.host === host && r.path === path && r.query.startsWith(query));
   return { site, morph, mcp, seen };
 }
