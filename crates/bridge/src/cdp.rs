@@ -82,29 +82,23 @@ pub async fn browser_ws_url(endpoint: &str) -> Result<String> {
 }
 
 impl Cdp {
+    /// Connect to Morph. `endpoint` is `unix:<path>` (private socket, no TCP
+    /// port) or an `http://host:port` / `ws://...` debugging endpoint.
     pub async fn connect(endpoint: &str) -> Result<Self> {
-        let url = browser_ws_url(endpoint).await?;
-        let (ws, _) = tokio_tungstenite::connect_async(&url)
-            .await
-            .with_context(|| format!("CDP websocket connect to {url}"))?;
-        let (mut sink, mut stream) = ws.split();
-        let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let (out, out_rx) = mpsc::unbounded_channel::<String>();
+        let (in_tx, mut in_rx) = mpsc::unbounded_channel::<String>();
+        if let Some(path) = endpoint.strip_prefix("unix:") {
+            connect_unix(path, out_rx, in_tx).await?;
+        } else {
+            connect_ws(endpoint, out_rx, in_tx).await?;
+        }
         let pending: Pending = Arc::default();
         let (events, _) = broadcast::channel(1024);
-
-        tokio::spawn(async move {
-            while let Some(msg) = out_rx.recv().await {
-                if sink.send(Message::Text(msg.into())).await.is_err() {
-                    break;
-                }
-            }
-        });
 
         let reader_pending = pending.clone();
         let reader_events = events.clone();
         tokio::spawn(async move {
-            while let Some(Ok(msg)) = stream.next().await {
-                let Message::Text(text) = msg else { continue };
+            while let Some(text) = in_rx.recv().await {
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                 if let Some(id) = v.get("id").and_then(Value::as_u64) {
                     if let Some(tx) = reader_pending.lock().await.remove(&id) {
@@ -123,6 +117,15 @@ impl Cdp {
                         params: v.get("params").cloned().unwrap_or(Value::Null),
                         session_id: v.get("sessionId").and_then(Value::as_str).map(str::to_string),
                     });
+                } else if let Some(e) = v.get("error") {
+                    // A connection-level refusal (e.g. another controller is
+                    // connected): fail everything instead of hanging.
+                    let msg = e.get("message").and_then(Value::as_str).unwrap_or("refused").to_string();
+                    eprintln!("morph-mcp: Morph refused the connection: {msg}");
+                    for (_, tx) in reader_pending.lock().await.drain() {
+                        let _ = tx.send(Err(anyhow!("Morph refused the connection: {msg}")));
+                    }
+                    break;
                 }
             }
             // Connection gone: fail everything still waiting.
@@ -160,4 +163,63 @@ impl Cdp {
             }
         }
     }
+}
+
+/// Websocket transport (Chromium's TCP debugging endpoint).
+async fn connect_ws(
+    endpoint: &str,
+    mut out_rx: mpsc::UnboundedReceiver<String>,
+    in_tx: mpsc::UnboundedSender<String>,
+) -> Result<()> {
+    let url = browser_ws_url(endpoint).await?;
+    let (ws, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .with_context(|| format!("CDP websocket connect to {url}"))?;
+    let (mut sink, mut stream) = ws.split();
+    tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            if sink.send(Message::Text(msg.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        while let Some(Ok(msg)) = stream.next().await {
+            if let Message::Text(text) = msg {
+                if in_tx.send(text.to_string()).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Unix-socket transport (Morph's private socket): newline-delimited JSON.
+async fn connect_unix(
+    path: &str,
+    mut out_rx: mpsc::UnboundedReceiver<String>,
+    in_tx: mpsc::UnboundedSender<String>,
+) -> Result<()> {
+    use tokio::io::AsyncBufReadExt;
+    let stream = tokio::net::UnixStream::connect(path)
+        .await
+        .with_context(|| format!("cannot connect to Morph's socket {path}"))?;
+    let (read, mut write) = stream.into_split();
+    tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            if write.write_all(msg.as_bytes()).await.is_err() || write.write_all(b"\n").await.is_err() {
+                break;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if in_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(())
 }

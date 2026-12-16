@@ -126,7 +126,13 @@ wrap_life_span_handler! {
     impl LifeSpanHandler {
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let Some(b) = browser {
+                let first = BROWSERS.with(|v| v.borrow().is_empty());
                 BROWSERS.with(|v| v.borrow_mut().push(b.clone()));
+                if first && crate::cdp_socket::enabled() {
+                    if let Some(host) = b.host() {
+                        crate::cdp_socket::start(&host);
+                    }
+                }
             }
         }
 
@@ -154,6 +160,11 @@ wrap_task! {
             close_all_browsers();
         }
     }
+}
+
+/// UI thread only: the first open browser's host.
+pub fn first_browser_host() -> Option<BrowserHost> {
+    BROWSERS.with(|v| v.borrow().first().and_then(|b| b.host()))
 }
 
 /// Orderly shutdown, UI thread only: close every browser; the last
