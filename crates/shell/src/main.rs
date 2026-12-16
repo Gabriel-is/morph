@@ -16,6 +16,7 @@ mod app;
 mod cdp_socket;
 mod config;
 mod platform;
+mod runtime;
 mod surface;
 
 use cef::{args::Args, *};
@@ -53,13 +54,33 @@ fn main() {
         app::protect_lifeline(fd); // before CEF spawns helpers
     }
 
-    // CDP on a private unix socket (docs/design/security.md, S2).
-    let sock = CefString::from("cdp-socket");
-    if cmd.has_switch(Some(&sock)) != 0 {
-        let p = CefString::from(&cmd.switch_value(Some(&sock))).to_string();
-        if !p.is_empty() {
-            cdp_socket::configure(std::path::PathBuf::from(p));
+    // CDP on a private unix socket, always on (docs/design/security.md, S2 +
+    // bite 3). Default path <runtime dir>/<pid>.sock; --cdp-socket overrides.
+    // Clients authenticate with the token in <runtime dir>/<pid>.json.
+    let run_dir = match runtime::dir() {
+        Ok(d) => d,
+        Err(e) => {
+            log!("morph: {e}");
+            std::process::exit(2);
         }
+    };
+    let stale = runtime::sweep(&run_dir);
+    if stale > 0 {
+        log!("morph: swept {stale} stale runtime entr{}", if stale == 1 { "y" } else { "ies" });
+    }
+    let sock = CefString::from("cdp-socket");
+    let socket_path = match CefString::from(&cmd.switch_value(Some(&sock))).to_string() {
+        p if cmd.has_switch(Some(&sock)) != 0 && !p.is_empty() => std::path::PathBuf::from(p),
+        _ => run_dir.join(format!("{}.sock", std::process::id())),
+    };
+    cdp_socket::configure(socket_path.clone());
+    let surface = match config.surface {
+        config::Surface::Offscreen => "offscreen",
+        config::Surface::Native => "headed",
+    };
+    if let Err(e) = runtime::publish(&run_dir, &socket_path, surface, &config.profile_dir) {
+        log!("morph: {e}");
+        std::process::exit(2);
     }
     let _ = CDP_TCP_PORT.set(config.cdp_port);
 

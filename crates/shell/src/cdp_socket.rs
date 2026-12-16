@@ -100,12 +100,38 @@ pub fn start(host: &BrowserHost) {
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(mut stream) = conn else { continue };
+            // Same user only (peer credentials from the kernel).
+            if !same_uid(&stream) {
+                let _ = stream.write_all(b"{\"error\":{\"code\":-32000,\"message\":\"wrong user\"}}\n");
+                continue;
+            }
+            // First line must be {"morph.auth": "<token>"} (from the discovery file).
+            let mut reader = match stream.try_clone() {
+                Ok(r) => BufReader::new(r),
+                Err(_) => continue,
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let _ = stream.set_read_timeout(None);
+            match auth_line(&first) {
+                Auth::Ok => {}
+                Auth::Missing => {
+                    let _ = stream.write_all(b"{\"error\":{\"code\":-32001,\"message\":\"auth required: send {\\\"morph.auth\\\": token} first\"}}\n");
+                    continue;
+                }
+                Auth::Bad => {
+                    let _ = stream.write_all(b"{\"error\":{\"code\":-32001,\"message\":\"bad token\"}}\n");
+                    continue;
+                }
+            }
             {
                 let mut slot = CLIENT.lock().unwrap();
                 if slot.is_some() {
                     let _ = stream.write_all(b"{\"error\":{\"code\":-32000,\"message\":\"another client is connected\"}}\n");
                     continue; // dropping the stream closes it
                 }
+                let _ = stream.write_all(b"{\"morph.auth\":\"ok\"}\n");
                 let Ok(writer) = stream.try_clone() else { continue };
                 *slot = Some(writer);
                 *IDLE_SINCE.lock().unwrap() = None;
@@ -113,7 +139,7 @@ pub fn start(host: &BrowserHost) {
             // Serve the controller on its own thread so further connection
             // attempts are answered (refused) immediately.
             std::thread::spawn(move || {
-                for line in BufReader::new(stream).lines() {
+                for line in reader.lines() {
                     let Ok(line) = line else { break };
                     if !line.trim().is_empty() {
                         let mut task = SendTask::new(line.into_bytes());
@@ -127,9 +153,34 @@ pub fn start(host: &BrowserHost) {
     });
 }
 
+enum Auth {
+    Ok,
+    Missing,
+    Bad,
+}
+
+fn auth_line(line: &str) -> Auth {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { return Auth::Missing };
+    match v.get("morph.auth").and_then(|t| t.as_str()) {
+        Some(t) if crate::runtime::token_matches(t) => Auth::Ok,
+        Some(_) => Auth::Bad,
+        None => Auth::Missing,
+    }
+}
+
+fn same_uid(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: getpeereid writes the peer's credentials into our locals.
+    let ok = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0;
+    // SAFETY: getuid has no preconditions.
+    ok && uid == unsafe { libc::getuid() }
+}
+
 /// Remove the socket file on shutdown.
 pub fn cleanup() {
     if let Some(p) = PATH.get() {
         let _ = std::fs::remove_file(p);
     }
+    crate::runtime::cleanup();
 }

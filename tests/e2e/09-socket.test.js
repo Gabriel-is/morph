@@ -3,9 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { statSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createConnection } from 'node:net';
-import { launchMorph, serveFixtures, connectBridge } from '../lib/harness.js';
+import { launchMorph, serveFixtures, connectBridge, RUNTIME_DIR } from '../lib/harness.js';
 
 async function setup(t, page = 'form.html') {
   const site = await serveFixtures();
@@ -25,7 +26,7 @@ test('no TCP port is open, and the socket is owner-only', async (t) => {
   assert.deepEqual(tcpListeners(morph.proc.pid), [], 'browser process must not listen on TCP');
   assert.equal(statSync(morph.socketPath).mode & 0o777, 0o600);
   assert.doesNotMatch(morph.log(), /DevTools listening on ws:/);
-  assert.match(morph.log(), /CDP on unix socket .*cdp\.sock \(no TCP port\)/);
+  assert.match(morph.log(), /CDP on unix socket .*\.sock \(no TCP port\)/);
 });
 
 test('the bridge fills and submits the form over the socket', async (t) => {
@@ -46,10 +47,14 @@ test('a second client is refused while one is connected', async (t) => {
   const mcp = await connectBridge(morph);
   t.after(() => mcp.close());
   await mcp.tool('get_url');
+  const { token } = JSON.parse(readFileSync(join(RUNTIME_DIR, `${morph.proc.pid}.json`), 'utf8'));
   const reply = await new Promise((resolve) => {
     const c = createConnection(morph.socketPath);
     let buf = '';
     // Just listen: the refusal arrives right after connect, then Morph closes.
+    // Authenticate with the right token: the refusal must be about the
+    // single-controller rule, not about auth.
+    c.on('connect', () => c.write(JSON.stringify({ 'morph.auth': token }) + '\n'));
     c.on('data', (d) => (buf += d));
     c.on('close', () => resolve(buf));
     c.on('error', () => {}); // a reset after the refusal is fine; 'close' follows

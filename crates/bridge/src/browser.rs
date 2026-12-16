@@ -199,7 +199,10 @@ impl Browser {
                 .page_call("Runtime.evaluate", json!({ "expression": "document.readyState", "returnByValue": true }))
                 .await?;
             let parsed = state["result"]["value"].as_str().is_some_and(|s| s != "loading");
-            if parsed && (loading_url.is_empty() || loading_url == committed) {
+            // A failed load commits Chromium's error page (chrome-error://),
+            // which never matches the URL that failed: that's done, too.
+            let failed = committed.starts_with("chrome-error://");
+            if parsed && (loading_url.is_empty() || loading_url == committed || failed) {
                 return Ok(true);
             }
             if tokio::time::Instant::now() >= deadline {

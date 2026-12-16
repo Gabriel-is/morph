@@ -19,6 +19,12 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const FIXTURES = join(ROOT, 'tests', 'fixtures');
 
+// Morph's runtime dir (discovery files) for this test run, so tests never
+// touch the real ~/Library/Application Support/Morph/run.
+export const RUNTIME_DIR = process.env.MORPH_RUNTIME_DIR ?? mkdtempSync(join(tmpdir(), 'morph-run-'));
+process.env.MORPH_RUNTIME_DIR = RUNTIME_DIR;
+process.on('exit', () => { try { rmSync(RUNTIME_DIR, { recursive: true, force: true }); } catch {} });
+
 export function morphBinary() {
   if (process.env.MORPH_BIN) return process.env.MORPH_BIN;
   const mac = join(ROOT, 'target/bundle/morph.app/Contents/MacOS/morph');
@@ -83,9 +89,9 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
   const keep = Boolean(profileDir);
   const args = [`--url=${url}`, `--cdp-port=${port}`];
   if (profile) args.push(`--profile-dir=${profile}`);
-  // socket: CDP only on a private unix socket in the profile dir, no TCP port.
-  const socketPath = socket ? join(profile ?? mkdtempSync(join(tmpdir(), 'morph-sock-')), 'cdp.sock') : null;
-  if (socketPath) args.push('--cdp-port=0', `--cdp-socket=${socketPath}`);
+  // socket: no TCP port; CDP only on Morph's private socket, found through
+  // its discovery file (<runtime dir>/<pid>.json) once the process exists.
+  if (socket) args.push('--cdp-port=0');
   args.push(...extraArgs);
   // Lifeline (security design decision 7): fd 3 is a pipe from this process.
   // If the test runner dies, Morph sees EOF and shuts down: no orphans.
@@ -93,6 +99,7 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
   const proc = spawn(morphBinary(), args, {
     stdio: lifeline ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
   });
+  const socketPath = socket ? join(RUNTIME_DIR, `${proc.pid}.sock`) : null;
   let log = '';
   proc.stdout.on('data', (d) => (log += d));
   proc.stderr.on('data', (d) => (log += d));
@@ -145,6 +152,7 @@ export async function connectBridge(morph) {
   const transport = new StdioClientTransport({
     command: bridgeBinary(),
     args: ['--cdp', morph.socketPath ? `unix:${morph.socketPath}` : morph.cdpUrl],
+    env: { ...process.env, MORPH_RUNTIME_DIR: RUNTIME_DIR },
     stderr: 'pipe',
   });
   const client = new Client({ name: 'morph-tests', version: '0.0.0' });
