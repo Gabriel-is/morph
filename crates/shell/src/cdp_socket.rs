@@ -17,6 +17,14 @@ use std::sync::{Mutex, OnceLock};
 
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 static CLIENT: Mutex<Option<UnixStream>> = Mutex::new(None);
+/// When the socket last became idle (no client); None while one is connected.
+static IDLE_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// How long the socket has had no client, or None if one is connected (or
+/// the socket isn't serving yet).
+pub fn idle_since() -> Option<std::time::Instant> {
+    *IDLE_SINCE.lock().unwrap()
+}
 
 thread_local! {
     /// Keeps the observer registered for the browser's lifetime (UI thread).
@@ -77,16 +85,17 @@ pub fn start(host: &BrowserHost) {
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("morph: cdp socket disabled: {e}");
+            log!("morph: cdp socket disabled: {e}");
             return;
         }
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
     let tcp = crate::CDP_TCP_PORT.get().copied().unwrap_or(0);
     if tcp == 0 {
-        eprintln!("morph: CDP on unix socket {} (no TCP port)", path.display());
+        log!("morph: CDP on unix socket {} (no TCP port)", path.display());
     } else {
-        eprintln!("morph: CDP on unix socket {} (TCP also on 127.0.0.1:{tcp})", path.display());
+        log!("morph: CDP on unix socket {} (TCP also on 127.0.0.1:{tcp})", path.display());
     }
     std::thread::spawn(move || {
         for conn in listener.incoming() {
@@ -99,6 +108,7 @@ pub fn start(host: &BrowserHost) {
                 }
                 let Ok(writer) = stream.try_clone() else { continue };
                 *slot = Some(writer);
+                *IDLE_SINCE.lock().unwrap() = None;
             }
             // Serve the controller on its own thread so further connection
             // attempts are answered (refused) immediately.
@@ -111,6 +121,7 @@ pub fn start(host: &BrowserHost) {
                     }
                 }
                 *CLIENT.lock().unwrap() = None;
+                *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
             });
         }
     });

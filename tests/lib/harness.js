@@ -76,7 +76,7 @@ async function freePort() {
 }
 
 /** Launch Morph off-screen and wait until its CDP endpoint answers. */
-export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [], socket = process.env.MORPH_TRANSPORT === 'socket' } = {}) {
+export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [], socket = process.env.MORPH_TRANSPORT === 'socket', lifeline = true } = {}) {
   const port = await freePort();
   // ownProfile: let Morph create (and clean up) its own temp profile.
   const profile = ownProfile ? null : (profileDir ?? mkdtempSync(join(tmpdir(), 'morph-test-')));
@@ -87,8 +87,11 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
   const socketPath = socket ? join(profile ?? mkdtempSync(join(tmpdir(), 'morph-sock-')), 'cdp.sock') : null;
   if (socketPath) args.push('--cdp-port=0', `--cdp-socket=${socketPath}`);
   args.push(...extraArgs);
+  // Lifeline (security design decision 7): fd 3 is a pipe from this process.
+  // If the test runner dies, Morph sees EOF and shuts down: no orphans.
+  if (lifeline) args.push('--lifeline-fd=3');
   const proc = spawn(morphBinary(), args, {
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: lifeline ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
   proc.stdout.on('data', (d) => (log += d));

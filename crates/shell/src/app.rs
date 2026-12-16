@@ -205,9 +205,43 @@ pub fn hard_exit(code: i32, scratch: &Option<std::path::PathBuf>) -> ! {
     unsafe { libc::_exit(code) }
 }
 
+static POLICY: std::sync::OnceLock<ShutdownPolicy> = std::sync::OnceLock::new();
+static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_shutdown_policy(policy: ShutdownPolicy) {
+    let _ = POLICY.set(policy);
+}
+
+/// Start an orderly shutdown (signal, lifeline EOF, idle timeout, Cmd-Q): close
+/// the browsers and arm the deadline. Safe from any thread; only the first
+/// call does anything.
+pub fn begin_shutdown(reason: &str) {
+    use std::sync::atomic::Ordering;
+    if SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    log!("morph: {reason}, shutting down");
+    let policy = POLICY.get().cloned().unwrap_or(ShutdownPolicy {
+        scratch: None,
+        deadline: std::time::Duration::from_secs(10),
+        stall: false,
+    });
+    let scratch = policy.scratch.clone();
+    let deadline = policy.deadline;
+    std::thread::spawn(move || {
+        std::thread::sleep(deadline);
+        log!("morph: shutdown did not finish in {} ms; exiting", deadline.as_millis());
+        hard_exit(1, &scratch);
+    });
+    if !policy.stall {
+        let mut task = ShutdownTask::new();
+        post_task(ThreadId::UI, Some(&mut task));
+    }
+}
+
 /// Turn termination signals into an orderly CEF shutdown, so `main` gets to
-/// clean up. A second signal, or the deadline expiring, exits immediately.
-pub fn install_signal_shutdown(policy: ShutdownPolicy) {
+/// clean up. A second signal exits immediately; the deadline covers hangs.
+pub fn install_signal_shutdown() {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     // Chromium installs its own handlers during initialize, which exit the
     // process without returning from the run loop. signal-hook would chain to
@@ -223,21 +257,47 @@ pub fn install_signal_shutdown(policy: ShutdownPolicy) {
         for sig in signals.forever() {
             seen += 1;
             if seen > 1 {
-                eprintln!("morph: second signal {sig}, exiting now");
-                hard_exit(130, &policy.scratch);
+                log!("morph: second signal {sig}, exiting now");
+                let scratch = POLICY.get().and_then(|p| p.scratch.clone());
+                hard_exit(130, &scratch);
             }
-            eprintln!("morph: signal {sig}, closing browsers");
-            // Deadline: orderly shutdown must finish in time, or we cut it off.
-            let deadline = policy.deadline;
-            let scratch = policy.scratch.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(deadline);
-                eprintln!("morph: shutdown did not finish in {} ms; exiting", deadline.as_millis());
-                hard_exit(1, &scratch);
-            });
-            if !policy.stall {
-                let mut task = ShutdownTask::new();
-                post_task(ThreadId::UI, Some(&mut task));
+            begin_shutdown(&format!("signal {sig}"));
+        }
+    });
+}
+
+/// Mark the lifeline close-on-exec. Must run before CEF spawns its helper
+/// processes, so they never inherit (and keep open) the pipe.
+pub fn protect_lifeline(fd: i32) {
+    // SAFETY: fcntl on an fd we were handed; failure just leaves it inheritable.
+    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+}
+
+/// Lifeline (security design decision 7): `fd` is the read end of a pipe from
+/// whoever launched us. When it hits EOF, our controller is gone, so shut down.
+/// Start after CEF is initialised, so the shutdown task can be posted.
+pub fn watch_lifeline(fd: i32) {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        loop {
+            // SAFETY: reading into a local buffer from an fd we own.
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n == 0 || (n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted) {
+                break; // EOF or a hard error: the parent is gone
+            }
+        }
+        begin_shutdown("lifeline closed");
+    });
+}
+
+/// Idle exit (decision S3): quit after `idle` with no client on the CDP socket.
+pub fn watch_idle(idle: std::time::Duration) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if let Some(since) = crate::cdp_socket::idle_since() {
+            if since.elapsed() >= idle {
+                begin_shutdown(&format!("idle for {} with no client", crate::config::human(idle)));
+                return;
             }
         }
     });

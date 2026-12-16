@@ -18,7 +18,27 @@ fn main() -> anyhow::Result<()> {
         version: semver::Version::parse(env!("CARGO_PKG_VERSION"))?,
     };
     let path = build_bundle(&output, "morph", info)?;
+    sign(&path)?;
     println!("{}", path.display());
+    Ok(())
+}
+
+/// Sign the finished bundle (helpers included). Apple Silicon kills any
+/// binary whose signature doesn't match its bundle ("code has no resources but
+/// signature indicates they must be present" -> SIGKILL at launch), and the
+/// linker's automatic signature becomes invalid once the binary sits in an
+/// .app. Ad-hoc ("-") for development; MORPH_SIGN_IDENTITY overrides it
+/// (decision S4: Gabe's Apple Development certificate).
+#[cfg(target_os = "macos")]
+fn sign(app: &std::path::Path) -> anyhow::Result<()> {
+    let identity = std::env::var("MORPH_SIGN_IDENTITY").unwrap_or_else(|_| "-".into());
+    let status = std::process::Command::new("codesign")
+        .args(["--force", "--deep", "--sign", &identity])
+        .arg(app)
+        .status()?;
+    anyhow::ensure!(status.success(), "codesign failed for {}", app.display());
+    let verify = std::process::Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(app).status()?;
+    anyhow::ensure!(verify.success(), "signature verification failed for {}", app.display());
     Ok(())
 }
 
