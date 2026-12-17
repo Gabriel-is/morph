@@ -129,7 +129,7 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
     if (proc.exitCode === null && proc.signalCode === null) {
       const exited = new Promise((r) => proc.once('exit', r));
       proc.kill('SIGTERM');
-      const t = setTimeout(() => { forced = true; proc.kill('SIGKILL'); }, 5000);
+      const t = setTimeout(() => { forced = true; proc.kill('SIGKILL'); }, 15000); // > Morph's own 10 s shutdown deadline
       await exited;
       clearTimeout(t);
     }

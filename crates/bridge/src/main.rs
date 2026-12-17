@@ -37,10 +37,11 @@ async fn run() -> anyhow::Result<()> {
             "--cdp" => cdp_endpoint = Some(it.next().cloned().ok_or_else(|| anyhow::anyhow!("--cdp needs a value"))?),
             s if s.starts_with("--cdp=") => cdp_endpoint = Some(s["--cdp=".len()..].to_string()),
             "--instance" => instance = Some(it.next().cloned().ok_or_else(|| anyhow::anyhow!("--instance needs a pid or path"))?),
-            "--launch" => {
-                let rest: Vec<String> = it.by_ref().cloned().collect();
-                let rest = if rest.first().map(String::as_str) == Some("--") { rest[1..].to_vec() } else { rest };
-                launch = Some(rest);
+            // --launch [-- <args for Morph>]: only what follows "--" goes to
+            // Morph, so a later bridge flag is never silently forwarded.
+            "--launch" => launch = Some(Vec::new()),
+            "--" if launch.is_some() => {
+                launch = Some(it.by_ref().cloned().collect());
             }
             "-h" | "--help" => {
                 eprintln!("{USAGE}");

@@ -40,13 +40,16 @@ test('with none running, it says how to start one', async () => {
   assert.match(r.stderr, /no running Morph.*--launch/s);
 });
 
-test('--launch starts a private Morph that dies with the bridge', { timeout: 40000 }, async () => {
+test('--launch starts a private Morph that dies with the bridge', { timeout: 40000 }, async (t) => {
   const mcp = await bridgeWith(['--launch', '--', '--url=data:text/html,<title>Launched</title>'], { env: { MORPH_BIN: morphBinary() } });
+  let closed = false;
+  t.after(() => { if (!closed) return mcp.close(); });
   assert.equal((await mcp.tool('get_url')).title, 'Launched');
   const pid = Number(mcp.stderr().match(/launched Morph pid (\d+)/)?.[1]);
   assert.ok(pid > 0, `no pid in bridge stderr: ${mcp.stderr()}`);
   assert.ok(isAlive(pid));
   await mcp.close(); // stdin EOF -> bridge exits -> lifeline EOF -> Morph exits
+  closed = true;
   for (let i = 0; i < 60 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 250));
   assert.equal(isAlive(pid), false, `launched Morph ${pid} outlived the bridge`);
 });
@@ -64,4 +67,21 @@ test('a socket served by another process (squatter) is refused', { timeout: 2000
   const r = await runBridge(['--instance', fake]);
   assert.notEqual(r.code, 0);
   assert.match(r.stderr, new RegExp(`served by pid ${process.pid}, not Morph pid ${process.ppid}`));
+});
+
+test('--launch reports a Morph that dies during startup at once, not after 30 s', { timeout: 20000 }, async () => {
+  const t0 = Date.now();
+  const r = await runBridge(['--launch', '--', '--shutdown-deadline-ms=nonsense'], { env: { MORPH_BIN: morphBinary() } });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /exited during startup/);
+  assert.ok(Date.now() - t0 < 10000, `took ${Date.now() - t0} ms`);
+});
+
+test('discovery files that are not private are ignored', async (t) => {
+  const loose = join(RUNTIME_DIR, '4242.json');
+  writeFileSync(loose, JSON.stringify({ pid: process.pid, socket: '/x', token: 'y' }), { mode: 0o644 });
+  t.after(() => rmSync(loose, { force: true }));
+  const r = await runBridge(['--instance', loose]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /not a private file owned by you/);
 });

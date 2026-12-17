@@ -29,11 +29,22 @@ pub fn alive(pid: i32) -> bool {
 }
 
 pub fn read(path: &Path) -> Result<Instance> {
+    use std::os::unix::fs::MetadataExt;
+    // Only trust discovery files that are ours and private.
+    let meta = std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    // SAFETY: geteuid has no preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        bail!("{} is not a private file owned by you; ignoring it", path.display());
+    }
     let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let v: Value = serde_json::from_str(&text).with_context(|| format!("{} is not a Morph discovery file", path.display()))?;
     let get = |k: &str| v[k].as_str().map(str::to_string).ok_or_else(|| anyhow!("{} has no {k}", path.display()));
     Ok(Instance {
-        pid: v["pid"].as_i64().ok_or_else(|| anyhow!("{} has no pid", path.display()))? as i32,
+        pid: v["pid"]
+            .as_i64()
+            .and_then(|p| i32::try_from(p).ok())
+            .filter(|p| *p > 0)
+            .ok_or_else(|| anyhow!("{} has no valid pid", path.display()))?,
         socket: get("socket")?,
         token: get("token")?,
         surface: v["surface"].as_str().unwrap_or("?").to_string(),
@@ -129,24 +140,28 @@ pub fn launch(shell_args: &[String]) -> Result<Instance> {
             Ok(())
         });
     }
-    let child = cmd.spawn().with_context(|| format!("cannot launch {}", bin.display()))?;
+    let mut child = cmd.spawn().with_context(|| format!("cannot launch {}", bin.display()))?;
     // SAFETY: closing the child's end in the parent.
     unsafe { libc::close(read_end) };
     // The write end (`write_end`) stays open for the bridge's whole life: we
     // never close it, and it's close-on-exec, so it dies with this process.
     let _ = write_end;
     let pid = child.id() as i32;
-    std::mem::forget(child);
     eprintln!("morph-mcp: launched Morph pid {pid}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
+        // try_wait reaps it if it died: a zombie would still answer kill(pid, 0).
+        if let Ok(Some(status)) = child.try_wait() {
+            bail!("launched Morph (pid {pid}) exited during startup ({status})");
+        }
         if let Some(i) = list().into_iter().find(|i| i.pid == pid) {
             if Path::new(&i.socket).exists() {
+                // Reap it whenever it eventually exits (no zombie).
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
                 return Ok(i);
             }
-        }
-        if !alive(pid) {
-            bail!("launched Morph (pid {pid}) exited during startup");
         }
         if std::time::Instant::now() > deadline {
             bail!("launched Morph (pid {pid}) did not publish its socket within 30 s");
