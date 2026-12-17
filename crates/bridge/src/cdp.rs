@@ -202,10 +202,25 @@ async fn connect_unix(
     in_tx: mpsc::UnboundedSender<String>,
 ) -> Result<()> {
     use tokio::io::AsyncBufReadExt;
+    let token = discovery_token(path)?;
     let stream = tokio::net::UnixStream::connect(path)
         .await
         .with_context(|| format!("cannot connect to Morph's socket {path}"))?;
     let (read, mut write) = stream.into_split();
+    let mut lines = tokio::io::BufReader::new(read).lines();
+    // Authenticate first: {"morph.auth": token} -> {"morph.auth": "ok"}.
+    let auth = json!({ "morph.auth": token }).to_string();
+    write.write_all(auth.as_bytes()).await?;
+    write.write_all(b"\n").await?;
+    let reply = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .context("Morph did not answer the auth handshake")??
+        .unwrap_or_default();
+    let v: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
+    if v["morph.auth"] != "ok" {
+        let msg = v["error"]["message"].as_str().unwrap_or("no reply");
+        bail!("Morph refused the connection: {msg}");
+    }
     tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
             if write.write_all(msg.as_bytes()).await.is_err() || write.write_all(b"\n").await.is_err() {
@@ -214,7 +229,6 @@ async fn connect_unix(
         }
     });
     tokio::spawn(async move {
-        let mut lines = tokio::io::BufReader::new(read).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if in_tx.send(line).is_err() {
                 break;
@@ -222,4 +236,35 @@ async fn connect_unix(
         }
     });
     Ok(())
+}
+
+/// Morph's runtime dir (same rule as the shell): $MORPH_RUNTIME_DIR or
+/// ~/Library/Application Support/Morph/run.
+fn runtime_dir() -> Option<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("MORPH_RUNTIME_DIR") {
+        return Some(d.into());
+    }
+    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Library/Application Support/Morph/run"))
+}
+
+/// The token for the instance serving `socket`, from its discovery file.
+fn discovery_token(socket: &str) -> Result<String> {
+    let dir = runtime_dir().ok_or_else(|| anyhow!("cannot find Morph's runtime dir (HOME unset)"))?;
+    let want = std::fs::canonicalize(socket).unwrap_or_else(|_| socket.into());
+    for entry in std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))?.flatten() {
+        let p = entry.path();
+        if p.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+        let Some(sock) = v["socket"].as_str() else { continue };
+        let got = std::fs::canonicalize(sock).unwrap_or_else(|_| sock.into());
+        if got == want {
+            if let Some(t) = v["token"].as_str() {
+                return Ok(t.to_string());
+            }
+        }
+    }
+    bail!("no Morph discovery file in {} for socket {socket}", dir.display())
 }
