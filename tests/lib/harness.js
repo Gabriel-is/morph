@@ -129,7 +129,7 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
     if (proc.exitCode === null && proc.signalCode === null) {
       const exited = new Promise((r) => proc.once('exit', r));
       proc.kill('SIGTERM');
-      const t = setTimeout(() => { forced = true; proc.kill('SIGKILL'); }, 5000);
+      const t = setTimeout(() => { forced = true; proc.kill('SIGKILL'); }, 15000); // > Morph's own 10 s shutdown deadline
       await exited;
       clearTimeout(t);
     }
@@ -167,4 +167,39 @@ export async function connectBridge(morph) {
     return r.structuredContent ?? JSON.parse(text);
   };
   return { client, tool, close: () => client.close() };
+}
+
+/** Start morph-mcp with arbitrary args (discovery, --instance, --launch). */
+export async function bridgeWith(args, { env = {} } = {}) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const transport = new StdioClientTransport({
+    command: bridgeBinary(),
+    args,
+    env: { ...process.env, MORPH_RUNTIME_DIR: RUNTIME_DIR, ...env },
+    stderr: 'pipe',
+  });
+  let stderr = '';
+  transport.stderr?.on('data', (d) => (stderr += d));
+  const client = new Client({ name: 'morph-tests', version: '0.0.0' });
+  await client.connect(transport);
+  const tool = async (name, a = {}) => {
+    const r = await client.callTool({ name, arguments: a });
+    const text = r.content?.[0]?.text ?? '';
+    if (r.isError) throw new Error(`${name} failed: ${text}`);
+    return r.structuredContent ?? JSON.parse(text);
+  };
+  return { client, tool, transport, stderr: () => stderr, close: () => client.close() };
+}
+
+/** Run morph-mcp to completion (for startup errors); resolves { code, stderr }. */
+export function runBridge(args, { env = {}, timeoutMs = 15000 } = {}) {
+  return new Promise((resolve) => {
+    const p = spawn(bridgeBinary(), args, { env: { ...process.env, MORPH_RUNTIME_DIR: RUNTIME_DIR, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stderr = '';
+    p.stderr.on('data', (d) => (stderr += d));
+    p.stdin.on('error', () => {}); // the bridge may exit (correctly) before reading stdin
+    const t = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+    p.on('exit', (code) => { clearTimeout(t); resolve({ code, stderr }); });
+  });
 }

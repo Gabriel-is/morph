@@ -84,14 +84,27 @@ pub async fn browser_ws_url(endpoint: &str) -> Result<String> {
 impl Cdp {
     /// Connect to Morph. `endpoint` is `unix:<path>` (private socket, no TCP
     /// port) or an `http://host:port` / `ws://...` debugging endpoint.
+    /// Connect to a specific Morph instance over its private socket.
+    pub async fn connect_instance(instance: &crate::instances::Instance) -> Result<Self> {
+        let (out, out_rx) = mpsc::unbounded_channel::<String>();
+        let (in_tx, in_rx) = mpsc::unbounded_channel::<String>();
+        connect_unix(instance, out_rx, in_tx).await?;
+        Ok(Self::start(out, in_rx))
+    }
+
     pub async fn connect(endpoint: &str) -> Result<Self> {
         let (out, out_rx) = mpsc::unbounded_channel::<String>();
-        let (in_tx, mut in_rx) = mpsc::unbounded_channel::<String>();
+        let (in_tx, in_rx) = mpsc::unbounded_channel::<String>();
         if let Some(path) = endpoint.strip_prefix("unix:") {
-            connect_unix(path, out_rx, in_tx).await?;
+            connect_unix(&crate::instances::for_socket(path)?, out_rx, in_tx).await?;
         } else {
             connect_ws(endpoint, out_rx, in_tx).await?;
         }
+        Ok(Self::start(out, in_rx))
+    }
+
+    /// Shared dispatcher: replies by id, events to subscribers.
+    fn start(out: mpsc::UnboundedSender<String>, mut in_rx: mpsc::UnboundedReceiver<String>) -> Self {
         let pending: Pending = Arc::default();
         let (events, _) = broadcast::channel(1024);
 
@@ -134,7 +147,7 @@ impl Cdp {
             }
         });
 
-        Ok(Self { out, pending, next_id: Arc::new(AtomicU64::new(1)), events })
+        Self { out, pending, next_id: Arc::new(AtomicU64::new(1)), events }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -197,15 +210,22 @@ async fn connect_ws(
 
 /// Unix-socket transport (Morph's private socket): newline-delimited JSON.
 async fn connect_unix(
-    path: &str,
+    instance: &crate::instances::Instance,
     mut out_rx: mpsc::UnboundedReceiver<String>,
     in_tx: mpsc::UnboundedSender<String>,
 ) -> Result<()> {
     use tokio::io::AsyncBufReadExt;
-    let token = discovery_token(path)?;
+    let path = instance.socket.as_str();
+    let token = instance.token.clone();
     let stream = tokio::net::UnixStream::connect(path)
         .await
         .with_context(|| format!("cannot connect to Morph's socket {path}"))?;
+    // Who is actually serving this socket? It must be the Morph named in the
+    // discovery file, not a squatter that grabbed the path.
+    let server = peer_pid(&stream)?;
+    if server != instance.pid {
+        bail!("refusing socket {path}: it is served by pid {server}, not Morph pid {}", instance.pid);
+    }
     let (read, mut write) = stream.into_split();
     let mut lines = tokio::io::BufReader::new(read).lines();
     // Authenticate first: {"morph.auth": token} -> {"morph.auth": "ok"}.
@@ -238,33 +258,17 @@ async fn connect_unix(
     Ok(())
 }
 
-/// Morph's runtime dir (same rule as the shell): $MORPH_RUNTIME_DIR or
-/// ~/Library/Application Support/Morph/run.
-fn runtime_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("MORPH_RUNTIME_DIR") {
-        return Some(d.into());
+/// The pid of the process on the other end of a unix socket (macOS: LOCAL_PEERPID).
+fn peer_pid(stream: &tokio::net::UnixStream) -> Result<i32> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: getsockopt writes a pid_t into our local.
+    let rc = unsafe {
+        libc::getsockopt(stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut len)
+    };
+    if rc != 0 {
+        bail!("cannot read the socket's peer pid: {}", std::io::Error::last_os_error());
     }
-    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Library/Application Support/Morph/run"))
-}
-
-/// The token for the instance serving `socket`, from its discovery file.
-fn discovery_token(socket: &str) -> Result<String> {
-    let dir = runtime_dir().ok_or_else(|| anyhow!("cannot find Morph's runtime dir (HOME unset)"))?;
-    let want = std::fs::canonicalize(socket).unwrap_or_else(|_| socket.into());
-    for entry in std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))?.flatten() {
-        let p = entry.path();
-        if p.extension().is_none_or(|e| e != "json") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&p) else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-        let Some(sock) = v["socket"].as_str() else { continue };
-        let got = std::fs::canonicalize(sock).unwrap_or_else(|_| sock.into());
-        if got == want {
-            if let Some(t) = v["token"].as_str() {
-                return Ok(t.to_string());
-            }
-        }
-    }
-    bail!("no Morph discovery file in {} for socket {socket}", dir.display())
+    Ok(pid)
 }
