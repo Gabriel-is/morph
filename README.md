@@ -36,13 +36,19 @@ Off-screen is the default so it runs headless in CI and on the Mini without a Do
 
 ```sh
 cargo build -p morph-bridge
-target/debug/morph-mcp --cdp http://127.0.0.1:9222     # or MORPH_CDP=...
+target/debug/morph-mcp                       # connect to the only running Morph (found via its discovery file)
+target/debug/morph-mcp --instance <pid>      # pick one when several are running
+target/debug/morph-mcp --launch -- --url=https://example.com   # start a private Morph that exits with the bridge
 ```
 
 Register it with an MCP client as a stdio server, e.g.
-`claude mcp add morph -- /path/to/morph/target/debug/morph-mcp --cdp http://127.0.0.1:9222`.
+`claude mcp add morph -- /path/to/morph/target/debug/morph-mcp --launch`.
 
-Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(ref, option)`, `snapshot`. Actions return a one-line digest plus only what changed since your last snapshot (`observe: diff|full|none`), and `snapshot {diff: true}` polls for async changes (compact a11y tree with `ref=eN` per actionable element; see [docs/metrics.md](docs/metrics.md)).
+Morph talks CDP over a private unix socket (owner-only, per-launch token in
+`~/Library/Application Support/Morph/run/<pid>.json`); the bridge verifies the
+socket is really served by that Morph. See docs/design/security.md.
+
+Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(ref, option)`, `snapshot`. Actions return a one-line digest plus only what changed since your last snapshot (`observe: diff|full|none`), and `snapshot {diff: true}` polls for async changes.
 
 ## Test
 
