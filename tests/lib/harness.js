@@ -21,7 +21,9 @@ export const FIXTURES = join(ROOT, 'tests', 'fixtures');
 
 // Morph's runtime dir (discovery files) for this test run, so tests never
 // touch the real ~/Library/Application Support/Morph/run.
-export const RUNTIME_DIR = process.env.MORPH_RUNTIME_DIR ?? mkdtempSync(join(tmpdir(), 'morph-run-'));
+// Always a fresh temp dir the harness owns; an exported MORPH_RUNTIME_DIR is
+// ignored on purpose, so tests can never touch (or delete) a real one.
+export const RUNTIME_DIR = mkdtempSync(join(tmpdir(), 'morph-run-'));
 process.env.MORPH_RUNTIME_DIR = RUNTIME_DIR;
 process.on('exit', () => { try { rmSync(RUNTIME_DIR, { recursive: true, force: true }); } catch {} });
 

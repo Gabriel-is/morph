@@ -77,12 +77,21 @@ pub fn start(host: &BrowserHost) {
     let registration = host.add_dev_tools_message_observer(Some(&mut observer));
     REGISTRATION.with(|r| *r.borrow_mut() = registration);
 
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    // Never chmod the parent: with --cdp-socket it may be a folder of yours.
+    // Replace only a stale *socket* at the path, never another file type.
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+            let _ = std::fs::remove_file(&path);
+        }
     }
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
+    // Bind under umask 0177 so the socket is 0600 from birth (no window).
+    // SAFETY: umask only changes this process's file-creation mask.
+    let old_umask = unsafe { libc::umask(0o177) };
+    let bound = UnixListener::bind(&path);
+    // SAFETY: restoring the previous mask.
+    unsafe { libc::umask(old_umask) };
+    let listener = match bound {
         Ok(l) => l,
         Err(e) => {
             log!("morph: cdp socket disabled: {e}");
@@ -99,58 +108,79 @@ pub fn start(host: &BrowserHost) {
     }
     std::thread::spawn(move || {
         for conn in listener.incoming() {
-            let Ok(mut stream) = conn else { continue };
-            // Same user only (peer credentials from the kernel).
-            if !same_uid(&stream) {
-                let _ = stream.write_all(b"{\"error\":{\"code\":-32000,\"message\":\"wrong user\"}}\n");
-                continue;
-            }
-            // First line must be {"morph.auth": "<token>"} (from the discovery file).
-            let mut reader = match stream.try_clone() {
-                Ok(r) => BufReader::new(r),
-                Err(_) => continue,
-            };
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
-            let mut first = String::new();
-            let _ = reader.read_line(&mut first);
-            let _ = stream.set_read_timeout(None);
-            match auth_line(&first) {
-                Auth::Ok => {}
-                Auth::Missing => {
-                    let _ = stream.write_all(b"{\"error\":{\"code\":-32001,\"message\":\"auth required: send {\\\"morph.auth\\\": token} first\"}}\n");
-                    continue;
-                }
-                Auth::Bad => {
-                    let _ = stream.write_all(b"{\"error\":{\"code\":-32001,\"message\":\"bad token\"}}\n");
-                    continue;
-                }
-            }
-            {
-                let mut slot = CLIENT.lock().unwrap();
-                if slot.is_some() {
-                    let _ = stream.write_all(b"{\"error\":{\"code\":-32000,\"message\":\"another client is connected\"}}\n");
-                    continue; // dropping the stream closes it
-                }
-                let _ = stream.write_all(b"{\"morph.auth\":\"ok\"}\n");
-                let Ok(writer) = stream.try_clone() else { continue };
-                *slot = Some(writer);
-                *IDLE_SINCE.lock().unwrap() = None;
-            }
-            // Serve the controller on its own thread so further connection
-            // attempts are answered (refused) immediately.
-            std::thread::spawn(move || {
-                for line in reader.lines() {
-                    let Ok(line) = line else { break };
-                    if !line.trim().is_empty() {
-                        let mut task = SendTask::new(line.into_bytes());
-                        post_task(ThreadId::UI, Some(&mut task));
-                    }
-                }
-                *CLIENT.lock().unwrap() = None;
-                *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
-            });
+            let Ok(stream) = conn else { continue };
+            // Each connection is handled on its own thread, so a slow or
+            // hostile client can never hold up the accept loop.
+            std::thread::spawn(move || handle(stream));
         }
     });
+}
+
+/// Auth handshake limits: the whole first line within 3 s, at most 4 KiB.
+const AUTH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+const AUTH_MAX: usize = 4096;
+
+fn refuse(stream: &mut UnixStream, code: i32, msg: &str) {
+    let line = serde_json::json!({ "error": { "code": code, "message": msg } }).to_string();
+    let _ = stream.write_all(line.as_bytes()).and_then(|_| stream.write_all(b"\n"));
+}
+
+/// Read one line within a total deadline and size cap (no slow-drip stalls).
+fn read_auth_line(stream: &mut UnixStream) -> Option<String> {
+    use std::io::Read;
+    let deadline = std::time::Instant::now() + AUTH_DEADLINE;
+    let mut buf = Vec::with_capacity(128);
+    let mut byte = [0u8; 1];
+    loop {
+        let left = deadline.checked_duration_since(std::time::Instant::now())?;
+        let _ = stream.set_read_timeout(Some(left.max(std::time::Duration::from_millis(1))));
+        match stream.read(&mut byte) {
+            Ok(1) if byte[0] == b'\n' => break,
+            Ok(1) => {
+                buf.push(byte[0]);
+                if buf.len() > AUTH_MAX {
+                    return None;
+                }
+            }
+            _ => return None, // EOF, timeout or error
+        }
+    }
+    let _ = stream.set_read_timeout(None);
+    String::from_utf8(buf).ok()
+}
+
+/// One client: same-uid check, token handshake, single-controller rule, then
+/// pump its lines into the browser until it disconnects.
+fn handle(mut stream: UnixStream) {
+    if !same_uid(&stream) {
+        refuse(&mut stream, -32000, "wrong user");
+        return;
+    }
+    let first = read_auth_line(&mut stream).unwrap_or_default();
+    match auth_line(&first) {
+        Auth::Ok => {}
+        Auth::Missing => return refuse(&mut stream, -32001, "auth required: send {\"morph.auth\": token} first"),
+        Auth::Bad => return refuse(&mut stream, -32001, "bad token"),
+    }
+    {
+        let mut slot = CLIENT.lock().unwrap();
+        if slot.is_some() {
+            return refuse(&mut stream, -32000, "another client is connected");
+        }
+        let _ = stream.write_all(b"{\"morph.auth\":\"ok\"}\n");
+        let Ok(writer) = stream.try_clone() else { return };
+        *slot = Some(writer);
+        *IDLE_SINCE.lock().unwrap() = None;
+    }
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { break };
+        if !line.trim().is_empty() {
+            let mut task = SendTask::new(line.into_bytes());
+            post_task(ThreadId::UI, Some(&mut task));
+        }
+    }
+    *CLIENT.lock().unwrap() = None;
+    *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
 }
 
 enum Auth {

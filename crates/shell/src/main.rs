@@ -71,8 +71,18 @@ fn main() {
     let sock = CefString::from("cdp-socket");
     let socket_path = match CefString::from(&cmd.switch_value(Some(&sock))).to_string() {
         p if cmd.has_switch(Some(&sock)) != 0 && !p.is_empty() => std::path::PathBuf::from(p),
-        _ => run_dir.join(format!("{}.sock", std::process::id())),
+        _ => match runtime::socket_path(&run_dir, std::process::id()) {
+            Ok(p) => p,
+            Err(e) => {
+                log!("morph: {e}");
+                std::process::exit(2);
+            }
+        },
     };
+    if socket_path.as_os_str().len() > 103 {
+        log!("morph: socket path {} exceeds the 104-byte limit; refusing", socket_path.display());
+        std::process::exit(2);
+    }
     cdp_socket::configure(socket_path.clone());
     let surface = match config.surface {
         config::Surface::Offscreen => "offscreen",

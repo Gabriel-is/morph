@@ -1,10 +1,10 @@
 // Security design bite 3: discovery file + per-launch token on the socket.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
-import { launchMorph, connectBridge, RUNTIME_DIR } from '../lib/harness.js';
+import { launchMorph, connectBridge, RUNTIME_DIR, morphBinary } from '../lib/harness.js';
 
 const discovery = (pid) => join(RUNTIME_DIR, `${pid}.json`);
 /** Send lines to the socket and collect what comes back until it closes or times out. */
@@ -68,4 +68,61 @@ test('stale discovery files of dead pids are swept at startup', async () => {
   const morph = await launchMorph({ ownProfile: true, socket: true });
   await morph.close();
   assert.equal(existsSync(stale), false);
+});
+
+test('a slow-dripping client cannot lock out the real one', { timeout: 30000 }, async (t) => {
+  const morph = await launchMorph({ ownProfile: true, socket: true, url: 'data:text/html,<title>Not locked out</title>' });
+  t.after(() => morph.close());
+  // Attacker: one byte per second, never a newline.
+  const slow = createConnection(morph.socketPath);
+  slow.on('error', () => {});
+  const drip = setInterval(() => slow.write('x'), 1000);
+  t.after(() => { clearInterval(drip); slow.destroy(); });
+  await new Promise((r) => setTimeout(r, 500));
+  const { connectBridge } = await import('../lib/harness.js');
+  const started = Date.now();
+  const mcp = await connectBridge(morph);
+  t.after(() => mcp.close());
+  assert.equal((await mcp.tool('get_url')).title, 'Not locked out');
+  assert.ok(Date.now() - started < 3000, `real client waited ${Date.now() - started} ms`);
+});
+
+test('an over-long runtime path falls back to a short socket path', { timeout: 30000 }, async () => {
+  const { spawn } = await import('node:child_process');
+  const { mkdirSync, mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const long = join(mkdtempSync(join(tmpdir(), 'morph-long-')), 'x'.repeat(60), 'run');
+  mkdirSync(long, { recursive: true, mode: 0o700 });
+  const p = spawn(morphBinary(), ['--url=about:blank', '--cdp-port=0', '--lifeline-fd=3'], {
+    env: { ...process.env, MORPH_RUNTIME_DIR: long }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+  });
+  let log = '';
+  p.stderr.on('data', (d) => (log += d));
+  for (let i = 0; i < 100 && !log.includes('CDP on unix socket'); i++) await new Promise((r) => setTimeout(r, 100));
+  try {
+    const d = JSON.parse(readFileSync(join(long, `${p.pid}.json`), 'utf8'));
+    assert.ok(Buffer.byteLength(d.socket) <= 103, `socket path too long: ${d.socket}`);
+    assert.match(d.socket, new RegExp(`^/tmp/morph-${process.getuid()}/${p.pid}\\.sock$`));
+    assert.ok(existsSync(d.socket), 'fallback socket must exist');
+  } finally {
+    p.stdio[3].destroy();
+    await new Promise((r) => p.once('exit', r));
+    rmSync(join(long, '..', '..'), { recursive: true, force: true });
+  }
+});
+
+test('an explicit --cdp-socket leaves its folder permissions alone', { timeout: 30000 }, async () => {
+  const { mkdtempSync, chmodSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'morph-own-'));
+  chmodSync(dir, 0o755);
+  const morph = await launchMorph({ ownProfile: true, socket: true, extraArgs: [`--cdp-socket=${join(dir, 's.sock')}`] });
+  try {
+    for (let i = 0; i < 50 && !existsSync(join(dir, 's.sock')); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(statSync(dir).mode & 0o777, 0o755, 'folder permissions must not change');
+    assert.equal(statSync(join(dir, 's.sock')).mode & 0o777, 0o600, 'socket must be 0600 from birth');
+  } finally {
+    await morph.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

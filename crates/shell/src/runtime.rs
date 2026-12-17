@@ -75,6 +75,9 @@ pub fn publish(dir: &Path, socket: &Path, surface: &str, profile: &Path) -> Resu
     let token = new_token()?;
     let pid = std::process::id();
     let path = dir.join(format!("{pid}.json"));
+    // A file for *our* pid can only be stale (a crashed earlier process whose
+    // pid we reused). It's our dir, so replace it rather than refuse to start.
+    let _ = std::fs::remove_file(&path);
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let body = format!(
         "{{\"pid\":{pid},\"socket\":{},\"token\":\"{token}\",\"surface\":\"{surface}\",\"profile\":{},\"started\":{started}}}\n",
@@ -123,4 +126,30 @@ pub fn token_matches(given: &str) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// macOS limits unix socket paths to 104 bytes (sun_path). If the default
+/// location is too long (long HOME or $MORPH_RUNTIME_DIR), use a short
+/// per-user dir, /tmp/morph-<uid>, with the same owner and 0700 checks.
+pub fn socket_path(run_dir: &Path, pid: u32) -> Result<PathBuf, String> {
+    const SUN_PATH_MAX: usize = 103; // 104 including the trailing NUL
+    let default = run_dir.join(format!("{pid}.sock"));
+    if default.as_os_str().len() <= SUN_PATH_MAX {
+        return Ok(default);
+    }
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let short = PathBuf::from(format!("/tmp/morph-{uid}"));
+    let mut builder = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let _ = builder.create(&short);
+    let meta = std::fs::symlink_metadata(&short).map_err(|e| format!("{}: {e}", short.display()))?;
+    if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!("{} is not a private directory owned by you; refusing", short.display()));
+    }
+    let p = short.join(format!("{pid}.sock"));
+    if p.as_os_str().len() > SUN_PATH_MAX {
+        return Err(format!("socket path {} is too long", p.display()));
+    }
+    Ok(p)
 }
