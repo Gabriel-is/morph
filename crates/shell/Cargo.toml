@@ -29,8 +29,12 @@ tungstenite = "0.30"
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-app-kit = { workspace = true, features = [
+    "NSAlert",
     "NSApplication",
+    "NSButton",
+    "NSControl",
     "NSEvent",
+    "NSView",
     "NSResponder",
     "NSRunningApplication",
 ] }

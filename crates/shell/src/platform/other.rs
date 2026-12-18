@@ -8,3 +8,8 @@ pub fn load_cef(_helper: bool) -> ProcessGuard {
 pub fn install_application() {}
 
 pub(super) fn prepare_surface_impl(_surface: Surface) {}
+
+/// No native prompt yet: refuse (security S1 fails closed).
+pub fn ask_allow(_label: &str, _timeout: std::time::Duration) -> Option<bool> {
+    None
+}

@@ -22,6 +22,11 @@ pub struct Config {
     pub url: String,
     /// `--cdp-loopback`: serve CDP on 127.0.0.1 too (token required).
     pub cdp_loopback: bool,
+    /// Ask before a new client takes control (S1): always for headed windows,
+    /// or with `--approve-clients=ask`.
+    pub ask_clients: bool,
+    /// `--test-only-approval=allow|deny`: answer the prompt automatically.
+    pub test_approval: Option<bool>,
     pub surface: Surface,
     pub profile_dir: PathBuf,
     /// True when Morph made the profile dir itself (and should remove it).
@@ -90,10 +95,21 @@ impl Config {
             return Err(REMOVED_CDP_PORT.into());
         }
         let cdp_loopback = switch(cmd, "cdp-loopback").is_some();
+        let test_approval = match switch(cmd, "test-only-approval").as_deref() {
+            None => None,
+            Some("allow") => Some(true),
+            Some("deny") => Some(false),
+            Some(v) => return Err(format!("invalid --test-only-approval: {v} (allow or deny)")),
+        };
         let surface = if switch(cmd, "headed").is_some() {
             Surface::Native
         } else {
             Surface::Offscreen
+        };
+        let ask_clients = match switch(cmd, "approve-clients").as_deref() {
+            None => surface == Surface::Native,
+            Some("ask") => true,
+            Some(v) => return Err(format!("invalid --approve-clients: {v} (only \"ask\"; visible windows always ask)")),
         };
         let shutdown_deadline = match switch(cmd, "shutdown-deadline-ms") {
             Some(v) => std::time::Duration::from_millis(v.parse().map_err(|_| format!("invalid --shutdown-deadline-ms: {v}"))?),
@@ -121,7 +137,7 @@ impl Config {
             .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
         let profile_dir = std::fs::canonicalize(&profile_dir)
             .map_err(|e| format!("cannot resolve profile dir {}: {e}", profile_dir.display()))?;
-        Ok(Self { url, cdp_loopback, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit })
     }
 }
 

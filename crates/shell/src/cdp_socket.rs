@@ -382,6 +382,18 @@ fn handle(mut stream: UnixStream) {
         Auth::Missing => return refuse(&mut stream, -32001, "auth required: send {\"morph.auth\": token} first"),
         Auth::Bad => return refuse(&mut stream, -32001, "bad token"),
     }
+    // S1: a visible Morph asks the person first (approval.rs).
+    let peer = match crate::approval::peer_pid(&stream) {
+        Some(pid) => crate::approval::Peer::from_pid(pid),
+        None => crate::approval::Peer { pid: None, label: "an unknown program".into(), key: None },
+    };
+    if crate::approval::needs_asking(&peer) {
+        let note = serde_json::json!({ "morph.auth": "pending", "message": "waiting for the person at Morph to allow this connection (60 s)" });
+        let _ = stream.write_all(format!("{note}\n").as_bytes());
+    }
+    if !crate::approval::approve(&peer) {
+        return refuse(&mut stream, -32003, "not allowed: the person at Morph refused this client, or didn't answer within 60 s");
+    }
     if stream.write_all(b"{\"morph.auth\":\"ok\"}\n").is_err() {
         return;
     }
