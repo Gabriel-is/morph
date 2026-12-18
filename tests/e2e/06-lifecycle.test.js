@@ -4,11 +4,10 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
 import { launchMorph, serveFixtures } from '../lib/harness.js';
 
 test('SIGTERM shuts down cleanly and removes the auto-created profile', async () => {
-  const morph = await launchMorph({ ownProfile: true });
+  const morph = await launchMorph({ loopback: true, ownProfile: true });
   assert.match(morph.log(), /morph: \w+ surface/);
   const mine = () => readdirSync(tmpdir()).filter((n) => n.startsWith(`morph-profile-${morph.proc.pid}-`));
   const live = mine();
@@ -27,19 +26,21 @@ test('--profile-dir persists storage across restarts (not in-memory)', async (t)
   const dir = mkdtempSync(join(tmpdir(), 'morph-persist-'));
   const browsers = [];
   const pageOf = async (morph) => {
-    const b = await chromium.connectOverCDP(morph.cdpUrl);
+    const b = await morph.connectPlaywright();
     const p = b.contexts()[0].pages().find((x) => x.url() === site.url('hello.html'));
     return { b, p };
   };
 
-  const first = await launchMorph({ url: site.url('hello.html'), profileDir: dir });
+  const first = await launchMorph({ loopback: true, url: site.url('hello.html'), profileDir: dir });
+  t.after(() => first.close()); // if anything below throws (a no-op once closed)
   let { b, p } = await pageOf(first);
   await p.evaluate(() => localStorage.setItem('morph', 'remembered'));
   await b.close();
   assert.equal((await first.close()).code, 0);
   assert.doesNotMatch(first.log(), /cache_path is invalid/);
 
-  const second = await launchMorph({ url: site.url('hello.html'), profileDir: dir });
+  const second = await launchMorph({ loopback: true, url: site.url('hello.html'), profileDir: dir });
+  t.after(() => second.close());
   try {
     ({ b, p } = await pageOf(second));
     browsers.push(b);

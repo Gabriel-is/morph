@@ -11,7 +11,7 @@ import { launchMorph, bridgeWith, runBridge, RUNTIME_DIR, morphBinary } from '..
 const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 test('with no arguments, the bridge finds the only running Morph', { timeout: 30000 }, async (t) => {
-  const morph = await launchMorph({ ownProfile: true, socket: true, url: 'data:text/html,<title>Found me</title>' });
+  const morph = await launchMorph({ ownProfile: true, url: 'data:text/html,<title>Found me</title>' });
   t.after(() => morph.close());
   const mcp = await bridgeWith([]);
   t.after(() => mcp.close());
@@ -19,9 +19,9 @@ test('with no arguments, the bridge finds the only running Morph', { timeout: 30
 });
 
 test('with two running, it refuses to guess and lists them; --instance picks one', { timeout: 40000 }, async (t) => {
-  const a = await launchMorph({ ownProfile: true, socket: true, url: 'data:text/html,<title>A</title>' });
+  const a = await launchMorph({ ownProfile: true, url: 'data:text/html,<title>A</title>' });
   t.after(() => a.close());
-  const b = await launchMorph({ ownProfile: true, socket: true, url: 'data:text/html,<title>B</title>' });
+  const b = await launchMorph({ ownProfile: true, url: 'data:text/html,<title>B</title>' });
   t.after(() => b.close());
   const r = await runBridge([]);
   assert.notEqual(r.code, 0);

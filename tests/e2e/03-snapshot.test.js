@@ -7,7 +7,7 @@ import { measure, METRIC_PAGES } from '../lib/metrics.js';
 async function setup(t, page) {
   const site = await serveFixtures();
   t.after(() => site.close());
-  const morph = await launchMorph({ url: site.url(page) });
+  const morph = await launchMorph({ url: site.url(page), loopback: true }); // the token test compares against Playwright
   t.after(() => morph.close());
   const mcp = await connectBridge(morph);
   t.after(() => mcp.close());

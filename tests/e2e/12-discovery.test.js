@@ -21,7 +21,7 @@ function talk(path, lines, ms = 1500) {
 }
 
 test('writes an owner-only discovery file with socket and token, removed on exit', async () => {
-  const morph = await launchMorph({ ownProfile: true, socket: true });
+  const morph = await launchMorph({ ownProfile: true });
   const f = discovery(morph.proc.pid);
   assert.ok(existsSync(f), 'discovery file missing');
   assert.equal(statSync(RUNTIME_DIR).mode & 0o777, 0o700, 'runtime dir must be 0700');
@@ -36,9 +36,10 @@ test('writes an owner-only discovery file with socket and token, removed on exit
 });
 
 test('the socket refuses clients without the right token', async () => {
-  const morph = await launchMorph({ ownProfile: true, socket: true });
+  const morph = await launchMorph({ ownProfile: true });
   try {
-    const cdp = JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: '1+1', returnByValue: true } });
+    // A browser-level command: the hub speaks browser-level CDP (page commands need a session).
+    const cdp = JSON.stringify({ id: 1, method: 'Browser.getVersion' });
     const none = await talk(morph.socketPath, [cdp]);
     assert.doesNotMatch(none.buf, /"result"/);
     assert.match(none.buf, /auth required/);
@@ -48,14 +49,14 @@ test('the socket refuses clients without the right token', async () => {
     assert.match(wrong.buf, /bad token/);
     const { token } = JSON.parse(readFileSync(discovery(morph.proc.pid), 'utf8'));
     const right = await talk(morph.socketPath, [JSON.stringify({ 'morph.auth': token }), cdp]);
-    assert.match(right.buf, /"value":2/, 'authenticated client gets results');
+    assert.match(right.buf, /"product":"Chrome\//, 'authenticated client gets results');
   } finally {
     await morph.close();
   }
 });
 
 test('the bridge authenticates automatically from the discovery file', async (t) => {
-  const morph = await launchMorph({ ownProfile: true, socket: true, url: 'data:text/html,<title>Auth ok</title>' });
+  const morph = await launchMorph({ ownProfile: true, url: 'data:text/html,<title>Auth ok</title>' });
   t.after(() => morph.close());
   const mcp = await connectBridge(morph);
   t.after(() => mcp.close());
@@ -65,13 +66,13 @@ test('the bridge authenticates automatically from the discovery file', async (t)
 test('stale discovery files of dead pids are swept at startup', async () => {
   const stale = join(RUNTIME_DIR, '999999.json');
   writeFileSync(stale, JSON.stringify({ pid: 999999, socket: '/nonexistent', token: 'x' }), { mode: 0o600 });
-  const morph = await launchMorph({ ownProfile: true, socket: true });
+  const morph = await launchMorph({ ownProfile: true });
   await morph.close();
   assert.equal(existsSync(stale), false);
 });
 
 test('a slow-dripping client cannot lock out the real one', { timeout: 30000 }, async (t) => {
-  const morph = await launchMorph({ ownProfile: true, socket: true, url: 'data:text/html,<title>Not locked out</title>' });
+  const morph = await launchMorph({ ownProfile: true, url: 'data:text/html,<title>Not locked out</title>' });
   t.after(() => morph.close());
   // Attacker: one byte per second, never a newline.
   const slow = createConnection(morph.socketPath);
@@ -93,7 +94,7 @@ test('an over-long runtime path falls back to a short socket path', { timeout: 3
   const { tmpdir } = await import('node:os');
   const long = join(mkdtempSync(join(tmpdir(), 'morph-long-')), 'x'.repeat(60), 'run');
   mkdirSync(long, { recursive: true, mode: 0o700 });
-  const p = spawn(morphBinary(), ['--url=about:blank', '--cdp-port=0', '--lifeline-fd=3'], {
+  const p = spawn(morphBinary(), ['--url=about:blank', '--lifeline-fd=3'], {
     env: { ...process.env, MORPH_RUNTIME_DIR: long }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
   });
   let log = '';
@@ -116,7 +117,7 @@ test('an explicit --cdp-socket leaves its folder permissions alone', { timeout: 
   const { tmpdir } = await import('node:os');
   const dir = mkdtempSync(join(tmpdir(), 'morph-own-'));
   chmodSync(dir, 0o755);
-  const morph = await launchMorph({ ownProfile: true, socket: true, extraArgs: [`--cdp-socket=${join(dir, 's.sock')}`] });
+  const morph = await launchMorph({ ownProfile: true, extraArgs: [`--cdp-socket=${join(dir, 's.sock')}`] });
   try {
     for (let i = 0; i < 50 && !existsSync(join(dir, 's.sock')); i++) await new Promise((r) => setTimeout(r, 100));
     assert.equal(statSync(dir).mode & 0o777, 0o755, 'folder permissions must not change');

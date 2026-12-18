@@ -2,7 +2,7 @@
 //!
 //! Switches (all optional):
 //!   --url=<url>          page to open (default: about:blank)
-//!   --cdp-port=<port>    remote debugging port (default: 9222)
+//!   --cdp-loopback       also serve CDP on 127.0.0.1 (bearer token; for Playwright)
 //!   --headed             show a native window instead of rendering off-screen
 //!   --profile-dir=<dir>  browser profile/cache root (default: a fresh temp dir)
 
@@ -20,7 +20,8 @@ pub enum Surface {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub url: String,
-    pub cdp_port: u16,
+    /// `--cdp-loopback`: serve CDP on 127.0.0.1 too (token required).
+    pub cdp_loopback: bool,
     pub surface: Surface,
     pub profile_dir: PathBuf,
     /// True when Morph made the profile dir itself (and should remove it).
@@ -62,9 +63,15 @@ pub fn human(d: std::time::Duration) -> String {
     if s >= 60 && s % 60 == 0 { format!("{}m", s / 60) } else if s > 0 { format!("{s}s") } else { format!("{}ms", d.as_millis()) }
 }
 
-pub const DEFAULT_CDP_PORT: u16 = 9222;
 pub const OFFSCREEN_WIDTH: i32 = 1280;
 pub const OFFSCREEN_HEIGHT: i32 = 800;
+
+/// `--cdp-port` used to open Chromium's debugging server, which has no auth:
+/// anyone on the machine could drive the browser. It is gone for good.
+pub const REMOVED_CDP_PORT: &str = "--cdp-port was removed: Chromium's debugging port has no authentication. \
+Agents: run morph-mcp (it finds this Morph through its discovery file). \
+Playwright and tools: pass --cdp-loopback and connect to the \"loopback\" URL in the discovery file \
+with the header \"Authorization: Bearer <token>\". See docs/design/security.md (S1).";
 
 fn switch(cmd: &CommandLine, name: &str) -> Option<String> {
     let name = CefString::from(name);
@@ -79,10 +86,10 @@ impl Config {
         let url = switch(cmd, "url")
             .filter(|u| !u.is_empty())
             .unwrap_or_else(|| "about:blank".into());
-        let cdp_port = match switch(cmd, "cdp-port") {
-            Some(p) => p.parse().map_err(|_| format!("invalid --cdp-port: {p}"))?,
-            None => DEFAULT_CDP_PORT,
-        };
+        if switch(cmd, "cdp-port").is_some() || switch(cmd, "remote-debugging-port").is_some() {
+            return Err(REMOVED_CDP_PORT.into());
+        }
+        let cdp_loopback = switch(cmd, "cdp-loopback").is_some();
         let surface = if switch(cmd, "headed").is_some() {
             Surface::Native
         } else {
@@ -114,7 +121,7 @@ impl Config {
             .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
         let profile_dir = std::fs::canonicalize(&profile_dir)
             .map_err(|e| format!("cannot resolve profile dir {}: {e}", profile_dir.display()))?;
-        Ok(Self { url, cdp_port, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit })
+        Ok(Self { url, cdp_loopback, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit })
     }
 }
 

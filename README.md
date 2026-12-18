@@ -22,10 +22,10 @@ Requires Rust, CMake, Ninja (`brew install ninja`), Node 22+.
 
 ```sh
 cargo run -p morph-bundle                      # builds and bundles (first run downloads CEF to ./.cef)
-target/bundle/morph.app/Contents/MacOS/morph --url=https://example.com --cdp-port=9222
+target/bundle/morph.app/Contents/MacOS/morph --url=https://example.com
 ```
 
-Switches: `--url`, `--cdp-port` (default 9222), `--headed` (native window; default is off-screen),
+Switches: `--url`, `--headed` (native window; default is off-screen), `--cdp-loopback` (see below),
 `--profile-dir` (default: fresh temp dir, removed on exit), `--adblock-lists=<dir>` (ad and tracker
 blocking with every `*.txt` Adblock Plus list in the folder; `./scripts/fetch-filters.sh` downloads
 EasyList + EasyPrivacy to `.cef/lists`). See `docs/design/` for design notes.
@@ -47,6 +47,19 @@ Register it with an MCP client as a stdio server, e.g.
 Morph talks CDP over a private unix socket (owner-only, per-launch token in
 `~/Library/Application Support/Morph/run/<pid>.json`); the bridge verifies the
 socket is really served by that Morph. See docs/design/security.md.
+
+There is no Chromium debugging port (`--cdp-port` was removed: it had no
+authentication). For Playwright and other CDP tools, start Morph with
+`--cdp-loopback`: the discovery file then has a `"loopback"` URL on 127.0.0.1,
+which needs the token as a header:
+
+```js
+const { loopback, token } = JSON.parse(readFileSync(discoveryFile, 'utf8'));
+const browser = await chromium.connectOverCDP(loopback, { headers: { Authorization: `Bearer ${token}` } });
+```
+
+Several clients can be connected at once (the bridge, Playwright, scripts);
+Morph keeps their message ids and page sessions apart.
 
 Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(ref, option)`, `snapshot`. Actions return a one-line digest plus only what changed since your last snapshot (`observe: diff|full|none`), and `snapshot {diff: true}` polls for async changes.
 
