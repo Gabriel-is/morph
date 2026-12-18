@@ -1,6 +1,6 @@
 # Design: "no tracking", and proof of it
 
-Status: **draft for Gabe's approval** (Design stage; D7: no Ship code before an approved design). Prompted by Drey Dossier's reel of 2026-12-16 (https://www.instagram.com/reel/DhBzVKbtO9R/):
+Status: **approved by Gabe, 2026-12-18** (decisions below; claim wording deferred) (Design stage; D7: no Ship code before an approved design). Prompted by Drey Dossier's reel of 2026-12-16 (https://www.instagram.com/reel/DhBzVKbtO9R/):
 - login.gov's redesign sets a first-party ID cookie, `nds_experiment_uuid`, through Rails `cookies.permanent` (~20 years). It "persisted" after she cleared her cookies and opened a private window.
 - A GSA request for information (RFI) for login.gov asks for a **persistent device identifier** that survives VPNs, residential proxies, incognito, cookie clearing and "browser tampering", plus trust-risk scores and device-to-person link graphs.
 
@@ -106,3 +106,9 @@ Farbling lives in the renderer (Blink). Without patching Chromium it means **inj
 - **The positive control can rot:** if a Chromium update starts blocking a technique by itself, the control test fails loudly, which tells us to update the matrix rather than silently claim credit.
 - **Kept sites are trackable by design.** The report says so per site.
 - **Licenses:** Brave's farbling and query-stripping code is MPL-2.0 (AGPL-compatible) if we port pieces. The EFF/CreepJS suites are only visited, not bundled.
+
+## Decisions (Gabe, 2026-12-18)
+1. **Claim wording: decide later.** Build the protections and the proof matrix first; pick wording once the tests show what holds.
+2. **Cookie cap: 7 days** for sites you haven't kept. **Signing in keeps a site** (with "keep me signed in"), as does an explicit allowlist; kept sites retain lifetimes up to Chromium's 400 days.
+3. **Fingerprinting: randomize + uniform.** Per-site, per-session farbling for canvas, WebGL and audio; common fixed values for low-entropy traits.
+4. **Agents: same protections, on by default,** with a per-site off switch for sites where bot checks get in the way.
