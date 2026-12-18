@@ -15,15 +15,13 @@ mod adblock;
 mod app;
 mod cdp_socket;
 mod config;
+mod loopback;
 mod platform;
 mod runtime;
 mod surface;
 
 use cef::{args::Args, *};
 use config::Config;
-
-/// The TCP debugging port in use (0 = none), for log messages.
-pub static CDP_TCP_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
 fn main() {
     let _guard = platform::load_cef(false);
@@ -42,7 +40,7 @@ fn main() {
         std::process::exit(code);
     }
 
-    let config = match Config::from_command_line(&cmd) {
+    let mut config = match Config::from_command_line(&cmd) {
         Ok(c) => c,
         Err(e) => {
             log!("morph: {e}");
@@ -51,7 +49,7 @@ fn main() {
     };
 
     if let Some(fd) = config.lifeline_fd {
-        app::protect_lifeline(fd); // before CEF spawns helpers
+        config.lifeline_fd = Some(app::protect_lifeline(fd)); // before CEF spawns helpers
     }
 
     // CDP on a private unix socket, always on (docs/design/security.md, S2 +
@@ -83,16 +81,32 @@ fn main() {
         log!("morph: socket path {} exceeds the 104-byte limit; refusing", socket_path.display());
         std::process::exit(2);
     }
+    // Chromium's browser-level CDP, over pipes private to this process.
+    if let Err(e) = cdp_socket::open_pipe() {
+        log!("morph: {e}");
+        std::process::exit(2);
+    }
     cdp_socket::configure(socket_path.clone());
     let surface = match config.surface {
         config::Surface::Offscreen => "offscreen",
         config::Surface::Native => "headed",
     };
-    if let Err(e) = runtime::publish(&run_dir, &socket_path, surface, &config.profile_dir) {
+    // Bound now so its URL goes in the discovery file; served once the hub runs.
+    let loopback = if config.cdp_loopback {
+        match loopback::bind() {
+            Ok(port) => Some(loopback::url(port)),
+            Err(e) => {
+                log!("morph: {e}");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        None
+    };
+    if let Err(e) = runtime::publish(&run_dir, &socket_path, surface, &config.profile_dir, loopback.as_deref()) {
         log!("morph: {e}");
         std::process::exit(2);
     }
-    let _ = CDP_TCP_PORT.set(config.cdp_port);
 
     // Ad and tracker blocking (docs/design/adblock.md).
     let lists = CefString::from("adblock-lists");
@@ -113,7 +127,6 @@ fn main() {
     let settings = Settings {
         no_sandbox: true as _,
         windowless_rendering_enabled: true as _,
-        remote_debugging_port: config.cdp_port as _,
         root_cache_path: CefString::from(config.profile_dir.to_string_lossy().as_ref()),
         cache_path: CefString::from(config.profile_dir.join("default").to_string_lossy().as_ref()),
         log_severity: LogSeverity::WARNING,
@@ -141,10 +154,9 @@ fn main() {
     if let Some(fd) = config.lifeline_fd {
         app::watch_lifeline(fd);
     }
-    // Idle exit only works where we can see clients: on the private socket.
-    // Clients on a TCP debugging port are invisible to us, so it stays off.
+    // Every CDP client (unix socket or loopback) goes through the hub, so the
+    // hub always knows whether anyone is connected.
     match config.idle_exit {
-        Some(_) if config.cdp_port != 0 => log!("morph: idle exit off: TCP debugging port is open"),
         Some(idle) if cdp_socket::enabled() => {
             log!("morph: idle exit after {} with no client", config::human(idle));
             app::watch_idle(idle);
@@ -156,7 +168,9 @@ fn main() {
         log!("morph: swept {} stale temp profile{}", config.swept, if config.swept == 1 { "" } else { "s" });
     }
 
-    let cdp = if config.cdp_port == 0 { "no TCP port".to_string() } else { format!("CDP on 127.0.0.1:{}", config.cdp_port) };
+    // Not "CDP on unix socket ...": tools wait for that line, which
+    // cdp_socket prints once the socket is really listening.
+    let cdp = if loopback.is_some() { "cdp: socket + loopback" } else { "cdp: socket only, no TCP" };
     log!("morph: {:?} surface, {cdp}, url {}", config.surface, config.url);
     run_message_loop();
     if adblock::enabled() {

@@ -1,8 +1,7 @@
-import { chromium } from 'playwright-core';
 import { launchMorph, serveFixtures } from '../lib/harness.js';
 const site = await serveFixtures();
-const m = await launchMorph({ url: site.url('replacestate.html') });
-const b = await chromium.connectOverCDP(m.cdpUrl);
+const m = await launchMorph({ loopback: true, url: site.url('replacestate.html') });
+const b = await m.connectPlaywright();
 const p = b.contexts()[0].pages().find((x) => x.url().includes('replacestate'));
 const s = await p.context().newCDPSession(p);
 await s.send('Page.enable');

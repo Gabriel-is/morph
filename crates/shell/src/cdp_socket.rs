@@ -1,35 +1,288 @@
-//! CDP on a private unix socket (docs/design/security.md, decision S2).
+//! CDP without Chromium's TCP debugging server (docs/design/security.md, S1).
 //!
-//! The shell drives its own browser through CEF's in-process DevTools API
-//! (`send_dev_tools_message` + a message observer) and serves that on a unix
-//! socket, so no TCP debugging port is needed. `--cdp-socket=<path>`: the
-//! parent folder is made 0700 and the socket 0600. Newline-delimited JSON
-//! both ways. One controller at a time: while a client is connected, others
-//! get an error and are closed (no hijacking a session).
+//! Chromium speaks browser-level CDP to the shell over `--remote-debugging-pipe`:
+//! two pipes inside this process, on fds 3 (Chromium reads) and 4 (Chromium
+//! writes), NUL-delimited JSON. Nothing outside the process can reach them.
+//! (CEF's in-process `send_dev_tools_message` was tried first, but it is
+//! attached to one *page*: browser-level `Target.setAutoAttach` doesn't
+//! work there and `Target.attachToBrowserTarget` is "Not allowed", so
+//! Playwright saw no pages.)
+//!
+//! The hub multiplexes that one connection to any number of authenticated
+//! clients:
+//! - message ids are remapped per client, so replies reach whoever asked;
+//! - events for a page session go to the client that opened the session,
+//!   other events go to every client;
+//! - each client has its own writer thread, so a slow client never holds up
+//!   the others or the pipe reader.
+//!
+//! Front ends: a private unix socket (this file) and an opt-in loopback
+//! WebSocket (`loopback.rs`). Both require the per-launch token.
 
-use cef::*;
-use std::cell::RefCell;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::FromRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
 static PATH: OnceLock<PathBuf> = OnceLock::new();
-static CLIENT: Mutex<Option<UnixStream>> = Mutex::new(None);
-/// When the socket last became idle (no client); None while one is connected.
+
+/// Our write end of the pipe Chromium reads CDP from (fd 3 in Chromium's view).
+static TO_CHROME: OnceLock<Mutex<File>> = OnceLock::new();
+/// Our read end of the pipe Chromium writes to (fd 4); taken by `start`.
+static FROM_CHROME: Mutex<Option<File>> = Mutex::new(None);
+
+// ---------------------------------------------------------------- the hub ---
+
+/// One connected client: where its outbound messages go.
+struct Client {
+    tx: mpsc::Sender<String>,
+}
+
+#[derive(Default)]
+struct Hub {
+    clients: HashMap<u64, Client>,
+    /// global id -> (client, the client's own id)
+    pending: HashMap<u64, (u64, Value)>,
+    /// CDP sessionId -> owning client
+    sessions: HashMap<String, u64>,
+    /// The client that turned on browser-level `Target.setAutoAttach`.
+    /// Chromium keeps one auto-attach state for our single DevTools channel,
+    /// so it is shared; sessions it creates belong to this client.
+    auto_attach: Option<u64>,
+}
+
+/// Write one message to Chromium (any thread). Blocks only if Chromium
+/// stops reading; the UI thread never calls this.
+fn post(msg: &Value) {
+    let Some(pipe) = TO_CHROME.get() else { return };
+    let mut bytes = msg.to_string().into_bytes();
+    bytes.push(0);
+    if let Err(e) = pipe.lock().unwrap().write_all(&bytes) {
+        log!("morph: CDP pipe write failed: {e}");
+    }
+}
+
+static HUB: Mutex<Option<Hub>> = Mutex::new(None);
+static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
+/// Source of the ids the browser sees. Every client id is replaced, so these
+/// never collide with ids clients pick. Chromium rejects ids that don't fit a
+/// 32-bit int ("Message must have integer 'id' property"), so they wrap.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+fn next_id() -> u64 {
+    1 + NEXT_ID.fetch_add(1, Ordering::Relaxed) % (i32::MAX as u64 - 1)
+}
+/// When the last client left (None while any is connected, or before start).
 static IDLE_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
-/// How long the socket has had no client, or None if one is connected (or
-/// the socket isn't serving yet).
+fn with_hub<R>(f: impl FnOnce(&mut Hub) -> R) -> R {
+    let mut guard = HUB.lock().unwrap();
+    f(guard.get_or_insert_with(Hub::default))
+}
+
+/// How long there has been no client, or None if one is connected.
 pub fn idle_since() -> Option<std::time::Instant> {
     *IDLE_SINCE.lock().unwrap()
 }
 
-thread_local! {
-    /// Keeps the observer registered for the browser's lifetime (UI thread).
-    static REGISTRATION: RefCell<Option<Registration>> = const { RefCell::new(None) };
+/// Add a client; returns its id and the receiver its writer thread drains.
+pub fn register() -> (u64, mpsc::Receiver<String>) {
+    let (tx, rx) = mpsc::channel();
+    let id = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
+    with_hub(|h| h.clients.insert(id, Client { tx }));
+    *IDLE_SINCE.lock().unwrap() = None;
+    (id, rx)
 }
+
+/// Remove a client and everything routed to it. Its page sessions are
+/// detached and its auto-attach is switched off: the browser channel outlives
+/// every client, and a leftover `waitForDebuggerOnStart` would leave each new
+/// tab paused forever.
+pub fn unregister(client: u64) {
+    let (empty, orphaned, auto) = with_hub(|h| {
+        h.clients.remove(&client);
+        h.pending.retain(|_, (c, _)| *c != client);
+        let orphaned: Vec<String> = h.sessions.iter().filter(|(_, c)| **c == client).map(|(s, _)| s.clone()).collect();
+        h.sessions.retain(|_, c| *c != client);
+        let auto = h.auto_attach == Some(client);
+        if auto {
+            h.auto_attach = None;
+        }
+        (h.clients.is_empty(), orphaned, auto)
+    });
+    if auto {
+        to_browser(serde_json::json!({
+            "method": "Target.setAutoAttach",
+            "params": { "autoAttach": false, "waitForDebuggerOnStart": false, "flatten": true },
+        }));
+    }
+    for sid in orphaned {
+        to_browser(serde_json::json!({ "method": "Target.detachFromTarget", "params": { "sessionId": sid } }));
+    }
+    if empty {
+        *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
+    }
+}
+
+/// A message of the hub's own: its reply matches no client and is dropped.
+fn to_browser(mut msg: Value) {
+    msg["id"] = Value::from(next_id());
+    post(&msg);
+}
+
+/// A CDP message from `client`: give it a global id and send it to the browser.
+pub fn from_client(client: u64, line: &str) {
+    let Ok(mut msg) = serde_json::from_str::<Value>(line) else { return };
+    if !msg.is_object() {
+        return;
+    }
+    let own_id = msg.get("id").cloned();
+    if own_id.is_some() {
+        msg["id"] = Value::from(next_id());
+    }
+    with_hub(|h| {
+        if let Some(own_id) = own_id {
+            h.pending.insert(msg["id"].as_u64().unwrap_or_default(), (client, own_id));
+        }
+        if msg["method"] == "Target.setAutoAttach" && msg.get("sessionId").is_none() {
+            if msg["params"]["autoAttach"].as_bool() == Some(true) {
+                h.auto_attach = Some(client);
+            } else if h.auto_attach == Some(client) {
+                h.auto_attach = None;
+            }
+        }
+    });
+    post(&msg);
+}
+
+/// A message from the browser: route it to the right client(s).
+fn to_clients(raw: &[u8]) {
+    let Ok(mut msg) = serde_json::from_slice::<Value>(raw) else { return };
+    with_hub(|h| {
+        let id = msg.get("id").and_then(Value::as_u64);
+        if let Some(global) = id {
+            // A reply: back to the client that asked, under its own id.
+            let Some((client, own_id)) = h.pending.remove(&global) else { return };
+            if let Some(sid) = msg["result"]["sessionId"].as_str() {
+                h.sessions.insert(sid.to_string(), client); // attachToTarget
+            }
+            msg["id"] = own_id;
+            if let Some(c) = h.clients.get(&client) {
+                let _ = c.tx.send(msg.to_string());
+            }
+            return;
+        }
+        // An event: to the session's owner if it belongs to one, else to all.
+        let session = msg.get("sessionId").and_then(Value::as_str).map(str::to_string);
+        if msg["method"] == "Target.attachedToTarget" {
+            // Auto-attached sessions belong to the client owning the parent
+            // session, or (browser level) to the client that turned
+            // auto-attach on. An explicit attachToTarget's reply, which comes
+            // after this event, overrides that.
+            if let Some(child) = msg["params"]["sessionId"].as_str() {
+                let owner = match session.as_deref() {
+                    Some(parent) => h.sessions.get(parent).copied(),
+                    None => h.auto_attach,
+                };
+                if let Some(owner) = owner {
+                    h.sessions.entry(child.to_string()).or_insert(owner);
+                }
+            }
+        }
+        let text = msg.to_string();
+        match session.as_deref().and_then(|s| h.sessions.get(s)) {
+            Some(owner) => {
+                if let Some(c) = h.clients.get(owner) {
+                    let _ = c.tx.send(text);
+                }
+            }
+            None => {
+                for c in h.clients.values() {
+                    let _ = c.tx.send(text.clone());
+                }
+            }
+        }
+        if msg["method"] == "Target.detachedFromTarget" {
+            if let Some(gone) = msg["params"]["sessionId"].as_str() {
+                h.sessions.remove(gone);
+            }
+        }
+    });
+}
+
+// ------------------------------------------------------------- the pipe ---
+
+/// Move a fresh fd to 10 or above, close-on-exec, closing the original.
+fn high(fd: i32) -> Result<i32, String> {
+    // SAFETY: fcntl/close on fds we just created.
+    let moved = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10) };
+    if moved < 0 {
+        return Err(format!("cannot move fd: {}", std::io::Error::last_os_error()));
+    }
+    unsafe { libc::close(fd) };
+    Ok(moved)
+}
+
+/// Before CEF initialises: make the two pipes, put Chromium's ends on fds 3
+/// and 4, and keep ours (close-on-exec, so helpers never inherit them). Any
+/// fd the caller passed on 3 or 4 (the lifeline) must have been moved first.
+pub fn open_pipe() -> Result<(), String> {
+    let mut a = [0i32; 2]; // Chromium reads a[0]; we write a[1]
+    let mut b = [0i32; 2]; // Chromium writes b[1]; we read b[0]
+    // SAFETY: pipe fills two fds into each array.
+    if unsafe { libc::pipe(a.as_mut_ptr()) } != 0 || unsafe { libc::pipe(b.as_mut_ptr()) } != 0 {
+        return Err(format!("cannot create CDP pipes: {}", std::io::Error::last_os_error()));
+    }
+    // Move all four out of the way first: pipe() may have handed out 3 or 4.
+    let (chrome_in, ours_out, ours_in, chrome_out) = (high(a[0])?, high(a[1])?, high(b[0])?, high(b[1])?);
+    // SAFETY: dup2 onto the fixed fds Chromium's pipe handler reads; then
+    // drop the high copies of Chromium's ends.
+    unsafe {
+        if libc::dup2(chrome_in, 3) < 0 || libc::dup2(chrome_out, 4) < 0 {
+            return Err(format!("cannot set up CDP pipe fds: {}", std::io::Error::last_os_error()));
+        }
+        libc::close(chrome_in);
+        libc::close(chrome_out);
+    }
+    // SAFETY: we own these fds from here on.
+    let _ = TO_CHROME.set(Mutex::new(unsafe { File::from_raw_fd(ours_out) }));
+    *FROM_CHROME.lock().unwrap() = Some(unsafe { File::from_raw_fd(ours_in) });
+    Ok(())
+}
+
+/// True once `open_pipe` succeeded (then Chromium gets `--remote-debugging-pipe`).
+pub fn pipe_ready() -> bool {
+    TO_CHROME.get().is_some()
+}
+
+/// Read Chromium's NUL-delimited messages and route them.
+fn read_pipe(from: File) {
+    let mut reader = BufReader::with_capacity(1 << 16, from);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(0, &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                if buf.last() == Some(&0) {
+                    buf.pop();
+                }
+                to_clients(&buf);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    log!("morph: CDP pipe closed by Chromium");
+}
+
+// ------------------------------------------------------- unix socket front ---
 
 pub fn configure(path: PathBuf) {
     let _ = PATH.set(path);
@@ -39,44 +292,18 @@ pub fn enabled() -> bool {
     PATH.get().is_some()
 }
 
-wrap_dev_tools_message_observer! {
-    pub struct SocketObserver;
+/// Once the first browser exists: read the pipe, then serve the unix socket
+/// (and the loopback, if enabled).
+pub fn start() {
+    let Some(from) = FROM_CHROME.lock().unwrap().take() else {
+        log!("morph: cdp socket disabled: no CDP pipe");
+        return;
+    };
+    std::thread::spawn(move || read_pipe(from));
+    *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
+    crate::loopback::start();
 
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> ::std::os::raw::c_int {
-            if let (Some(msg), Ok(mut guard)) = (message, CLIENT.lock()) {
-                if let Some(stream) = guard.as_mut() {
-                    if stream.write_all(msg).and_then(|_| stream.write_all(b"\n")).is_err() {
-                        *guard = None;
-                    }
-                }
-            }
-            1 // forwarded raw; CEF needn't parse it
-        }
-    }
-}
-
-wrap_task! {
-    pub struct SendTask {
-        message: Vec<u8>,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            if let Some(host) = crate::app::first_browser_host() {
-                host.send_dev_tools_message(Some(&self.message));
-            }
-        }
-    }
-}
-
-/// UI thread, once the first browser exists.
-pub fn start(host: &BrowserHost) {
     let Some(path) = PATH.get().cloned() else { return };
-    let mut observer = SocketObserver::new();
-    let registration = host.add_dev_tools_message_observer(Some(&mut observer));
-    REGISTRATION.with(|r| *r.borrow_mut() = registration);
-
     // Never chmod the parent: with --cdp-socket it may be a folder of yours.
     // Replace only a stale *socket* at the path, never another file type.
     {
@@ -98,19 +325,13 @@ pub fn start(host: &BrowserHost) {
             return;
         }
     };
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
-    let tcp = crate::CDP_TCP_PORT.get().copied().unwrap_or(0);
-    if tcp == 0 {
-        log!("morph: CDP on unix socket {} (no TCP port)", path.display());
-    } else {
-        log!("morph: CDP on unix socket {} (TCP also on 127.0.0.1:{tcp})", path.display());
-    }
+    let tcp = if crate::loopback::enabled() { " (+ loopback)" } else { " (no TCP port)" };
+    log!("morph: CDP on unix socket {}{tcp}", path.display());
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(stream) = conn else { continue };
-            // Each connection is handled on its own thread, so a slow or
-            // hostile client can never hold up the accept loop.
+            // Each connection on its own thread: a slow or hostile client can
+            // never hold up the accept loop.
             std::thread::spawn(move || handle(stream));
         }
     });
@@ -149,8 +370,7 @@ fn read_auth_line(stream: &mut UnixStream) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-/// One client: same-uid check, token handshake, single-controller rule, then
-/// pump its lines into the browser until it disconnects.
+/// One unix client: same-uid check, token handshake, then pump lines both ways.
 fn handle(mut stream: UnixStream) {
     if !same_uid(&stream) {
         refuse(&mut stream, -32000, "wrong user");
@@ -162,25 +382,25 @@ fn handle(mut stream: UnixStream) {
         Auth::Missing => return refuse(&mut stream, -32001, "auth required: send {\"morph.auth\": token} first"),
         Auth::Bad => return refuse(&mut stream, -32001, "bad token"),
     }
-    {
-        let mut slot = CLIENT.lock().unwrap();
-        if slot.is_some() {
-            return refuse(&mut stream, -32000, "another client is connected");
-        }
-        let _ = stream.write_all(b"{\"morph.auth\":\"ok\"}\n");
-        let Ok(writer) = stream.try_clone() else { return };
-        *slot = Some(writer);
-        *IDLE_SINCE.lock().unwrap() = None;
+    if stream.write_all(b"{\"morph.auth\":\"ok\"}\n").is_err() {
+        return;
     }
+    let Ok(mut writer) = stream.try_clone() else { return };
+    let (client, rx) = register();
+    std::thread::spawn(move || {
+        for msg in rx {
+            if writer.write_all(msg.as_bytes()).and_then(|_| writer.write_all(b"\n")).is_err() {
+                break;
+            }
+        }
+    });
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { break };
         if !line.trim().is_empty() {
-            let mut task = SendTask::new(line.into_bytes());
-            post_task(ThreadId::UI, Some(&mut task));
+            from_client(client, &line);
         }
     }
-    *CLIENT.lock().unwrap() = None;
-    *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
+    unregister(client); // drops the sender, which ends the writer thread
 }
 
 enum Auth {
@@ -190,7 +410,7 @@ enum Auth {
 }
 
 fn auth_line(line: &str) -> Auth {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { return Auth::Missing };
+    let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return Auth::Missing };
     match v.get("morph.auth").and_then(|t| t.as_str()) {
         Some(t) if crate::runtime::token_matches(t) => Auth::Ok,
         Some(_) => Auth::Bad,
@@ -207,7 +427,7 @@ fn same_uid(stream: &UnixStream) -> bool {
     ok && uid == unsafe { libc::getuid() }
 }
 
-/// Remove the socket file on shutdown.
+/// Remove the socket and discovery files on shutdown.
 pub fn cleanup() {
     if let Some(p) = PATH.get() {
         let _ = std::fs::remove_file(p);

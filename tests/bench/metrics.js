@@ -5,7 +5,7 @@ import { launchMorph, serveFixtures, connectBridge, ROOT } from '../lib/harness.
 import { measure, METRIC_PAGES, tokens } from '../lib/metrics.js';
 
 const site = await serveFixtures();
-const morph = await launchMorph({ url: site.url('hello.html') });
+const morph = await launchMorph({ loopback: true, url: site.url('hello.html') });
 const mcp = await connectBridge(morph);
 const rows = [];
 for (const f of METRIC_PAGES) rows.push(await measure(morph, mcp, site, f));

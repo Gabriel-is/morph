@@ -20,7 +20,7 @@ test('closing the lifeline shuts Morph down cleanly', { timeout: 20000 }, async 
 });
 
 test('a background Morph with no client quits after the idle timeout', { timeout: 20000 }, async () => {
-  const morph = await launchMorph({ ownProfile: true, socket: true, lifeline: false, extraArgs: ['--idle-exit=2s'] });
+  const morph = await launchMorph({ ownProfile: true, lifeline: false, extraArgs: ['--idle-exit=2s'] });
   const { code, at } = await exitOf(morph.proc);
   assert.equal(code, 0);
   assert.match(morph.log(), /morph: idle for 2s with no client, shutting down/);
@@ -28,7 +28,7 @@ test('a background Morph with no client quits after the idle timeout', { timeout
 });
 
 test('a connected client keeps it alive; disconnecting starts the idle clock', { timeout: 20000 }, async () => {
-  const morph = await launchMorph({ ownProfile: true, socket: true, lifeline: false, extraArgs: ['--idle-exit=2s'] });
+  const morph = await launchMorph({ ownProfile: true, lifeline: false, extraArgs: ['--idle-exit=2s'] });
   const mcp = await connectBridge(morph);
   await new Promise((r) => setTimeout(r, 3500));
   assert.ok(alive(morph.proc), 'must stay alive while a client is connected');
@@ -41,12 +41,17 @@ test('a connected client keeps it alive; disconnecting starts the idle clock', {
   assert.ok(at - t0 >= 1500 && at - t0 < 6000, `exited ${at - t0} ms after disconnect`);
 });
 
-test('idle exit is off while a TCP debugging port is open (clients there are invisible)', { timeout: 20000 }, async () => {
-  const morph = await launchMorph({ ownProfile: true, lifeline: false, extraArgs: ['--idle-exit=1s'] });
-  await new Promise((r) => setTimeout(r, 2500));
-  assert.ok(alive(morph.proc), 'must not idle-exit with TCP on');
-  assert.match(morph.log(), /idle exit off: TCP debugging port is open/);
-  await morph.close();
+test('a loopback client (Playwright) also keeps it alive', { timeout: 20000 }, async () => {
+  const morph = await launchMorph({ ownProfile: true, loopback: true, lifeline: false, extraArgs: ['--idle-exit=2s'] });
+  const browser = await morph.connectPlaywright();
+  await new Promise((r) => setTimeout(r, 3500));
+  assert.ok(alive(morph.proc), 'must stay alive while Playwright is connected');
+  const exited = exitOf(morph.proc);
+  const t0 = Date.now();
+  await browser.close();
+  const { code, at } = await exited;
+  assert.equal(code, 0);
+  assert.ok(at - t0 >= 1500 && at - t0 < 6000, `exited ${at - t0} ms after disconnect`);
 });
 
 test('Morph exits when its controller is killed outright (no orphan)', { timeout: 30000 }, async () => {
