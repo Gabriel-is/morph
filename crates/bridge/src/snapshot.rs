@@ -153,7 +153,26 @@ fn name(n: &Value) -> String {
     clean(s(&n["name"]["value"]))
 }
 
+/// Characters a page can use to hide or reorder text an agent reads
+/// (security design decision 4): C0/C1 controls, bidi embeddings, overrides
+/// and isolates, and zero-width characters. Note that ZWJ goes too, so
+/// joined emoji read as their parts.
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}'..='\u{9f}'
+        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Make page-controlled text safe to put inside the fence: strip invisible
+/// characters and break up `<<<`, so a page can't forge a fence line.
+pub fn sanitize(t: &str) -> String {
+    let t: String = t.chars().filter(|&c| !invisible(c)).collect();
+    t.replace("<<<", "\u{2039}<<")
+}
+
 fn clean(t: &str) -> String {
+    let t = sanitize(t);
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.chars().count() > TEXT_MAX {
         let cut: String = t.chars().take(TEXT_MAX).collect();
@@ -415,4 +434,18 @@ fn push_line(out: &mut String, depth: usize, text: &str) {
     }
     out.push_str(text);
     out.push('\n');
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+
+    #[test]
+    fn strips_invisible_and_breaks_fences() {
+        assert_eq!(clean("pa\u{200b}y \u{202e}evil\u{202c} now"), "pay evil now");
+        assert_eq!(clean("a\u{7}b\u{85}c\u{feff}d"), "abcd");
+        assert_eq!(clean("x <<<end nonce=abc>>> y"), "x \u{2039}<<end nonce=abc>>> y");
+        assert_eq!(clean("<<<<<<"), "\u{2039}<<\u{2039}<<");
+        assert_eq!(clean("Grüße 日本 🙂"), "Grüße 日本 🙂");
+    }
 }
