@@ -26,6 +26,10 @@ export const FIXTURES = join(ROOT, 'tests', 'fixtures');
 export const RUNTIME_DIR = mkdtempSync(join(tmpdir(), 'morph-run-'));
 process.env.MORPH_RUNTIME_DIR = RUNTIME_DIR;
 process.on('exit', () => { try { rmSync(RUNTIME_DIR, { recursive: true, force: true }); } catch {} });
+// Same for Morph's config dir (remembered "Allow" answers, security S1).
+export const CONFIG_DIR = mkdtempSync(join(tmpdir(), 'morph-config-'));
+process.env.MORPH_CONFIG_DIR = CONFIG_DIR;
+process.on('exit', () => { try { rmSync(CONFIG_DIR, { recursive: true, force: true }); } catch {} });
 
 export function morphBinary() {
   if (process.env.MORPH_BIN) return process.env.MORPH_BIN;
@@ -79,7 +83,7 @@ export async function serveFixtures() {
  * CDP is only on Morph's private unix socket, found through its discovery
  * file (<runtime dir>/<pid>.json). `loopback: true` adds `--cdp-loopback`,
  * for Playwright: `morph.connectPlaywright()` connects with the bearer token. */
-export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [], loopback = false, lifeline = true } = {}) {
+export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [], loopback = false, lifeline = true, env = {} } = {}) {
   // ownProfile: let Morph create (and clean up) its own temp profile.
   const profile = ownProfile ? null : (profileDir ?? mkdtempSync(join(tmpdir(), 'morph-test-')));
   const keep = Boolean(profileDir);
@@ -91,6 +95,7 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
   // If the test runner dies, Morph sees EOF and shuts down: no orphans.
   if (lifeline) args.push('--lifeline-fd=3');
   const proc = spawn(morphBinary(), args, {
+    env: { ...process.env, ...env },
     stdio: lifeline ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
   });
   const custom = extraArgs.find((a) => a.startsWith('--cdp-socket='));

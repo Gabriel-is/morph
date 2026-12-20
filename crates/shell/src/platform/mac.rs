@@ -100,3 +100,47 @@ pub(super) fn prepare_surface_impl(surface: Surface) {
     };
     NSApp(mtm).setActivationPolicy(policy);
 }
+
+/// Security S1: "<label> wants to control Morph. Allow?" as a native alert
+/// on the main (CEF UI) thread. Returns None if nobody answers in `timeout`.
+pub fn ask_allow(label: &str, timeout: std::time::Duration) -> Option<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut task = ask::AskTask::new(label.to_string(), std::sync::Arc::new(std::sync::Mutex::new(Some(tx))));
+    cef::post_task(cef::ThreadId::UI, Some(&mut task));
+    rx.recv_timeout(timeout).ok()
+}
+
+mod ask {
+use cef::*;
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApp;
+
+wrap_task! {
+    pub struct AskTask {
+        label: String,
+        reply: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
+            use objc2_foundation::NSString;
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(&format!("{} wants to control Morph.", self.label)));
+            alert.setInformativeText(&NSString::from_str(
+                "It will be able to read every page and act as you: click, type, and use your logged-in sites. \
+                 \"Allow\" is remembered for this program.",
+            ));
+            alert.addButtonWithTitle(&NSString::from_str("Allow"));
+            alert.addButtonWithTitle(&NSString::from_str("Don't Allow"));
+            #[allow(deprecated)]
+            NSApp(mtm).activateIgnoringOtherApps(true);
+            let allowed = alert.runModal() == NSAlertFirstButtonReturn;
+            if let Some(tx) = self.reply.lock().unwrap().take() {
+                let _ = tx.send(allowed);
+            }
+        }
+    }
+}
+}

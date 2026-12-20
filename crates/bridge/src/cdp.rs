@@ -232,11 +232,21 @@ async fn connect_unix(
     let auth = json!({ "morph.auth": token }).to_string();
     write.write_all(auth.as_bytes()).await?;
     write.write_all(b"\n").await?;
-    let reply = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
-        .await
-        .context("Morph did not answer the auth handshake")??
-        .unwrap_or_default();
-    let v: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
+    // A visible Morph may first ask the person "Allow?" (security S1): it
+    // says {"morph.auth": "pending"} and answers within 60 s.
+    let mut wait = Duration::from_secs(5);
+    let v = loop {
+        let reply = tokio::time::timeout(wait, lines.next_line())
+            .await
+            .context("Morph did not answer the auth handshake")??
+            .unwrap_or_default();
+        let v: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
+        if v["morph.auth"] != "pending" {
+            break v;
+        }
+        eprintln!("morph-mcp: {}", v["message"].as_str().unwrap_or("waiting for approval in Morph"));
+        wait = Duration::from_secs(75);
+    };
     if v["morph.auth"] != "ok" {
         let msg = v["error"]["message"].as_str().unwrap_or("no reply");
         bail!("Morph refused the connection: {msg}");
