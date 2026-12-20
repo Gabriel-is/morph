@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tracking: WebRTC</title></head>
+<body><script>
+  // Gathers host ICE candidates with no STUN server: a LAN IP here is a leak.
+  window.gather = () => new Promise((resolve) => {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    const found = [];
+    pc.createDataChannel('x');
+    pc.onicecandidate = (e) => {
+      if (e.candidate) found.push(e.candidate.candidate);
+      else { pc.close(); resolve(found); }
+    };
+    pc.createOffer().then((o) => pc.setLocalDescription(o));
+    setTimeout(() => { pc.close(); resolve(found); }, 5000);
+  });
+</script></body></html>

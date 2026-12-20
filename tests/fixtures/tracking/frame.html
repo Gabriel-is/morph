@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tracking: frame</title></head>
+<body><script>
+  // Third-party (when embedded) storage probe: keeps one ID per storage partition.
+  let id = localStorage.getItem('pid');
+  if (!id && new URLSearchParams(location.search).has('write')) { id = crypto.randomUUID(); localStorage.setItem('pid', id); }
+  window.result = { id };
+  parent.postMessage({ pid: id }, '*');
+</script></body></html>
