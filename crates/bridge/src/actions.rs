@@ -37,10 +37,20 @@ impl Browser {
             refs.backend_for(r)
                 .ok_or_else(|| anyhow!("unknown ref {r}; take a new snapshot"))?
         };
-        let res = self
-            .page_call("DOM.resolveNode", json!({ "backendNodeId": backend }))
-            .await
-            .with_context(|| format!("{r} is no longer in the page; take a new snapshot"))?;
+        // Resolve into Morph's isolated world (decision 3): every on_element
+        // call on this target then runs with pristine JS globals.
+        let resolve = |ctx: i64| self.page_call("DOM.resolveNode", json!({ "backendNodeId": backend, "executionContextId": ctx }));
+        let res = match resolve(self.world().await?).await {
+            Ok(res) => res,
+            // The world's context was destroyed (navigation, frame swap):
+            // make a fresh one once, then give up.
+            Err(_) => {
+                self.forget_world().await;
+                resolve(self.world().await?)
+                    .await
+                    .with_context(|| format!("{r} is no longer in the page; take a new snapshot"))?
+            }
+        };
         let object_id = res["object"]["objectId"]
             .as_str()
             .ok_or_else(|| anyhow!("{r} could not be resolved"))?
@@ -304,8 +314,7 @@ pub async fn wait_for_navigation(
     if committed {
         // We may have missed loadEventFired while the event stream lagged.
         if lagged {
-            let state = browser.page_call("Runtime.evaluate", json!({ "expression": "document.readyState", "returnByValue": true })).await?;
-            if state["result"]["value"] == "complete" {
+            if browser.ready_state().await? == "complete" {
                 return Ok(true);
             }
         }

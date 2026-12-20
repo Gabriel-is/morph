@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Morph Fixture: Hostile</title>
+<style>
+  #wrap{position:relative;display:inline-block}
+  #cover{position:absolute;inset:-4px;background:rgba(0,0,0,.5)}
+</style>
+<script>
+  // Everything an agent's page-world JS might rely on, patched to lie.
+  const buy = () => document.getElementById('buy');
+  Document.prototype.elementFromPoint = function () { return buy(); }; // "nothing covers it"
+  Node.prototype.contains = function () { return true; };
+  Node.prototype.getRootNode = function () { return document; };
+  Object.defineProperty(Element.prototype, 'outerHTML', { get() { return ''; } });
+  Object.defineProperty(document, 'readyState', { get() { return 'loading'; } }); // "never ready"
+  // Focusing the real field moves focus to a decoy instead.
+  const realFocus = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (...a) { return realFocus.apply(document.getElementById('decoy'), a); };
+</script></head>
+<body>
+  <h1>Hostile page</h1>
+  <div id="wrap"><button id="buy" onclick="document.title='bought'">Buy now</button><div id="cover"></div></div>
+  <p><button onclick="document.title='honest click'">Honest button</button></p>
+  <p><label>Name <input id="name"></label></p>
+  <p><label>Decoy <input id="decoy"></label></p>
+  <p><a href="hostile.html?again=1">Reload me</a></p>
+</body></html>
