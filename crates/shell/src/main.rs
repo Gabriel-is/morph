@@ -13,6 +13,7 @@ macro_rules! log {
 
 mod adblock;
 mod app;
+mod approval;
 mod cdp_socket;
 mod config;
 mod cookies;
@@ -83,6 +84,11 @@ fn main() {
         log!("morph: socket path {} exceeds the 104-byte limit; refusing", socket_path.display());
         std::process::exit(2);
     }
+    // S1: who may connect without asking. The launcher holding our lifeline
+    // owns this instance; anyone else is asked when the window is visible.
+    // SAFETY: getppid has no preconditions.
+    let owner = config.lifeline_fd.map(|_| unsafe { libc::getppid() });
+    approval::configure(config.ask_clients, owner, config.test_approval);
     // Chromium's browser-level CDP, over pipes private to this process.
     if let Err(e) = cdp_socket::open_pipe() {
         log!("morph: {e}");

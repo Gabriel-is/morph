@@ -5,6 +5,7 @@
 mod actions;
 mod browser;
 mod diff;
+mod hidden;
 mod instances;
 mod cdp;
 mod mcp;

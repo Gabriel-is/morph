@@ -109,8 +109,8 @@ fn host_ok(host: &str, port: u16) -> bool {
     p.parse::<u16>() == Ok(port) && (name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost"))
 }
 
-/// Upgrade checks, in order: Host, Origin, token.
-fn check(req: &Request, port: u16) -> Result<(), ErrorResponse> {
+/// Upgrade checks, in order: Host, Origin, token, then (S1) the person's OK.
+fn check(req: &Request, port: u16, remote: Option<std::net::SocketAddr>) -> Result<(), ErrorResponse> {
     let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok());
     if !header("host").is_some_and(|h| host_ok(h, port)) {
         return Err(reject(StatusCode::FORBIDDEN, "Host must be 127.0.0.1 or localhost"));
@@ -123,7 +123,18 @@ fn check(req: &Request, port: u16) -> Result<(), ErrorResponse> {
         scheme.eq_ignore_ascii_case("bearer").then_some(t.trim())
     });
     match token {
-        Some(t) if crate::runtime::token_matches(t) => Ok(()),
+        Some(t) if crate::runtime::token_matches(t) => {
+            let peer = remote.map(crate::approval::Peer::loopback).unwrap_or(crate::approval::Peer {
+                pid: None,
+                label: "a program on the loopback port".into(),
+                key: None,
+            });
+            if crate::approval::approve(&peer) {
+                Ok(())
+            } else {
+                Err(reject(StatusCode::FORBIDDEN, "not allowed: the person at Morph refused this client, or didn't answer within 60 s"))
+            }
+        }
         Some(_) => Err(reject(StatusCode::UNAUTHORIZED, "bad token")),
         None => Err(reject(StatusCode::UNAUTHORIZED, "auth required: Authorization: Bearer <token from the discovery file>")),
     }
@@ -131,9 +142,10 @@ fn check(req: &Request, port: u16) -> Result<(), ErrorResponse> {
 
 fn handle(stream: TcpStream, port: u16) {
     let _ = stream.set_nodelay(true);
+    let remote = stream.peer_addr().ok();
     let stream = Deadline { inner: stream, until: Some(Instant::now() + HANDSHAKE_DEADLINE) };
     let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
-    let callback = |req: &Request, resp: Response| check(req, port).map(|()| resp);
+    let callback = |req: &Request, resp: Response| check(req, port, remote).map(|()| resp);
     let Ok(mut ws) = tungstenite::accept_hdr_with_config(stream, callback, Some(config)) else { return };
     {
         let s = ws.get_mut();

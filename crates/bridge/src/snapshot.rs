@@ -96,6 +96,10 @@ struct Ax<'a> {
     /// DOM nodes whose value is a secret (passwords, card numbers, one-time
     /// codes). Their value is shown as a mask, never as text.
     secrets: &'a std::collections::HashSet<i64>,
+    /// Text nodes a sighted user can't see (see `hidden.rs`).
+    hidden: &'a std::collections::HashSet<i64>,
+    /// The hidden runs met while walking, in page order.
+    hidden_runs: std::cell::RefCell<Vec<String>>,
 }
 
 /// Output buffer that merges consecutive text runs at the same depth.
@@ -153,7 +157,26 @@ fn name(n: &Value) -> String {
     clean(s(&n["name"]["value"]))
 }
 
+/// Characters a page can use to hide or reorder text an agent reads
+/// (security design decision 4): C0/C1 controls, bidi embeddings, overrides
+/// and isolates, and zero-width characters. Note that ZWJ goes too, so
+/// joined emoji read as their parts.
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}'..='\u{9f}'
+        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Make page-controlled text safe to put inside the fence: strip invisible
+/// characters and break up `<<<`, so a page can't forge a fence line.
+pub fn sanitize(t: &str) -> String {
+    let t: String = t.chars().filter(|&c| !invisible(c)).collect();
+    t.replace("<<<", "\u{2039}<<")
+}
+
 fn clean(t: &str) -> String {
+    let t = sanitize(t);
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.chars().count() > TEXT_MAX {
         let cut: String = t.chars().take(TEXT_MAX).collect();
@@ -176,7 +199,14 @@ fn quote(t: &str) -> String {
 }
 
 /// Render the compact snapshot from `Accessibility.getFullAXTree` nodes.
-pub fn render(nodes: &[Value], refs: &mut RefMap, mode: Mode, secrets: &std::collections::HashSet<i64>) -> String {
+pub fn render(
+    nodes: &[Value],
+    refs: &mut RefMap,
+    mode: Mode,
+    secrets: &std::collections::HashSet<i64>,
+    hidden: &std::collections::HashSet<i64>,
+    show_hidden: bool,
+) -> String {
     let mut label_for = HashMap::new();
     for n in nodes.iter().filter(|n| INTERACTIVE.contains(&role(n))) {
         let control = s(&n["name"]["value"]).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -193,13 +223,32 @@ pub fn render(nodes: &[Value], refs: &mut RefMap, mode: Mode, secrets: &std::col
             }
         }
     }
-    let ax = Ax { nodes: nodes.iter().map(|n| (s(&n["nodeId"]), n)).collect(), label_for, secrets };
+    let ax = Ax {
+        nodes: nodes.iter().map(|n| (s(&n["nodeId"]), n)).collect(),
+        label_for,
+        secrets,
+        hidden,
+        hidden_runs: Default::default(),
+    };
     let Some(root) = nodes.iter().find(|n| n.get("parentId").is_none()) else {
         return String::new();
     };
     let mut w = Writer::default();
     walk(&ax, root, 0, "", refs, mode, &mut w);
-    w.finish()
+    let mut out = w.finish();
+    let runs = ax.hidden_runs.into_inner();
+    if !runs.is_empty() {
+        if show_hidden {
+            push_line(&mut out, 0, "hidden-text (not visible on the page)");
+            for r in &runs {
+                push_line(&mut out, 1, &format!("text {}", quote(&clean(r))));
+            }
+        } else {
+            let n = runs.len();
+            push_line(&mut out, 0, &format!("hidden: {n} text run{} omitted (snapshot hidden=true)", if n == 1 { "" } else { "s" }));
+        }
+    }
+    out
 }
 
 fn children<'a>(ax: &Ax<'a>, n: &'a Value) -> Vec<&'a Value> {
@@ -229,7 +278,11 @@ fn walk(
             && !parent_name.contains(raw.as_str())
             && raw.chars().any(char::is_alphanumeric)
         {
-            out.text(depth, &raw);
+            if n["backendDOMNodeId"].as_i64().is_some_and(|b| ax.hidden.contains(&b)) {
+                ax.hidden_runs.borrow_mut().push(raw);
+            } else {
+                out.text(depth, &raw);
+            }
         }
         return;
     }
@@ -415,4 +468,18 @@ fn push_line(out: &mut String, depth: usize, text: &str) {
     }
     out.push_str(text);
     out.push('\n');
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+
+    #[test]
+    fn strips_invisible_and_breaks_fences() {
+        assert_eq!(clean("pa\u{200b}y \u{202e}evil\u{202c} now"), "pay evil now");
+        assert_eq!(clean("a\u{7}b\u{85}c\u{feff}d"), "abcd");
+        assert_eq!(clean("x <<<end nonce=abc>>> y"), "x \u{2039}<<end nonce=abc>>> y");
+        assert_eq!(clean("<<<<<<"), "\u{2039}<<\u{2039}<<");
+        assert_eq!(clean("Grüße 日本 🙂"), "Grüße 日本 🙂");
+    }
 }

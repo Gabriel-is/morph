@@ -20,6 +20,9 @@ pub struct Browser {
     pub refs: Mutex<RefMap>,
     /// The last snapshot the agent saw; actions report changes against it.
     baseline: Mutex<Option<Baseline>>,
+    /// Our isolated world in the main frame (security design decision 3),
+    /// keyed by the document's loaderId: (loader, executionContextId).
+    world: Mutex<Option<(String, i64)>>,
 }
 
 struct Baseline {
@@ -38,7 +41,58 @@ fn is_user_page(t: &Value) -> bool {
 
 impl Browser {
     pub fn new(cdp: Cdp) -> Self {
-        Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None) }
+        Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None), world: Mutex::new(None) }
+    }
+
+    /// The execution context of Morph's isolated world in the current main
+    /// frame document, created on first use. Agent JS runs there, so page
+    /// scripts can't patch the globals and prototypes it relies on
+    /// (`elementFromPoint`, `contains`, `readyState`, ...). Same DOM, fresh JS.
+    pub async fn world(&self) -> Result<i64> {
+        let tree = self.page_call("Page.getFrameTree", json!({})).await?;
+        let frame = &tree["frameTree"]["frame"];
+        let (frame_id, loader) = (frame["id"].as_str().unwrap_or_default(), frame["loaderId"].as_str().unwrap_or_default());
+        let mut slot = self.world.lock().await;
+        if let Some((l, ctx)) = slot.as_ref() {
+            if l == loader {
+                return Ok(*ctx);
+            }
+        }
+        let r = self
+            .page_call("Page.createIsolatedWorld", json!({ "frameId": frame_id, "worldName": "morph", "grantUniveralAccess": false }))
+            .await?;
+        let ctx = r["executionContextId"].as_i64().ok_or_else(|| anyhow::anyhow!("createIsolatedWorld returned no context"))?;
+        *slot = Some((loader.to_string(), ctx));
+        Ok(ctx)
+    }
+
+    /// Drop the cached world (its context was destroyed under us).
+    pub async fn forget_world(&self) {
+        *self.world.lock().await = None;
+    }
+
+    /// `document.readyState`, read from our isolated world so a page can't
+    /// fake it. Falls back to the page's world only if ours can't be made
+    /// (e.g. mid-navigation, no frame yet).
+    pub async fn ready_state(&self) -> Result<String> {
+        let probe = |ctx: Option<i64>| {
+            let mut p = json!({ "expression": "document.readyState", "returnByValue": true });
+            if let Some(c) = ctx {
+                p["contextId"] = json!(c);
+            }
+            p
+        };
+        let r = match self.world().await {
+            Ok(ctx) => match self.page_call("Runtime.evaluate", probe(Some(ctx))).await {
+                Ok(r) => r,
+                Err(_) => {
+                    self.forget_world().await;
+                    self.page_call("Runtime.evaluate", probe(self.world().await.ok())).await?
+                }
+            },
+            Err(_) => self.page_call("Runtime.evaluate", probe(None)).await?,
+        };
+        Ok(r["result"]["value"].as_str().unwrap_or_default().to_string())
     }
 
     async fn page_targets(&self) -> Result<Vec<Value>> {
@@ -187,6 +241,22 @@ impl Browser {
         Ok(json!({ "origin": format!("{}://{authority}", url.split("://").next().unwrap_or("https")), "host": host, "cookies": erased }))
     }
 
+    /// Text nodes (by backend id) that a sighted user can't see, from one
+    /// `DOMSnapshot.captureSnapshot` (security design decision 4). If the
+    /// capture fails, nothing is treated as hidden: the fence still applies.
+    async fn hidden_text(&self) -> std::collections::HashSet<i64> {
+        let r = self
+            .page_call(
+                "DOMSnapshot.captureSnapshot",
+                json!({ "computedStyles": crate::hidden::STYLES }),
+            )
+            .await;
+        match r {
+            Ok(r) => crate::hidden::classify(&r),
+            Err(_) => Default::default(),
+        }
+    }
+
     pub async fn raw_ax_tree(&self) -> Result<Vec<Value>> {
         let r = self.page_call("Accessibility.getFullAXTree", json!({})).await?;
         Ok(r["nodes"].as_array().cloned().unwrap_or_default())
@@ -194,7 +264,14 @@ impl Browser {
 
     /// Take a snapshot and make it the new baseline.
     pub async fn snapshot(&self, mode: Mode) -> Result<Snapshot> {
-        let (snap, doc) = self.take(mode).await?;
+        self.snapshot_opts(mode, false).await
+    }
+
+    /// `show_hidden` renders text a sighted user can't see (offscreen, zero
+    /// size, transparent, clipped, same colour as its background) under a
+    /// `hidden-text` line instead of only counting it.
+    pub async fn snapshot_opts(&self, mode: Mode, show_hidden: bool) -> Result<Snapshot> {
+        let (snap, doc) = self.take(mode, show_hidden).await?;
         *self.baseline.lock().await = Some(Baseline { document: doc, title: snap.title.clone(), mode, text: snap.text.clone() });
         Ok(snap)
     }
@@ -228,10 +305,7 @@ impl Browser {
             let loading_url = loading_url.split('#').next().unwrap_or_default();
             let tree = self.page_call("Page.getFrameTree", json!({})).await?;
             let committed = tree["frameTree"]["frame"]["url"].as_str().unwrap_or_default();
-            let state = self
-                .page_call("Runtime.evaluate", json!({ "expression": "document.readyState", "returnByValue": true }))
-                .await?;
-            let parsed = state["result"]["value"].as_str().is_some_and(|s| s != "loading");
+            let parsed = self.ready_state().await? != "loading";
             // A failed load commits Chromium's error page (chrome-error://),
             // which never matches the URL that failed: that's done, too.
             let failed = committed.starts_with("chrome-error://");
@@ -245,15 +319,17 @@ impl Browser {
         }
     }
 
-    async fn take(&self, mode: Mode) -> Result<(Snapshot, String)> {
+    async fn take(&self, mode: Mode, show_hidden: bool) -> Result<(Snapshot, String)> {
         let ready = self.wait_until_ready().await?;
         let doc = self.document_id().await?;
         let nodes = self.raw_ax_tree().await?;
         let info = self.page_info().await?;
         let secrets = self.secret_fields(&nodes).await;
+        // Only full mode shows free text, so only it needs the layout pass.
+        let hidden = if mode == Mode::Full { self.hidden_text().await } else { Default::default() };
         let mut refs = self.refs.lock().await;
         refs.reset_for(&doc);
-        let text = snapshot::render(&nodes, &mut refs, mode, &secrets);
+        let text = snapshot::render(&nodes, &mut refs, mode, &secrets, &hidden, show_hidden);
         let count = text.matches(" ref=").count();
         Ok((
             Snapshot {
