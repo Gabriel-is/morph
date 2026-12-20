@@ -75,25 +75,17 @@ export async function serveFixtures() {
   return { base, port, posts, requests, url: (p) => `${base}/${p}`, close: () => new Promise((r) => server.close(r)) };
 }
 
-async function freePort() {
-  const s = createServer();
-  await new Promise((r) => s.listen(0, '127.0.0.1', r));
-  const { port } = s.address();
-  await new Promise((r) => s.close(r));
-  return port;
-}
-
-/** Launch Morph off-screen and wait until its CDP endpoint answers. */
-export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [], socket = process.env.MORPH_TRANSPORT === 'socket', lifeline = true } = {}) {
-  const port = await freePort();
+/** Launch Morph off-screen and wait until its CDP hub is serving.
+ * CDP is only on Morph's private unix socket, found through its discovery
+ * file (<runtime dir>/<pid>.json). `loopback: true` adds `--cdp-loopback`,
+ * for Playwright: `morph.connectPlaywright()` connects with the bearer token. */
+export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [], loopback = false, lifeline = true } = {}) {
   // ownProfile: let Morph create (and clean up) its own temp profile.
   const profile = ownProfile ? null : (profileDir ?? mkdtempSync(join(tmpdir(), 'morph-test-')));
   const keep = Boolean(profileDir);
-  const args = [`--url=${url}`, `--cdp-port=${port}`];
+  const args = [`--url=${url}`];
   if (profile) args.push(`--profile-dir=${profile}`);
-  // socket: no TCP port; CDP only on Morph's private socket, found through
-  // its discovery file (<runtime dir>/<pid>.json) once the process exists.
-  if (socket) args.push('--cdp-port=0');
+  if (loopback) args.push('--cdp-loopback');
   args.push(...extraArgs);
   // Lifeline (security design decision 7): fd 3 is a pipe from this process.
   // If the test runner dies, Morph sees EOF and shuts down: no orphans.
@@ -101,28 +93,31 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
   const proc = spawn(morphBinary(), args, {
     stdio: lifeline ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
   });
-  const socketPath = socket ? join(RUNTIME_DIR, `${proc.pid}.sock`) : null;
+  const custom = extraArgs.find((a) => a.startsWith('--cdp-socket='));
+  const socketPath = custom ? custom.slice('--cdp-socket='.length) : join(RUNTIME_DIR, `${proc.pid}.sock`);
   let log = '';
   proc.stdout.on('data', (d) => (log += d));
   proc.stderr.on('data', (d) => (log += d));
-  const cdpUrl = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (proc.exitCode !== null) throw new Error(`morph exited early (${proc.exitCode}):\n${log}`);
-    if (socketPath) {
-      if (log.includes('CDP on unix socket')) break;
-    } else {
-      try {
-        const r = await fetch(`${cdpUrl}/json/version`);
-        if (r.ok) break;
-      } catch {}
-    }
+    if (log.includes('CDP on unix socket')) break;
     if (Date.now() > deadline) {
       proc.kill('SIGKILL');
-      throw new Error(`CDP never came up on ${cdpUrl}:\n${log}`);
+      throw new Error(`CDP never came up on ${socketPath}:\n${log}`);
     }
     await new Promise((r) => setTimeout(r, 200));
   }
+  const discovery = JSON.parse(readFileSync(join(RUNTIME_DIR, `${proc.pid}.json`), 'utf8'));
+  const { token } = discovery;
+  const wsEndpoint = discovery.loopback ?? null;
+  const headers = { Authorization: `Bearer ${token}` };
+  /** Playwright over the loopback, authenticated (needs `loopback: true`). */
+  const connectPlaywright = async () => {
+    if (!wsEndpoint) throw new Error('launchMorph({ loopback: true }) is needed for Playwright');
+    const { chromium } = await import('playwright-core');
+    return chromium.connectOverCDP(wsEndpoint, { headers });
+  };
   let forced = false;
   /** Stop Morph with SIGTERM (SIGKILL after 5s); resolves to the exit code. */
   const close = async () => {
@@ -137,7 +132,7 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
     if (profile && !keep) rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     return { code: proc.exitCode, forced };
   };
-  return { proc, port, cdpUrl, socketPath, close, log: () => log };
+  return { proc, socketPath, token, wsEndpoint, headers, connectPlaywright, close, log: () => log };
 }
 
 export function bridgeBinary() {
@@ -153,7 +148,7 @@ export async function connectBridge(morph) {
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
   const transport = new StdioClientTransport({
     command: bridgeBinary(),
-    args: ['--cdp', morph.socketPath ? `unix:${morph.socketPath}` : morph.cdpUrl],
+    args: ['--cdp', `unix:${morph.socketPath}`],
     env: { ...process.env, MORPH_RUNTIME_DIR: RUNTIME_DIR },
     stderr: 'pipe',
   });

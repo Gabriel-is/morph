@@ -128,7 +128,7 @@ pub fn launch(shell_args: &[String]) -> Result<Instance> {
     // SAFETY: fcntl on our own fd.
     unsafe { libc::fcntl(write_end, libc::F_SETFD, libc::FD_CLOEXEC) };
     let mut cmd = std::process::Command::new(&bin);
-    cmd.arg("--cdp-port=0").arg("--lifeline-fd=3").args(shell_args);
+    cmd.arg("--lifeline-fd=3").args(shell_args);
     // Never let Morph write to our stdout: that's the MCP channel.
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
     // SAFETY: only async-signal-safe dup2 between fork and exec.

@@ -1,8 +1,7 @@
-import { chromium } from 'playwright-core';
 import { launchMorph, serveFixtures } from '../lib/harness.js';
 const site = await serveFixtures();
-const morph = await launchMorph({ url: site.url('anchors.html') });
-const b = await chromium.connectOverCDP(morph.cdpUrl);
+const morph = await launchMorph({ loopback: true, url: site.url('anchors.html') });
+const b = await morph.connectPlaywright();
 const page = b.contexts()[0].pages().find((p) => p.url().startsWith(site.base));
 const s = await page.context().newCDPSession(page);
 await page.evaluate(() => { location.hash = 'pricing'; });

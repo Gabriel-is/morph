@@ -1,5 +1,4 @@
 // Token measurements for snapshot formats on fixture pages.
-import { chromium } from 'playwright-core';
 import { getEncoding } from 'js-tiktoken';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,7 +11,7 @@ export const tokens = (s) => enc.encode(s).length;
 /** Measure one page loaded in `morph` (bridge client `mcp`). */
 export async function measure(morph, mcp, site, file) {
   await mcp.tool('navigate', { url: site.url(file) });
-  const browser = await chromium.connectOverCDP(morph.cdpUrl);
+  const browser = await morph.connectPlaywright();
   try {
     const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === site.url(file));
     const cdp = await page.context().newCDPSession(page);

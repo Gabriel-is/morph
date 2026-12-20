@@ -5,7 +5,12 @@ use cef::*;
 use std::cell::RefCell;
 
 /// Switches applied to every Chromium process.
-fn apply_switches(cmd: &mut CommandLine) {
+fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine) {
+    let browser_process = process_type.is_none_or(|t| t.to_string().is_empty());
+    if browser_process && crate::cdp_socket::pipe_ready() {
+        // Browser-level CDP on fds 3/4, private to this process (cdp_socket.rs).
+        cmd.append_switch(Some(&CefString::from("remote-debugging-pipe")));
+    }
     for name in [
         // Never touch the real macOS Keychain (no permission prompts in tests).
         "use-mock-keychain",
@@ -25,11 +30,11 @@ wrap_app! {
     impl App {
         fn on_before_command_line_processing(
             &self,
-            _process_type: Option<&CefString>,
+            process_type: Option<&CefString>,
             command_line: Option<&mut CommandLine>,
         ) {
             if let Some(cmd) = command_line {
-                apply_switches(cmd);
+                apply_switches(process_type, cmd);
             }
         }
 
@@ -129,9 +134,7 @@ wrap_life_span_handler! {
                 let first = BROWSERS.with(|v| v.borrow().is_empty());
                 BROWSERS.with(|v| v.borrow_mut().push(b.clone()));
                 if first && crate::cdp_socket::enabled() {
-                    if let Some(host) = b.host() {
-                        crate::cdp_socket::start(&host);
-                    }
+                    crate::cdp_socket::start();
                 }
             }
         }
@@ -160,11 +163,6 @@ wrap_task! {
             close_all_browsers();
         }
     }
-}
-
-/// UI thread only: the first open browser's host.
-pub fn first_browser_host() -> Option<BrowserHost> {
-    BROWSERS.with(|v| v.borrow().first().and_then(|b| b.host()))
 }
 
 /// Orderly shutdown, UI thread only: close every browser; the last
@@ -266,11 +264,22 @@ pub fn install_signal_shutdown() {
     });
 }
 
-/// Mark the lifeline close-on-exec. Must run before CEF spawns its helper
-/// processes, so they never inherit (and keep open) the pipe.
-pub fn protect_lifeline(fd: i32) {
-    // SAFETY: fcntl on an fd we were handed; failure just leaves it inheritable.
-    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+/// Move the lifeline to a high fd, close-on-exec, and return it. Must run
+/// before CEF spawns its helper processes, so they never inherit (and keep
+/// open) the pipe, and before the CDP pipe takes fds 3 and 4 (callers pass
+/// the lifeline on fd 3).
+pub fn protect_lifeline(fd: i32) -> i32 {
+    // SAFETY: fcntl/close on an fd we were handed. If the move fails, keep
+    // the original, at least marked close-on-exec.
+    unsafe {
+        let moved = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10);
+        if moved < 0 {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            return fd;
+        }
+        libc::close(fd);
+        moved
+    }
 }
 
 /// Lifeline (security design decision 7): `fd` is the read end of a pipe from

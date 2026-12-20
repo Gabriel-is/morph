@@ -937,6 +937,7 @@ dependencies = [
  "objc2-foundation",
  "serde_json",
  "signal-hook",
+ "tungstenite",
 ]
 
 [[package]]
