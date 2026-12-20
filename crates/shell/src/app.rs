@@ -133,6 +133,9 @@ wrap_life_span_handler! {
             if let Some(b) = browser {
                 let first = BROWSERS.with(|v| v.borrow().is_empty());
                 BROWSERS.with(|v| v.borrow_mut().push(b.clone()));
+                if first {
+                    crate::cookies::start();
+                }
                 if first && crate::cdp_socket::enabled() {
                     crate::cdp_socket::start();
                 }

@@ -13,7 +13,8 @@ const DAY = 24 * 3600;
 async function setup(t, file) {
   const site = await serveFixtures();
   t.after(() => site.close());
-  const morph = await launchMorph({ url: site.url(file), loopback: true });
+  // Stock behaviour: Morph's own protections off.
+  const morph = await launchMorph({ url: site.url(file), loopback: true, extraArgs: ['--cookie-cap-days=0'] });
   t.after(() => morph.close());
   const browser = await morph.connectPlaywright();
   t.after(() => browser.close());

@@ -2,11 +2,11 @@
 
 What Morph does about each way a site can re-identify a browser (design: [tracking.md](design/tracking.md)). Every row is backed by a test in `tests/e2e/19-tracking-*.test.js`. **Stock** is CEF 158 as Morph ships it today, before any Morph tracking protection.
 
-Last updated by tracking bite T0, 2026-12-20. Status: **no Morph protections yet**, so nothing here is a "no tracking" claim.
+Last updated by tracking bite T1, 2026-12-20. Status: first protection (A1) shipped; this is not yet a "no tracking" claim.
 
 | # | Technique | Stock CEF 158 | Morph | Test |
 |---|---|---|---|---|
-| A1 | Long-lived first-party ID cookie (the login.gov case) | **Trackable for 400 days.** A 20-year cookie, set by header or by script, is capped at 400 days. | Planned T1: 7-day cap for sites you haven't kept | `A1 baseline` |
+| A1 | Long-lived first-party ID cookie (the login.gov case) | **Trackable for 400 days.** A 20-year cookie, set by header or by script, is capped at 400 days. | **Capped at 7 days** on sites you haven't kept (`--cookie-cap-days`, `--keep-sites`). Header and script cookies alike; value, path, HttpOnly and host-only are kept. A new cookie can carry its full expiry for up to one 2 s sweep. Signing in to keep a site automatically comes in T1b. | `A1 baseline`, `20-cookie-cap` |
 | A3 | Respawn: a cleared cookie restored from localStorage | **Trackable.** The same ID comes back after "clear cookies". | Planned T2: `forget_site` clears every store | `A3 positive control` |
 | A3 | Third-party storage across sites | **Protected.** It's partitioned by top-level site. | Same | `A3 baseline` |
 | B1 | Canvas fingerprint | **Trackable.** It's identical on every read and on every site. | Planned T5: per-site, per-session farbling | `B1 positive control` |
