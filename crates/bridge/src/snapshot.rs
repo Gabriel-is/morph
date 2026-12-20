@@ -96,6 +96,10 @@ struct Ax<'a> {
     /// DOM nodes whose value is a secret (passwords, card numbers, one-time
     /// codes). Their value is shown as a mask, never as text.
     secrets: &'a std::collections::HashSet<i64>,
+    /// Text nodes a sighted user can't see (see `hidden.rs`).
+    hidden: &'a std::collections::HashSet<i64>,
+    /// The hidden runs met while walking, in page order.
+    hidden_runs: std::cell::RefCell<Vec<String>>,
 }
 
 /// Output buffer that merges consecutive text runs at the same depth.
@@ -195,7 +199,14 @@ fn quote(t: &str) -> String {
 }
 
 /// Render the compact snapshot from `Accessibility.getFullAXTree` nodes.
-pub fn render(nodes: &[Value], refs: &mut RefMap, mode: Mode, secrets: &std::collections::HashSet<i64>) -> String {
+pub fn render(
+    nodes: &[Value],
+    refs: &mut RefMap,
+    mode: Mode,
+    secrets: &std::collections::HashSet<i64>,
+    hidden: &std::collections::HashSet<i64>,
+    show_hidden: bool,
+) -> String {
     let mut label_for = HashMap::new();
     for n in nodes.iter().filter(|n| INTERACTIVE.contains(&role(n))) {
         let control = s(&n["name"]["value"]).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -212,13 +223,32 @@ pub fn render(nodes: &[Value], refs: &mut RefMap, mode: Mode, secrets: &std::col
             }
         }
     }
-    let ax = Ax { nodes: nodes.iter().map(|n| (s(&n["nodeId"]), n)).collect(), label_for, secrets };
+    let ax = Ax {
+        nodes: nodes.iter().map(|n| (s(&n["nodeId"]), n)).collect(),
+        label_for,
+        secrets,
+        hidden,
+        hidden_runs: Default::default(),
+    };
     let Some(root) = nodes.iter().find(|n| n.get("parentId").is_none()) else {
         return String::new();
     };
     let mut w = Writer::default();
     walk(&ax, root, 0, "", refs, mode, &mut w);
-    w.finish()
+    let mut out = w.finish();
+    let runs = ax.hidden_runs.into_inner();
+    if !runs.is_empty() {
+        if show_hidden {
+            push_line(&mut out, 0, "hidden-text (not visible on the page)");
+            for r in &runs {
+                push_line(&mut out, 1, &format!("text {}", quote(&clean(r))));
+            }
+        } else {
+            let n = runs.len();
+            push_line(&mut out, 0, &format!("hidden: {n} text run{} omitted (snapshot hidden=true)", if n == 1 { "" } else { "s" }));
+        }
+    }
+    out
 }
 
 fn children<'a>(ax: &Ax<'a>, n: &'a Value) -> Vec<&'a Value> {
@@ -248,7 +278,11 @@ fn walk(
             && !parent_name.contains(raw.as_str())
             && raw.chars().any(char::is_alphanumeric)
         {
-            out.text(depth, &raw);
+            if n["backendDOMNodeId"].as_i64().is_some_and(|b| ax.hidden.contains(&b)) {
+                ax.hidden_runs.borrow_mut().push(raw);
+            } else {
+                out.text(depth, &raw);
+            }
         }
         return;
     }

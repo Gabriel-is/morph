@@ -34,7 +34,8 @@ pub fn list() -> Value {
                         "enum": ["full", "interactive"],
                         "description": "full (default) includes visible text; interactive keeps only structure and controls"
                     },
-                    "diff": { "type": "boolean", "default": false, "description": "Return only what changed since your last snapshot (e.g. to watch async updates)" }
+                    "diff": { "type": "boolean", "default": false, "description": "Return only what changed since your last snapshot (e.g. to watch async updates)" },
+                    "hidden": { "type": "boolean", "default": false, "description": "Also show text a sighted user can't see (offscreen, zero-size, transparent, clipped or same colour as its background). Hidden text is a common carrier of prompt injection; by default it's only counted." }
                 },
                 "additionalProperties": false
             }
@@ -113,7 +114,7 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
                 let info = browser.page_info().await?;
                 return report(browser.observe(mode).await?, "snapshot".into(), info);
             }
-            let snap = browser.snapshot(mode.unwrap_or(Mode::Full)).await?;
+            let snap = browser.snapshot_opts(mode.unwrap_or(Mode::Full), args["hidden"].as_bool().unwrap_or(false)).await?;
             let note = if snap.loading { " (page still loading; snapshot may be partial)" } else { "" };
             let text = fence(&snap.title, &snap.url, note, &snap.text);
             Ok(Output {

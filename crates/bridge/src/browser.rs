@@ -208,6 +208,22 @@ impl Browser {
         out
     }
 
+    /// Text nodes (by backend id) that a sighted user can't see, from one
+    /// `DOMSnapshot.captureSnapshot` (security design decision 4). If the
+    /// capture fails, nothing is treated as hidden: the fence still applies.
+    async fn hidden_text(&self) -> std::collections::HashSet<i64> {
+        let r = self
+            .page_call(
+                "DOMSnapshot.captureSnapshot",
+                json!({ "computedStyles": crate::hidden::STYLES }),
+            )
+            .await;
+        match r {
+            Ok(r) => crate::hidden::classify(&r),
+            Err(_) => Default::default(),
+        }
+    }
+
     pub async fn raw_ax_tree(&self) -> Result<Vec<Value>> {
         let r = self.page_call("Accessibility.getFullAXTree", json!({})).await?;
         Ok(r["nodes"].as_array().cloned().unwrap_or_default())
@@ -215,7 +231,14 @@ impl Browser {
 
     /// Take a snapshot and make it the new baseline.
     pub async fn snapshot(&self, mode: Mode) -> Result<Snapshot> {
-        let (snap, doc) = self.take(mode).await?;
+        self.snapshot_opts(mode, false).await
+    }
+
+    /// `show_hidden` renders text a sighted user can't see (offscreen, zero
+    /// size, transparent, clipped, same colour as its background) under a
+    /// `hidden-text` line instead of only counting it.
+    pub async fn snapshot_opts(&self, mode: Mode, show_hidden: bool) -> Result<Snapshot> {
+        let (snap, doc) = self.take(mode, show_hidden).await?;
         *self.baseline.lock().await = Some(Baseline { document: doc, title: snap.title.clone(), mode, text: snap.text.clone() });
         Ok(snap)
     }
@@ -263,15 +286,17 @@ impl Browser {
         }
     }
 
-    async fn take(&self, mode: Mode) -> Result<(Snapshot, String)> {
+    async fn take(&self, mode: Mode, show_hidden: bool) -> Result<(Snapshot, String)> {
         let ready = self.wait_until_ready().await?;
         let doc = self.document_id().await?;
         let nodes = self.raw_ax_tree().await?;
         let info = self.page_info().await?;
         let secrets = self.secret_fields(&nodes).await;
+        // Only full mode shows free text, so only it needs the layout pass.
+        let hidden = if mode == Mode::Full { self.hidden_text().await } else { Default::default() };
         let mut refs = self.refs.lock().await;
         refs.reset_for(&doc);
-        let text = snapshot::render(&nodes, &mut refs, mode, &secrets);
+        let text = snapshot::render(&nodes, &mut refs, mode, &secrets, &hidden, show_hidden);
         let count = text.matches(" ref=").count();
         Ok((
             Snapshot {
