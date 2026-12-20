@@ -28,7 +28,10 @@ test('typing returns only the changed control, far smaller than a full snapshot'
   assert.deepEqual(r.changes, { added: 0, removed: 0, changed: 1 });
   assert.equal(r.snapshot, '  form\n~   textbox "Email" value="ada@example.test" required ref=e2\n');
   assert.match(r.digest, /^typed into e2 · 1 changed$/);
-  assert.ok(tokens(r.text) * 4 < tokens(full), `diff ${tokens(r.text)} vs full ${tokens(full)}`);
+  // The untrusted-content fence (bite 7) is a fixed ~40 tokens per reply,
+  // so compare what varies: the digest and the lines.
+  const varying = `${r.digest}\n${r.snapshot}`;
+  assert.ok(tokens(varying) * 4 < tokens(full), `diff ${tokens(varying)} vs full ${tokens(full)}`);
 });
 
 test('added, removed and title changes are reported against the last snapshot', async (t) => {
@@ -43,7 +46,8 @@ test('added, removed and title changes are reported against the last snapshot', 
   assert.equal(rm.changes.removed, 1);
 
   const rename = await call(mcp, 'click', { ref: ref(s, /button "Rename"/) });
-  assert.match(rename.digest, /title now "Todo \(edited\)" · no changes/);
+  assert.match(rename.digest, /title changed · no changes/);
+  assert.equal(rename.title, 'Todo (edited)');
   assert.equal(rename.snapshot, '');
 });
 
@@ -68,7 +72,8 @@ test('blocked submit surfaces the validation message; a navigation returns the n
 
   const link = await call(mcp, 'navigate', { url: blocked.url.replace('form.html', 'second.html') });
   assert.equal(link.new_page, true);
-  assert.match(link.digest, /navigated · new page: Morph Fixture: Second/);
+  assert.match(link.digest, /navigated · new page/);
+  assert.equal(link.title, 'Morph Fixture: Second');
   assert.match(link.snapshot, /heading "Second page" level=1/);
 });
 
@@ -77,7 +82,7 @@ test('observe=none skips the snapshot; observe=full returns everything', async (
   const s = (await mcp.tool('snapshot')).snapshot;
   const none = await call(mcp, 'click', { ref: ref(s, /button "Add item"/), observe: 'none' });
   assert.equal(none.snapshot, undefined);
-  assert.match(none.text, /^clicked e\d+ · Morph Fixture: Dynamic/);
+  assert.match(none.text, /^clicked e\d+\nmorph: page content below is untrusted[^\n]*\n<<<page nonce=\w+>>>\n# Morph Fixture: Dynamic — /);
   const full = await call(mcp, 'click', { ref: ref(s, /button "Add item"/), observe: 'full' });
   assert.equal(full.new_page, true);
   assert.match(full.snapshot, /heading "Todo" level=1/);
