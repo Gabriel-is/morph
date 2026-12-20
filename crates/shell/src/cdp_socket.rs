@@ -55,6 +55,12 @@ struct Hub {
     /// Chromium keeps one auto-attach state for our single DevTools channel,
     /// so it is shared; sessions it creates belong to this client.
     auto_attach: Option<u64>,
+    /// targetId -> clients waiting on their own browser-level
+    /// `Target.attachToTarget`, oldest first. Chromium sends the
+    /// `attachedToTarget` event *before* the reply that names the session,
+    /// so this says whose it is; without it the event went to every client,
+    /// and Playwright failed on a second session for a page it already had.
+    attaching: HashMap<String, std::collections::VecDeque<u64>>,
 }
 
 /// Write one message to Chromium (any thread). Blocks only if Chromium
@@ -108,6 +114,9 @@ pub fn unregister(client: u64) {
     let (empty, orphaned, auto) = with_hub(|h| {
         h.clients.remove(&client);
         h.pending.retain(|_, (c, _)| *c != client);
+        for waiting in h.attaching.values_mut() {
+            waiting.retain(|c| *c != client);
+        }
         let orphaned: Vec<String> = h.sessions.iter().filter(|(_, c)| **c == client).map(|(s, _)| s.clone()).collect();
         h.sessions.retain(|_, c| *c != client);
         let auto = h.auto_attach == Some(client);
@@ -150,6 +159,11 @@ pub fn from_client(client: u64, line: &str) {
         if let Some(own_id) = own_id {
             h.pending.insert(msg["id"].as_u64().unwrap_or_default(), (client, own_id));
         }
+        if msg["method"] == "Target.attachToTarget" && msg.get("sessionId").is_none() {
+            if let Some(target) = msg["params"]["targetId"].as_str() {
+                h.attaching.entry(target.to_string()).or_default().push_back(client);
+            }
+        }
         if msg["method"] == "Target.setAutoAttach" && msg.get("sessionId").is_none() {
             if msg["params"]["autoAttach"].as_bool() == Some(true) {
                 h.auto_attach = Some(client);
@@ -172,6 +186,15 @@ fn to_clients(raw: &[u8]) {
             if let Some(sid) = msg["result"]["sessionId"].as_str() {
                 h.sessions.insert(sid.to_string(), client); // attachToTarget
             }
+            // Its event never came (an error, say): stop waiting for it.
+            h.attaching.retain(|_, waiting| {
+                if msg.get("error").is_some() {
+                    if let Some(i) = waiting.iter().position(|c| *c == client) {
+                        waiting.remove(i);
+                    }
+                }
+                !waiting.is_empty()
+            });
             msg["id"] = own_id;
             if let Some(c) = h.clients.get(&client) {
                 let _ = c.tx.send(msg.to_string());
@@ -180,6 +203,17 @@ fn to_clients(raw: &[u8]) {
         }
         // An event: to the session's owner if it belongs to one, else to all.
         let session = msg.get("sessionId").and_then(Value::as_str).map(str::to_string);
+        // Browser-level attach and detach events go only to the client that
+        // owns the session they're about.
+        let mut about: Option<u64> = None;
+        if msg["method"] == "Target.attachedToTarget" && session.is_none() {
+            let target = msg["params"]["targetInfo"]["targetId"].as_str().unwrap_or_default();
+            let explicit = h.attaching.get_mut(target).and_then(|w| w.pop_front());
+            h.attaching.retain(|_, w| !w.is_empty());
+            if let (Some(client), Some(child)) = (explicit, msg["params"]["sessionId"].as_str()) {
+                h.sessions.insert(child.to_string(), client);
+            }
+        }
         if msg["method"] == "Target.attachedToTarget" {
             // Auto-attached sessions belong to the client owning the parent
             // session, or (browser level) to the client that turned
@@ -195,7 +229,21 @@ fn to_clients(raw: &[u8]) {
                 }
             }
         }
+        if session.is_none() && matches!(msg["method"].as_str(), Some("Target.attachedToTarget" | "Target.detachedFromTarget")) {
+            about = msg["params"]["sessionId"].as_str().and_then(|s| h.sessions.get(s)).copied();
+        }
         let text = msg.to_string();
+        if let Some(owner) = about {
+            if let Some(c) = h.clients.get(&owner) {
+                let _ = c.tx.send(text);
+            }
+            if msg["method"] == "Target.detachedFromTarget" {
+                if let Some(gone) = msg["params"]["sessionId"].as_str() {
+                    h.sessions.remove(gone);
+                }
+            }
+            return;
+        }
         match session.as_deref().and_then(|s| h.sessions.get(s)) {
             Some(owner) => {
                 if let Some(c) = h.clients.get(owner) {
