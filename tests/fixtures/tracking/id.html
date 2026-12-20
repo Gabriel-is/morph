@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tracking: ID</title></head>
+<body><h1>ID respawn probe</h1>
+<script>
+  // A tracker's ID kept in a cookie and copied to localStorage ("evercookie").
+  const TWENTY_YEARS = 20 * 365 * 24 * 3600;
+  const get = () => (document.cookie.match(/(?:^|; )tid=([^;]+)/) || [])[1] || null;
+  let cookie = get();
+  const stored = localStorage.getItem('tid');
+  let respawned = false;
+  if (!cookie && stored) { cookie = stored; respawned = true; }
+  if (!cookie) cookie = crypto.randomUUID();
+  document.cookie = `tid=${cookie}; max-age=${TWENTY_YEARS}; path=/`;
+  localStorage.setItem('tid', cookie);
+  window.result = { id: cookie, respawned };
+</script></body></html>

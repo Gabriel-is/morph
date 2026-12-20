@@ -54,6 +54,12 @@ export async function serveFixtures() {
       });
       return;
     }
+    // /__cookie?c=<Set-Cookie value>: a response that sets a cookie by header.
+    if (url.pathname === '/__cookie') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': url.searchParams.get('c') || '' });
+      res.end('ok');
+      return;
+    }
     const delay = Number(url.searchParams.get('delay') || 0);
     if (delay > 0 && !req.headers['x-morph-delayed']) {
       req.headers['x-morph-delayed'] = '1';
@@ -72,7 +78,10 @@ export async function serveFixtures() {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const port = server.address().port;
-  return { base, port, posts, requests, url: (p) => `${base}/${p}`, close: () => new Promise((r) => server.close(r)) };
+  // `other(p)`: the same server as a different site (localhost), for
+  // first- vs third-party tests without DNS.
+  const other = (p) => `http://localhost:${port}/${p}`;
+  return { base, port, posts, requests, url: (p) => `${base}/${p}`, other, close: () => new Promise((r) => server.close(r)) };
 }
 
 /** Launch Morph off-screen and wait until its CDP hub is serving.

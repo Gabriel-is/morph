@@ -1,0 +1,17 @@
+# Tracking matrix
+
+What Morph does about each way a site can re-identify a browser (design: [tracking.md](design/tracking.md)). Every row is backed by a test in `tests/e2e/19-tracking-*.test.js`. **Stock** is CEF 158 as Morph ships it today, before any Morph tracking protection.
+
+Last updated by tracking bite T0, 2026-12-20. Status: **no Morph protections yet**, so nothing here is a "no tracking" claim.
+
+| # | Technique | Stock CEF 158 | Morph | Test |
+|---|---|---|---|---|
+| A1 | Long-lived first-party ID cookie (the login.gov case) | **Trackable for 400 days.** A 20-year cookie, set by header or by script, is capped at 400 days. | Planned T1: 7-day cap for sites you haven't kept | `A1 baseline` |
+| A3 | Respawn: a cleared cookie restored from localStorage | **Trackable.** The same ID comes back after "clear cookies". | Planned T2: `forget_site` clears every store | `A3 positive control` |
+| A3 | Third-party storage across sites | **Protected.** It's partitioned by top-level site. | Same | `A3 baseline` |
+| B1 | Canvas fingerprint | **Trackable.** It's identical on every read and on every site. | Planned T5: per-site, per-session farbling | `B1 positive control` |
+| B8 | WebRTC local IP | **Protected.** Host candidates are mDNS `.local` names. | Same; a VPN-mode option is planned in T6 | `B8 baseline` |
+| A2 | Third-party cookies | Not tested yet: needs HTTPS fixtures (`SameSite=None; Secure`) | Planned T1 | — |
+| A4–A7, B2–B7, B9–B10, C | See the design | Not tested yet | T2–T8 | — |
+
+Not covered by any browser setting: your IP address (use a VPN or Tor), and sites you sign in to.
