@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tracking: sign in</title></head>
+<body><h1>Sign in</h1>
+<form method="post" action="/tracking/login.html">
+  <label>Email <input name="email" value="ada@example.test"></label>
+  <label>Password <input type="password" name="password" value="pw"></label>
+  <label><input type="checkbox" name="remember_me"> Keep me signed in</label>
+  <button>Sign in</button>
+</form>
+<script>
+  document.cookie = `sid=s1; max-age=${20 * 365 * 24 * 3600}; path=/`;
+  // A script-made submit (no user gesture) must not keep the site.
+  window.scriptSubmit = () => { const f = document.forms[0]; f.remember_me.checked = true; f.submit(); };
+  // ?autosubmit: the page submits itself on load, with no user involved.
+  if (location.search.includes('autosubmit')) setTimeout(window.scriptSubmit, 200);
+</script></body></html>

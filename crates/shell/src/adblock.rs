@@ -100,6 +100,25 @@ wrap_request_handler! {
     pub struct BlockingRequestHandler;
 
     impl RequestHandler {
+        /// Top-level navigations: a sign-in with "keep me signed in" keeps
+        /// the site's cookies (tracking design A1, decision 2).
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            user_gesture: ::std::os::raw::c_int,
+            _is_redirect: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            if let (Some(f), Some(r)) = (frame, request) {
+                if f.is_main() != 0 {
+                    let from = CefString::from(&f.url()).to_string();
+                    crate::cookies::on_navigate(r, user_gesture != 0, &from);
+                }
+            }
+            0
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,
@@ -110,6 +129,8 @@ wrap_request_handler! {
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
+            // Always: the sign-in check needs a main-frame POST's body, which
+            // only this hook sees. Blocking itself still needs the engine.
             Some(BlockingResourceHandler::new())
         }
     }
@@ -127,6 +148,9 @@ wrap_resource_request_handler! {
             _callback: Option<&mut Callback>,
         ) -> ReturnValue {
             let Some(request) = request else { return ReturnValue::CONTINUE };
+            if request.resource_type() == ResourceType::MAIN_FRAME {
+                crate::cookies::on_main_frame_request(request);
+            }
             let url = CefString::from(&request.url()).to_string();
             // The frame's URL decides first- vs third-party. Requests with no
             // frame (service workers) fall back to the referrer.
