@@ -43,9 +43,10 @@ test('"keep me signed in" keeps the site: long cookies survive the cap and a res
   const site = await serveFixtures();
   t.after(() => site.close());
   const profileDir = mkdtempSync(join(tmpdir(), 'morph-test-'));
-  const first = await start(t, site, { profileDir });
+  const first = await start(t, site, { profileDir, extraArgs: ['--keep-sites=example.com'] });
   await signIn(first.mcp, true);
   assert.match(first.morph.log(), KEPT);
+  // Only the learned site is saved, never --keep-sites entries.
   assert.deepEqual(JSON.parse(readFileSync(join(profileDir, 'morph-kept-sites.json'), 'utf8')), ['127.0.0.1']);
   await wait(4500); // two cap sweeps
   assert.ok((await sidDays(first.page)) > 390, 'kept site lost its long cookie');
@@ -73,5 +74,19 @@ test('a page that submits its own sign-in, with the box ticked, is not kept', as
   for (let i = 0; i < 50 && !site.posts.length; i++) await wait(100);
   assert.ok(site.posts.some((p) => p.body.get('remember_me') === 'on'), 'the script submit was sent');
   await wait(500);
+  assert.doesNotMatch(morph.log(), /keeping .* cookies/);
+});
+
+test('a page cannot get another site kept by posting a fake sign-in to it', async (t) => {
+  const site = await serveFixtures();
+  t.after(() => site.close());
+  const morph = await launchMorph({ url: site.url('tracking/crosspost.html') });
+  t.after(() => morph.close());
+  const mcp = await connectBridge(morph);
+  t.after(() => mcp.close());
+  const s = (await mcp.tool('snapshot')).snapshot;
+  await mcp.tool('click', { ref: ref(s, /button "Continue"/) });
+  await wait(500);
+  assert.ok(site.requests.some((r) => r.host === 'localhost' && r.path === '/tracking/login.html'), 'the cross-site POST was sent');
   assert.doesNotMatch(morph.log(), /keeping .* cookies/);
 });

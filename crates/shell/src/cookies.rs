@@ -31,6 +31,9 @@ struct Settings {
     cap_days: u32,
     /// `--keep-sites` plus sites learned from sign-ins.
     keep: Mutex<Vec<String>>,
+    /// Sites learned from sign-ins (saved; `--keep-sites` never is, so
+    /// dropping a flag really un-keeps the site).
+    learned: Mutex<Vec<String>>,
     /// Where learned sites are saved, so they stay kept across runs.
     file: std::path::PathBuf,
 }
@@ -40,11 +43,10 @@ static STARTED: Mutex<bool> = Mutex::new(false);
 
 pub fn configure(cap_days: u32, mut keep: Vec<String>, profile: &std::path::Path) {
     let file = profile.join("morph-kept-sites.json");
-    if let Some(saved) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()) {
-        for k in saved {
-            if !keep.contains(&k) {
-                keep.push(k);
-            }
+    let learned: Vec<String> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    for k in &learned {
+        if !keep.contains(k) {
+            keep.push(k.clone());
         }
     }
     if cap_days > 0 {
@@ -53,7 +55,7 @@ pub fn configure(cap_days: u32, mut keep: Vec<String>, profile: &std::path::Path
     } else {
         eprintln!("morph: cookie cap off");
     }
-    let _ = SETTINGS.set(Settings { cap_days, keep: Mutex::new(keep), file });
+    let _ = SETTINGS.set(Settings { cap_days, keep: Mutex::new(keep), learned: Mutex::new(learned), file });
 }
 
 /// Start the sweep (once). Called on the UI thread after the first browser.
@@ -145,13 +147,25 @@ mod sweep {
 /// `on_before_resource_load` has the body but no gesture. This links them.
 static PENDING: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 
-/// A top-level navigation is about to start (UI thread).
-pub fn on_navigate(request: &mut Request, user_gesture: bool) {
+/// A top-level navigation is about to start (UI thread). `from` is the URL
+/// of the page the navigation leaves.
+///
+/// Only a same-site POST counts: otherwise any page could, on a click,
+/// submit a hidden form to a tracker's site and get *it* kept.
+pub fn on_navigate(request: &mut Request, user_gesture: bool, from: &str) {
     let Some(s) = SETTINGS.get() else { return };
+    // Every navigation replaces the slot, so an old gesture can't be lent
+    // to a later request.
+    let mut pending = PENDING.lock().unwrap();
+    *pending = None;
     if s.cap_days == 0 || !user_gesture || CefString::from(&request.method()).to_string() != "POST" {
         return;
     }
-    *PENDING.lock().unwrap() = Some((CefString::from(&request.url()).to_string(), std::time::Instant::now()));
+    let url = CefString::from(&request.url()).to_string();
+    match (site_of(&url), site_of(from)) {
+        (Some(to), Some(here)) if to == here => *pending = Some((url, std::time::Instant::now())),
+        _ => {}
+    }
 }
 
 /// The main-frame request is about to load (IO thread). If it's the
@@ -159,13 +173,8 @@ pub fn on_navigate(request: &mut Request, user_gesture: bool) {
 pub fn on_main_frame_request(request: &mut Request) {
     let Some(s) = SETTINGS.get() else { return };
     let url = CefString::from(&request.url()).to_string();
-    let pending = {
-        let mut p = PENDING.lock().unwrap();
-        match p.as_ref() {
-            Some((u, at)) if *u == url && at.elapsed() < std::time::Duration::from_secs(10) => p.take(),
-            _ => None,
-        }
-    };
+    // Any main-frame request consumes the slot.
+    let pending = PENDING.lock().unwrap().take().filter(|(u, at)| *u == url && at.elapsed() < std::time::Duration::from_secs(10));
     if pending.is_none() || CefString::from(&request.method()).to_string() != "POST" {
         return;
     }
@@ -181,8 +190,10 @@ pub fn on_main_frame_request(request: &mut Request) {
     }
     keep.push(site.clone());
     eprintln!("morph: keeping {site}'s cookies (you signed in with \"keep me signed in\")");
+    let mut learned = s.learned.lock().unwrap();
+    learned.push(site);
     let tmp = s.file.with_extension("json.tmp");
-    if std::fs::write(&tmp, serde_json::to_vec(&*keep).unwrap_or_default()).is_ok() {
+    if std::fs::write(&tmp, serde_json::to_vec(&*learned).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(&tmp, &s.file);
     }
 }
@@ -219,7 +230,9 @@ pub fn site_of(url: &str) -> Option<String> {
     if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') || !host.contains('.') {
         return Some(host);
     }
-    Some(psl::domain_str(&host).unwrap_or(&host).to_string())
+    // A host that is itself a public suffix (github.io) has no site: keeping
+    // it would keep every site under it.
+    psl::domain_str(&host).map(str::to_string)
 }
 
 /// Form fields from a urlencoded, multipart or flat JSON body.
@@ -319,6 +332,8 @@ mod tests {
         assert_eq!(site_of("https://a.b.example.co.uk/x").as_deref(), Some("example.co.uk"));
         assert_eq!(site_of("http://127.0.0.1:8080/x").as_deref(), Some("127.0.0.1"));
         assert_eq!(site_of("http://localhost:9/x").as_deref(), Some("localhost"));
+        assert_eq!(site_of("https://github.io/x"), None, "a public suffix is no site");
+        assert_eq!(site_of("https://me.github.io/x").as_deref(), Some("me.github.io"));
     }
 
     #[test]

@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tracking: cross-site keep attempt</title></head>
+<body><h1>Innocent page</h1>
+<!-- On a real click, posts a fake "keep me signed in" sign-in to another
+     site (a tracker hoping to be kept). -->
+<form method="post" id="f">
+  <input type="hidden" name="password" value="x">
+  <input type="hidden" name="remember" value="1">
+  <button>Continue</button>
+</form>
+<script>document.getElementById('f').action = `http://localhost:${location.port}/tracking/login.html`;</script>
+</body></html>

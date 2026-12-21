@@ -112,7 +112,8 @@ wrap_request_handler! {
         ) -> ::std::os::raw::c_int {
             if let (Some(f), Some(r)) = (frame, request) {
                 if f.is_main() != 0 {
-                    crate::cookies::on_navigate(r, user_gesture != 0);
+                    let from = CefString::from(&f.url()).to_string();
+                    crate::cookies::on_navigate(r, user_gesture != 0, &from);
                 }
             }
             0
