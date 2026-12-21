@@ -75,6 +75,16 @@ pub fn list() -> Value {
                 "required": ["ref", "option"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "forget_site",
+            "description": "Erase everything a site has stored in this browser: cookies (for the host and its subdomains), localStorage, IndexedDB, Cache Storage, service workers and other site storage. A cleared cookie can't then be restored from a copy elsewhere. This signs the user out of that site; only use it when asked.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "site": { "type": "string", "description": "An origin or URL, e.g. https://example.com" } },
+                "required": ["site"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -141,6 +151,11 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
             let option = arg(args, "option")?;
             let info = browser.select_option(r, option).await?;
             act(browser, args, format!("selected {option:?} in {r}"), info).await
+        }
+        "forget_site" => {
+            let site = arg(args, "site")?;
+            let r = browser.forget_site(site).await?;
+            Ok(Output { text: format!("forgot {}: {} cookies and all site storage erased", r["origin"].as_str().unwrap_or(site), r["cookies"]), structured: r })
         }
         other => bail!("unknown tool: {other}"),
     }

@@ -42,6 +42,11 @@ pub struct Config {
     /// `--idle-exit=<dur>` (e.g. 30s, 10m, off). Default 10m for off-screen
     /// runs without a lifeline; never for headed windows (Gabe owns those).
     pub idle_exit: Option<std::time::Duration>,
+    /// `--cookie-cap-days=N` (default 7, `0` = off): the longest a cookie may
+    /// live on a site you haven't kept (tracking design A1).
+    pub cookie_cap_days: u32,
+    /// `--keep-sites=a.com,b.org`: sites whose cookies keep their lifetime.
+    pub keep_sites: Vec<String>,
 }
 
 /// "2s", "10m", "1500ms", "0"/"off" -> duration (None = off).
@@ -95,6 +100,13 @@ impl Config {
             return Err(REMOVED_CDP_PORT.into());
         }
         let cdp_loopback = switch(cmd, "cdp-loopback").is_some();
+        let cookie_cap_days = match switch(cmd, "cookie-cap-days") {
+            Some(v) => v.parse().map_err(|_| format!("invalid --cookie-cap-days: {v}"))?,
+            None => 7,
+        };
+        let keep_sites = switch(cmd, "keep-sites")
+            .map(|v| v.split(',').map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
         let test_approval = match switch(cmd, "test-only-approval").as_deref() {
             None => None,
             Some("allow") => Some(true),
@@ -137,7 +149,7 @@ impl Config {
             .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
         let profile_dir = std::fs::canonicalize(&profile_dir)
             .map_err(|e| format!("cannot resolve profile dir {}: {e}", profile_dir.display()))?;
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites })
     }
 }
 

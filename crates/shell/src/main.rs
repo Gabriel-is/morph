@@ -16,6 +16,7 @@ mod app;
 mod approval;
 mod cdp_socket;
 mod config;
+mod cookies;
 mod loopback;
 mod platform;
 mod runtime;
@@ -52,6 +53,7 @@ fn main() {
     if let Some(fd) = config.lifeline_fd {
         config.lifeline_fd = Some(app::protect_lifeline(fd)); // before CEF spawns helpers
     }
+    cookies::configure(config.cookie_cap_days, config.keep_sites.clone());
 
     // CDP on a private unix socket, always on (docs/design/security.md, S2 +
     // bite 3). Default path <runtime dir>/<pid>.sock; --cdp-socket overrides.

@@ -208,6 +208,39 @@ impl Browser {
         out
     }
 
+    /// Tracking design A3 (bite T2): erase a site's cookies and every kind
+    /// of site storage together, so no copy is left to respawn an ID from.
+    /// Storage is cleared for the origin (http and https); cookies for the
+    /// host and its subdomains.
+    pub async fn forget_site(&self, site: &str) -> Result<Value> {
+        let url = if site.contains("://") { site.to_string() } else { format!("https://{site}") };
+        let rest = url.split("://").nth(1).unwrap_or_default();
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = authority.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(authority, |(h, _)| h).to_ascii_lowercase();
+        if host.is_empty() {
+            anyhow::bail!("not a site: {site}");
+        }
+        let all = self.page_call("Network.getAllCookies", json!({})).await?;
+        let mut erased = 0;
+        for c in all["cookies"].as_array().into_iter().flatten() {
+            let domain = c["domain"].as_str().unwrap_or_default().trim_start_matches('.').to_ascii_lowercase();
+            if domain == host || domain.ends_with(&format!(".{host}")) {
+                self.page_call(
+                    "Network.deleteCookies",
+                    json!({ "name": c["name"], "domain": c["domain"], "path": c["path"] }),
+                )
+                .await?;
+                erased += 1;
+            }
+        }
+        // Then all storage types (after counting cookies: this clears them too).
+        for scheme in ["http", "https"] {
+            let origin = format!("{scheme}://{authority}");
+            self.page_call("Storage.clearDataForOrigin", json!({ "origin": origin, "storageTypes": "all" })).await?;
+        }
+        Ok(json!({ "origin": format!("{}://{authority}", url.split("://").next().unwrap_or("https")), "host": host, "cookies": erased }))
+    }
+
     /// Text nodes (by backend id) that a sighted user can't see, from one
     /// `DOMSnapshot.captureSnapshot` (security design decision 4). If the
     /// capture fails, nothing is treated as hidden: the fence still applies.
