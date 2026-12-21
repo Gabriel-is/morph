@@ -2,7 +2,7 @@
 
 What Morph does about each way a site can re-identify a browser (design: [tracking.md](design/tracking.md)). Every row is backed by a test in `tests/e2e/19-tracking-*.test.js`. **Stock** is CEF 158 as Morph ships it today, before any Morph tracking protection.
 
-Last updated by tracking bite T1b, 2026-12-20. Status: A1 and A3 protections shipped; this is not yet a "no tracking" claim.
+Last updated by tracking bite T3, 2026-12-20. Status: A1 and A3 protections shipped; this is not yet a "no tracking" claim.
 
 | # | Technique | Stock CEF 158 | Morph | Test |
 |---|---|---|---|---|
@@ -11,6 +11,7 @@ Last updated by tracking bite T1b, 2026-12-20. Status: A1 and A3 protections shi
 | A3 | Third-party storage across sites | **Protected.** It's partitioned by top-level site. | Same | `A3 baseline` |
 | B1 | Canvas fingerprint | **Trackable.** It's identical on every read and on every site. | Planned T5: per-site, per-session farbling | `B1 positive control` |
 | B8 | WebRTC local IP | **Protected.** Host candidates are mDNS `.local` names. | Same; a VPN-mode option is planned in T6 | `B8 baseline` |
+| A5 | Link decoration: per-click IDs in URLs (`gclid`, `fbclid`, `msclkid`, `mc_eid`, `_hsenc`, `utm_*`, …) | **Trackable.** IDs arrive with the page. | **Stripped** from every page and frame navigation before the request leaves (about 45 names, from Brave's and Firefox's lists, plus `utm_*`). Other parameters and the fragment are kept. Subresource requests (`fetch`, images) aren't changed. | `23-link-params` |
 | A2 | Third-party cookies | Not tested yet: needs HTTPS fixtures (`SameSite=None; Secure`) | Planned T1 | — |
 | A4–A7, B2–B7, B9–B10, C | See the design | Not tested yet | T2–T8 | — |
 
