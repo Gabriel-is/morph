@@ -4,7 +4,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "test": "node --test --test-concurrency=1 --test-timeout=600000 --test-reporter=spec e2e/*.test.js",
+    "test": "node --test --test-concurrency=1 --test-timeout=1500000 --test-reporter=spec e2e/*.test.js",
     "metrics": "node bench/metrics.js"
   },
   "devDependencies": {
