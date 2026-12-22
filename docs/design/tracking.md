@@ -88,11 +88,50 @@ Fingerprinting reads stable traits and hashes them. There are two defences:
 - **T5:** farbling for canvas, WebGL and audio, with the seeds design (B1–B3), and the aggregate fingerprint test (B10).
 - **T6:** fonts (B4) + WebRTC options (B8).
 - **T7:** `tracking_report` + the published claim wording.
-- **T8, Lab:** CNAME uncloaking (A7), HSTS/favicon over HTTPS (A4), public-suite runs.
+- **T8, Lab:** CNAME uncloaking (A7, now in H5), HSTS/favicon over HTTPS (A4), public-suite runs.
+- **H1–H5:** hard-blocked tracking; see the next section. H1 and H4 come before T4.
 
 Farbling lives in the renderer (Blink). Without patching Chromium it means **injected main-world shims** at document start in every frame and worker. Shims are detectable (a "lying" fingerprint is itself a signal, discussed below), and Brave does this inside Blink. Spike question for T5: is the shim approach good enough, or does Morph need a Chromium patch set? A patch set is a big step: Morph builds on CEF's binaries today.
 
-## Decisions for Gabe
+## Tracking is off, and turning it on is deliberately hard (Gabe, 2026-12-22)
+The trigger: a study by OpenDingo, reported by Cybernews on 2026-12-21 (https://cybernews.com/security/websites-ignore-reject-all-cookie-button-study/). It tested 9,260 EU sites that have a "Reject all" button:
+- 42% (3,877) kept loading well-known trackers after the click.
+- On 3,747 of those, the trackers had loaded before the person could choose, so the click changed nothing.
+- 206 sites told Google the person had *agreed*.
+
+The most common trackers were Google advertising (3,706 sites) and Google Analytics (2,791), then Meta Pixel (1,264). Microsoft Clarity, LinkedIn Insight, Microsoft Ads, HubSpot, Amazon Ads, TikTok Pixel, Criteo, Comscore and Adobe Analytics loaded on hundreds each. Across 40,215 sites, 49.5% loaded a known tracker before any consent. The study counted only well-known services, so the real figure is higher.
+
+**Principle.** Morph never relies on a site's consent banner. Known trackers are blocked by the browser whatever the banner says, before the page runs and whether or not the person clicks anything. Tracking happens only if the person goes out of their way to allow it, one site at a time. Allowing it is meant to be annoying.
+
+**Gap today:** tracker blocking is **off by default**. It runs only with `--adblock-lists=<dir>`, and the lists are fetched by hand (`scripts/fetch-filters.sh`). A stock launch loads Google Analytics and Meta Pixel freely. Closing this comes first.
+
+Bites (each with its own test and a positive control):
+- **H1, blocking on by default.**
+  - Ship EasyPrivacy + EasyList in the bundle and load them with no flags.
+  - Add Morph's own **floor list**: the hosts of every vendor named above (Google Analytics, Google Tag Manager, Google Ads/DoubleClick, Meta Pixel, Microsoft Clarity/Ads, LinkedIn Insight, HubSpot, Amazon Ads, TikTok Pixel, Criteo, Comscore, Adobe Analytics).
+  - The floor list is compiled in, so a missing or corrupt list folder can never turn blocking off.
+  - Lists update in the background, never at the cost of the floor.
+  - Test: a fixture with a "Reject all" banner that loads all these vendors before and after the click. None of their requests reaches the server, in both phases. The positive control is a stock CEF launch, where they all arrive.
+- **H2, consent signals.** Send `Sec-GPC: 1` and expose `navigator.globalPrivacyControl = true`, which is legally binding in some US states. These are signals only; H1 does the blocking. Morph never answers a consent framework (TCF, Google Consent Mode) with "granted".
+  - Test: the header and the property are present, and the stock control has neither.
+- **H3, banner auto-reject.** This is for comfort, not protection.
+  - Hide or auto-reject common consent banners (port Consent-O-Matic-style rules, MIT).
+  - Record a site that sets Consent Mode to "granted" after a reject (the 206-site case). `tracking_report` names it.
+- **H4, the deliberately annoying exception.**
+  - There is no global "allow tracking" switch.
+  - Exceptions are per site, made by the person in the window. They must type the site's name, and the exception lasts for that session only (at most 24 h).
+  - While one is on, a persistent bar stays in the window.
+  - It can't be granted by a page, an agent, the MCP bridge, a URL or a config file.
+  - Flags that weaken protection (`--cookie-cap-days=0`, a missing list) print a warning every launch.
+  - The agents decision (a per-site off switch) uses this same path, so an agent can ask but never flip it.
+  - Test: the bridge and a page each try to grant an exception and fail. A typed exception expires.
+- **H5, first-party disguises.** These are trackers served from the site's own domain: CNAME uncloaking (A7, from T8, moved earlier) plus path rules for proxied tag managers.
+  - Server-side tracking (the site forwarding data from its own servers) can't be blocked by any browser. The published matrix says so.
+
+Order: H1 → H4 → H2 → H3 → H5. H1 and H4 come before T4 (fingerprinting).
+
+**Open, for Gabe:** this principle conflicts with decision 2 below, where signing in with "keep me signed in" keeps a site automatically. See the question raised on 2026-12-21.
+
 1. **Claim wording:** the proposed sentence, or another?
 2. **Cookie cap:** 7 days, 1 day, or session-only for sites you haven't kept? And does signing in keep a site automatically, or only an explicit "keep"?
 3. **Fingerprinting:** farble + uniform (proposed), uniform only (Tor-like, weaker unless widespread), or off?
