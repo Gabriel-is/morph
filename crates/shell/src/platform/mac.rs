@@ -104,8 +104,29 @@ pub(super) fn prepare_surface_impl(surface: Surface) {
 /// Security S1: "<label> wants to control Morph. Allow?" as a native alert
 /// on the main (CEF UI) thread. Returns None if nobody answers in `timeout`.
 pub fn ask_allow(label: &str, timeout: std::time::Duration) -> Option<bool> {
+    ask(
+        &format!("{label} wants to control Morph."),
+        "It will be able to read every page and act as you: click, type, and use your logged-in sites. \
+         \"Allow\" is remembered for this program.",
+        "Allow",
+        "Don't Allow",
+        false,
+        timeout,
+    )
+}
+
+/// A native two-button alert on the main (CEF UI) thread: Some(true) for
+/// `yes`, Some(false) for `no`, None if nobody answers in `timeout`.
+/// Call from any thread but the UI thread.
+///
+/// `sheet`: show it attached to the front Morph window, without blocking
+/// the browser (pages and agents keep running while the person decides).
+/// No window means no answer. Otherwise it's app-modal, which stops the UI
+/// thread until answered (fine before anything runs, as for S1).
+pub fn ask(message: &str, info: &str, yes: &str, no: &str, sheet: bool, timeout: std::time::Duration) -> Option<bool> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut task = ask::AskTask::new(label.to_string(), std::sync::Arc::new(std::sync::Mutex::new(Some(tx))));
+    let text = [message, info, yes, no].map(str::to_string);
+    let mut task = ask::AskTask::new(text, sheet, std::sync::Arc::new(std::sync::Mutex::new(Some(tx))));
     cef::post_task(cef::ThreadId::UI, Some(&mut task));
     rx.recv_timeout(timeout).ok()
 }
@@ -117,7 +138,9 @@ use objc2_app_kit::NSApp;
 
 wrap_task! {
     pub struct AskTask {
-        label: String,
+        // Message, informative text, yes button, no button.
+        text: [String; 4],
+        sheet: bool,
         reply: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>>>,
     }
 
@@ -126,19 +149,31 @@ wrap_task! {
             use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
             use objc2_foundation::NSString;
             let Some(mtm) = MainThreadMarker::new() else { return };
+            let [message, info, yes, no] = &self.text;
             let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str(&format!("{} wants to control Morph.", self.label)));
-            alert.setInformativeText(&NSString::from_str(
-                "It will be able to read every page and act as you: click, type, and use your logged-in sites. \
-                 \"Allow\" is remembered for this program.",
-            ));
-            alert.addButtonWithTitle(&NSString::from_str("Allow"));
-            alert.addButtonWithTitle(&NSString::from_str("Don't Allow"));
+            alert.setMessageText(&NSString::from_str(message));
+            alert.setInformativeText(&NSString::from_str(info));
+            alert.addButtonWithTitle(&NSString::from_str(yes));
+            alert.addButtonWithTitle(&NSString::from_str(no));
+            if self.sheet {
+                let app = NSApp(mtm);
+                let Some(window) = app.keyWindow().or_else(|| app.mainWindow()).or_else(|| app.windows().firstObject()) else {
+                    return; // no window: the reply is dropped, so no answer
+                };
+                let reply = self.reply.clone();
+                let done = block2::RcBlock::new(move |code: objc2_app_kit::NSModalResponse| {
+                    if let Some(tx) = reply.lock().unwrap().take() {
+                        let _ = tx.send(code == NSAlertFirstButtonReturn);
+                    }
+                });
+                alert.beginSheetModalForWindow_completionHandler(&window, Some(&done));
+                return;
+            }
             #[allow(deprecated)]
             NSApp(mtm).activateIgnoringOtherApps(true);
-            let allowed = alert.runModal() == NSAlertFirstButtonReturn;
+            let answer = alert.runModal() == NSAlertFirstButtonReturn;
             if let Some(tx) = self.reply.lock().unwrap().take() {
-                let _ = tx.send(allowed);
+                let _ = tx.send(answer);
             }
         }
     }

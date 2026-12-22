@@ -12,13 +12,16 @@
 //! therefore carry its original expiry for at most one sweep interval.
 //! The first sweep runs at startup, so a crash can't leave one uncapped.
 //!
-//! **Signing in keeps a site** (bite T1b, decision 2): a top-level form
-//! submit, made with a user gesture, whose body has a password field and a
-//! ticked "keep me signed in" box adds the site (its registrable domain) to
-//! `<profile>/morph-kept-sites.json`. Forms only send a checkbox when it's
-//! ticked, so that box is the user's own choice. Sign-ins done by script
-//! (`fetch`, most single-page apps) aren't seen: keep those with
-//! `--keep-sites`.
+//! **Signing in asks to keep a site** (bite T1b; Gabe, 2026-12-22: only an
+//! explicit "keep" keeps a site). A top-level form submit, made with a user
+//! gesture to the page's own site, whose body has a filled password field,
+//! makes Morph ask in the window: "Keep me signed in on <site>?". Only
+//! "Keep me signed in" adds the site (its registrable domain) to
+//! `<profile>/morph-kept-sites.json`. A page script can trigger the question
+//! but can't answer it. "Not now" or no answer is remembered until Morph
+//! quits, so a site asks at most once per run. Off-screen (agent) instances
+//! have no window, so they never keep a site this way: use `--keep-sites`.
+//! Sign-ins done by script (`fetch`, most single-page apps) aren't seen.
 
 use cef::*;
 use std::sync::{Mutex, OnceLock};
@@ -36,12 +39,30 @@ struct Settings {
     learned: Mutex<Vec<String>>,
     /// Where learned sites are saved, so they stay kept across runs.
     file: std::path::PathBuf,
+    ask: Ask,
+    /// Sites already asked about this run (whatever the answer).
+    asked: Mutex<Vec<String>>,
 }
+
+/// Who answers "Keep me signed in?".
+#[derive(Clone, Copy, Debug)]
+pub enum Ask {
+    /// The person, in a native dialog (headed windows).
+    Window,
+    /// Nobody: off-screen instances never keep a site from a sign-in.
+    Nobody,
+    /// `--test-only-keep-answer`: keep (true) or not now (false).
+    Test(bool),
+}
+
+/// How long the question waits. The sheet doesn't block anything, so it can
+/// wait for the person for as long as Morph runs.
+const ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
 static STARTED: Mutex<bool> = Mutex::new(false);
 
-pub fn configure(cap_days: u32, mut keep: Vec<String>, profile: &std::path::Path) {
+pub fn configure(cap_days: u32, mut keep: Vec<String>, profile: &std::path::Path, ask: Ask) {
     let file = profile.join("morph-kept-sites.json");
     let learned: Vec<String> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     for k in &learned {
@@ -55,7 +76,7 @@ pub fn configure(cap_days: u32, mut keep: Vec<String>, profile: &std::path::Path
     } else {
         eprintln!("morph: cookie cap off");
     }
-    let _ = SETTINGS.set(Settings { cap_days, keep: Mutex::new(keep), learned: Mutex::new(learned), file });
+    let _ = SETTINGS.set(Settings { cap_days, keep: Mutex::new(keep), learned: Mutex::new(learned), file, ask, asked: Mutex::new(Vec::new()) });
 }
 
 /// Start the sweep (once). Called on the UI thread after the first browser.
@@ -180,16 +201,56 @@ pub fn on_main_frame_request(request: &mut Request) {
     }
     let Some(body) = post_body(request) else { return };
     let content_type = CefString::from(&request.header_by_name(Some(&CefString::from("Content-Type")))).to_string();
-    if !keeps_sign_in(&content_type, &body) {
+    if !signs_in(&content_type, &body) {
         return;
     }
     let Some(site) = site_of(&url) else { return };
+    if kept(&site, &s.keep.lock().unwrap()) {
+        return;
+    }
+    {
+        let mut asked = s.asked.lock().unwrap();
+        if asked.contains(&site) {
+            return;
+        }
+        asked.push(site.clone());
+    }
+    // Never block the IO thread: the dialog waits on its own thread.
+    std::thread::spawn(move || ask_to_keep(site));
+}
+
+fn ask_to_keep(site: String) {
+    let Some(s) = SETTINGS.get() else { return };
+    let answer = match s.ask {
+        Ask::Test(a) => Some(a),
+        Ask::Nobody => {
+            eprintln!("morph: signed in to {site}; not kept (no window to ask in; use --keep-sites)");
+            return;
+        }
+        Ask::Window => crate::platform::ask(
+            &format!("Keep me signed in on {site}?"),
+            &format!(
+                "Morph deletes every site's cookies after {} days, so sites can't follow you with long-lived IDs. \
+                 If you keep {site}, its cookies last as long as it sets them (up to 400 days), \
+                 and that includes any tracking IDs it stores in them.",
+                s.cap_days
+            ),
+            "Keep me signed in",
+            "Not now",
+            true,
+            ASK_TIMEOUT,
+        ),
+    };
+    if answer != Some(true) {
+        eprintln!("morph: not keeping {site} (you chose \"Not now\")");
+        return;
+    }
     let mut keep = s.keep.lock().unwrap();
     if kept(&site, &keep) {
         return;
     }
     keep.push(site.clone());
-    eprintln!("morph: keeping {site}'s cookies (you signed in with \"keep me signed in\")");
+    eprintln!("morph: keeping {site}'s cookies (you chose \"Keep me signed in\")");
     let mut learned = s.learned.lock().unwrap();
     learned.push(site);
     let tmp = s.file.with_extension("json.tmp");
@@ -289,41 +350,33 @@ fn decode(s: &str) -> String {
 
 /// A sign-in that asked to stay signed in: a non-empty password-like field
 /// and a truthy remember-me-like field.
-pub fn keeps_sign_in(content_type: &str, body: &[u8]) -> bool {
+/// A sign-in: the body has a filled password field.
+pub fn signs_in(content_type: &str, body: &[u8]) -> bool {
     let f = fields(content_type, body);
     let norm = |k: &str| k.to_ascii_lowercase().replace(['_', '-', '.', ' ', '[', ']'], "");
-    let password = f.iter().any(|(k, v)| {
+    f.iter().any(|(k, v)| {
         let k = norm(k);
         !v.is_empty() && (k.contains("password") || k.contains("passwd") || k == "pass" || k == "pwd" || k.ends_with("pwd"))
-    });
-    let remember = f.iter().any(|(k, v)| {
-        let k = norm(k);
-        let truthy = !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "off" | "no");
-        truthy
-            && ["remember", "keepme", "keepsignedin", "keeploggedin", "staysignedin", "staylogged", "persist", "trustdevice", "trustthisdevice"]
-                .iter()
-                .any(|w| k.contains(w))
-    });
-    password && remember
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{kept, keeps_sign_in, site_of};
+    use super::{kept, signs_in, site_of};
 
     #[test]
-    fn sign_in_needs_password_and_remember() {
+    fn sign_in_needs_a_filled_password() {
         let form = "application/x-www-form-urlencoded";
-        assert!(keeps_sign_in(form, b"email=a%40b.c&password=hunter2&remember_me=on"));
-        assert!(keeps_sign_in(form, b"user=a&pwd=x&keepMeSignedIn=1"));
-        assert!(!keeps_sign_in(form, "x=%é&password=p".as_bytes()), "no panic on odd escapes");
-        assert!(!keeps_sign_in(form, b"email=a&password=hunter2"), "no remember box");
-        assert!(!keeps_sign_in(form, b"email=a&password=&remember=on"), "empty password");
-        assert!(!keeps_sign_in(form, b"q=remember+password&remember=0"));
-        assert!(keeps_sign_in("application/json", br#"{"username":"a","password":"x","rememberMe":true}"#));
-        assert!(!keeps_sign_in("application/json", br#"{"password":"x","rememberMe":false}"#));
-        let mp = b"--B\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nx\r\n--B\r\nContent-Disposition: form-data; name=\"stay_signed_in\"\r\n\r\non\r\n--B--\r\n";
-        assert!(keeps_sign_in("multipart/form-data; boundary=B", mp));
+        assert!(signs_in(form, b"email=a%40b.c&password=hunter2&remember_me=on"));
+        assert!(signs_in(form, b"email=a&password=hunter2"), "the remember box no longer matters");
+        assert!(signs_in(form, b"user=a&pwd=x"));
+        assert!(!signs_in(form, "x=%é&password=".as_bytes()), "no panic on odd escapes");
+        assert!(!signs_in(form, b"email=a&password=&remember=on"), "empty password");
+        assert!(!signs_in(form, b"q=remember+password"));
+        assert!(signs_in("application/json", br#"{"username":"a","password":"x"}"#));
+        assert!(!signs_in("application/json", br#"{"password":""}"#));
+        let mp = b"--B\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nx\r\n--B--\r\n";
+        assert!(signs_in("multipart/form-data; boundary=B", mp));
     }
 
     #[test]

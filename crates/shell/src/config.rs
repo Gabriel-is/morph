@@ -47,6 +47,9 @@ pub struct Config {
     pub cookie_cap_days: u32,
     /// `--keep-sites=a.com,b.org`: sites whose cookies keep their lifetime.
     pub keep_sites: Vec<String>,
+    /// `--test-only-keep-answer=keep|not-now`: answer "Keep me signed in?"
+    /// automatically (an off-screen Morph has no window to ask in).
+    pub test_keep_answer: Option<bool>,
 }
 
 /// "2s", "10m", "1500ms", "0"/"off" -> duration (None = off).
@@ -113,6 +116,12 @@ impl Config {
             Some("deny") => Some(false),
             Some(v) => return Err(format!("invalid --test-only-approval: {v} (allow or deny)")),
         };
+        let test_keep_answer = match switch(cmd, "test-only-keep-answer").as_deref() {
+            None => None,
+            Some("keep") => Some(true),
+            Some("not-now") => Some(false),
+            Some(v) => return Err(format!("invalid --test-only-keep-answer: {v} (keep or not-now)")),
+        };
         let surface = if switch(cmd, "headed").is_some() {
             Surface::Native
         } else {
@@ -149,7 +158,7 @@ impl Config {
             .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
         let profile_dir = std::fs::canonicalize(&profile_dir)
             .map_err(|e| format!("cannot resolve profile dir {}: {e}", profile_dir.display()))?;
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 

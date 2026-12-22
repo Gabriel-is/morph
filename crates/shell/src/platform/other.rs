@@ -13,3 +13,8 @@ pub(super) fn prepare_surface_impl(_surface: Surface) {}
 pub fn ask_allow(_label: &str, _timeout: std::time::Duration) -> Option<bool> {
     None
 }
+
+/// No native prompt yet: no answer.
+pub fn ask(_message: &str, _info: &str, _yes: &str, _no: &str, _sheet: bool, _timeout: std::time::Duration) -> Option<bool> {
+    None
+}
