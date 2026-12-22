@@ -130,8 +130,11 @@ Bites (each with its own test and a positive control):
 
 Order: H1 → H4 → H2 → H3 → H5. H1 and H4 come before T4 (fingerprinting).
 
-**Open, for Gabe:** this principle conflicts with decision 2 below, where signing in with "keep me signed in" keeps a site automatically. See the question raised on 2026-12-21.
+**Open, for Gabe:** this principle conflicts with decision 2 in "Decisions (Gabe, 2026-12-18)" below, where signing in with "keep me signed in" keeps a site automatically. See the question raised on 2026-12-21. H4 also makes decision 4's per-site off switch for agents last one session (at most 24 h).
 
+H1 is more than half a day of work; split it when it's picked up (lists in the bundle, then the floor list, then background updates).
+
+## Decisions for Gabe (asked 2026-12-18; answered below)
 1. **Claim wording:** the proposed sentence, or another?
 2. **Cookie cap:** 7 days, 1 day, or session-only for sites you haven't kept? And does signing in keep a site automatically, or only an explicit "keep"?
 3. **Fingerprinting:** farble + uniform (proposed), uniform only (Tor-like, weaker unless widespread), or off?
