@@ -71,3 +71,15 @@ test('a missing lists folder logs a warning and runs unblocked', async (t) => {
   t.after(() => morph.close());
   assert.match(morph.log(), /morph: adblock disabled: /);
 });
+
+test('a tracking-decorated ad iframe stays blocked (link stripping runs first)', async (t) => {
+  const { seen } = await load(t, { adblock: true, page: 'adblock-decorated.html' });
+  assert.ok(seen('www.morph.test', '/adblock-decorated.html'), 'page loads');
+  assert.ok(!seen('www.morph.test', '/ads/frame.html'), 'decorated ad iframe must still be blocked');
+});
+
+test('control: without blocking, the same iframe loads, stripped of its gclid', async (t) => {
+  const { site } = await load(t, { adblock: false, page: 'adblock-decorated.html' });
+  for (let i = 0; i < 60 && !site.requests.some((r) => r.path === '/ads/frame.html'); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(site.requests.filter((r) => r.path === '/ads/frame.html').map((r) => r.query), ['']);
+});

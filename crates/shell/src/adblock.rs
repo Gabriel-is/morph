@@ -155,14 +155,14 @@ wrap_resource_request_handler! {
             // Link decoration (tracking design A5): pages and frames load
             // without per-click tracking IDs. Setting the URL here makes
             // Chromium redirect internally, so the address bar and page agree.
+            let mut url = CefString::from(&request.url()).to_string();
             if kind == ResourceType::MAIN_FRAME || kind == ResourceType::SUB_FRAME {
-                let url = CefString::from(&request.url()).to_string();
                 if let Some(clean) = crate::linkparams::strip(&url) {
                     request.set_url(Some(&CefString::from(clean.as_str())));
-                    return ReturnValue::CONTINUE;
+                    // Still checked below: a decorated ad frame stays blocked.
+                    url = clean;
                 }
             }
-            let url = CefString::from(&request.url()).to_string();
             // The frame's URL decides first- vs third-party. Requests with no
             // frame (service workers) fall back to the referrer.
             let source = frame

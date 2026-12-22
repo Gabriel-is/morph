@@ -27,7 +27,7 @@ test('a decorated start URL loads without its tracking parameters', async (t) =>
 
 test('clicking a decorated link, and a decorated iframe, arrive clean', async (t) => {
   const { site, mcp } = await setup(t, (s) => s.url('tracking/links.html'));
-  await wait(300);
+  for (let i = 0; i < 60 && !seen(site, '/hello.html').length; i++) await wait(50);
   assert.deepEqual(seen(site, '/hello.html'), ['?v=2'], 'iframe');
   const s = (await mcp.tool('snapshot')).snapshot;
   await mcp.tool('click', { ref: ref(s, /link "Go to second"/) });
