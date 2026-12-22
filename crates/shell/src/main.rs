@@ -16,6 +16,7 @@ mod app;
 mod approval;
 mod cdp_socket;
 mod config;
+mod linkparams;
 mod cookies;
 mod loopback;
 mod platform;

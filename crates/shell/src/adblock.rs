@@ -148,10 +148,21 @@ wrap_resource_request_handler! {
             _callback: Option<&mut Callback>,
         ) -> ReturnValue {
             let Some(request) = request else { return ReturnValue::CONTINUE };
-            if request.resource_type() == ResourceType::MAIN_FRAME {
+            let kind = request.resource_type();
+            if kind == ResourceType::MAIN_FRAME {
                 crate::cookies::on_main_frame_request(request);
             }
-            let url = CefString::from(&request.url()).to_string();
+            // Link decoration (tracking design A5): pages and frames load
+            // without per-click tracking IDs. Setting the URL here makes
+            // Chromium redirect internally, so the address bar and page agree.
+            let mut url = CefString::from(&request.url()).to_string();
+            if kind == ResourceType::MAIN_FRAME || kind == ResourceType::SUB_FRAME {
+                if let Some(clean) = crate::linkparams::strip(&url) {
+                    request.set_url(Some(&CefString::from(clean.as_str())));
+                    // Still checked below: a decorated ad frame stays blocked.
+                    url = clean;
+                }
+            }
             // The frame's URL decides first- vs third-party. Requests with no
             // frame (service workers) fall back to the referrer.
             let source = frame
