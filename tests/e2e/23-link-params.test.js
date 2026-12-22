@@ -21,6 +21,7 @@ async function setup(t, url) {
 
 test('a decorated start URL loads without its tracking parameters', async (t) => {
   const { site, mcp } = await setup(t, (s) => s.url('hello.html?utm_source=news&fbclid=ABC&id=7'));
+  for (let i = 0; i < 60 && !seen(site, '/hello.html').length; i++) await wait(50);
   assert.deepEqual(seen(site, '/hello.html'), ['?id=7']);
   assert.equal((await mcp.tool('get_url')).url, site.url('hello.html?id=7'));
 });
@@ -46,4 +47,11 @@ test('control: a fetch keeps its parameters, so the server would see them', asyn
   const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === site.url('hello.html'));
   await page.evaluate(() => fetch('/second.html?fbclid=XHR'));
   assert.deepEqual(seen(site, '/second.html'), ['?fbclid=XHR']);
+});
+
+test('a redirect to a decorated landing page arrives clean (the usual ad-click path)', async (t) => {
+  const { site, mcp } = await setup(t, (s) => s.url(`__redirect?to=${encodeURIComponent('/hello.html?gclid=REDIR&id=9')}`));
+  for (let i = 0; i < 60 && !seen(site, '/hello.html').length; i++) await wait(50);
+  assert.deepEqual(seen(site, '/hello.html'), ['?id=9']);
+  assert.equal((await mcp.tool('get_url')).url, site.url('hello.html?id=9'));
 });

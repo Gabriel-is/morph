@@ -58,6 +58,12 @@ export async function serveFixtures() {
       });
       return;
     }
+    // /__redirect?to=<url>: a 302 to that URL (like an ad click redirector).
+    if (url.pathname === '/__redirect') {
+      res.writeHead(302, { location: url.searchParams.get('to') || '/' });
+      res.end();
+      return;
+    }
     // /__cookie?c=<Set-Cookie value>: a response that sets a cookie by header.
     if (url.pathname === '/__cookie') {
       res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': url.searchParams.get('c') || '' });
