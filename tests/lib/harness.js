@@ -102,6 +102,13 @@ export async function serveFixtures({ tls = false } = {}) {
     res.end(readFileSync(file));
   };
   const server = tls ? createTlsServer(selfSigned(), listener) : createServer(listener);
+  // WebSocket handshakes are recorded (`ws: true`), then dropped.
+  server.on('upgrade', (req, socket) => {
+    const url = new URL(req.url, 'http://x');
+    requests.push({ host: (req.headers.host || '').split(':')[0], path: url.pathname, query: url.search, ws: true });
+    socket.on('error', () => {});
+    socket.end();
+  });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http${tls ? 's' : ''}://127.0.0.1:${server.address().port}`;
   const port = server.address().port;
@@ -146,7 +153,10 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
     if (proc.exitCode !== null) throw new Error(`morph exited early (${proc.exitCode}):\n${log}`);
     if (log.includes('CDP on unix socket')) break;
     if (Date.now() > deadline) {
+      const gone = new Promise((r) => proc.once('exit', r));
       proc.kill('SIGKILL');
+      await gone;
+      if (profile && !keep) rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       throw new Error(`CDP never came up on ${socketPath}:\n${log}`);
     }
     await new Promise((r) => setTimeout(r, 200));

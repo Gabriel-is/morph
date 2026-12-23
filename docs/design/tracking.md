@@ -103,7 +103,7 @@ The most common trackers were Google advertising (3,706 sites) and Google Analyt
 
 **Principle.** Morph never relies on a site's consent banner. Known trackers are blocked by the browser whatever the banner says, before the page runs and whether or not the person clicks anything. Tracking happens only if the person goes out of their way to allow it, one site at a time. Allowing it is meant to be annoying.
 
-**Status 2026-12-23:** H1 parts 1 and 2 are in. With no flags, Morph blocks the floor list below (compiled in) plus EasyList and EasyPrivacy, about 140,000 rules, compiled into the app bundle. The bundler does the compiling (`crates/bundle/src/filters.rs`), so loading takes about 5 ms instead of 440 ms. Still to do: updating the lists in the background. Until then they're as old as the build.
+**Status 2026-12-23:** H1 parts 1 and 2 are in. With no flags, Morph blocks the floor list below (compiled in) plus EasyList and EasyPrivacy, about 140,000 rules, compiled into the app bundle. The bundler does the compiling (`crates/bundle/src/filters.rs`), so loading takes about 5 ms instead of 440 ms. Still to do: updating the lists in the background. Until then they're as old as the last `scripts/fetch-filters.sh`; the bundler warns after 7 days.
 
 Bites (each with its own test and a positive control):
 - **H1, blocking on by default.**
@@ -132,7 +132,10 @@ Bites (each with its own test and a positive control):
 
 - **H6, Morph's own calls home.** Found while testing H1: with no page asking, every launch contacts `www.google.com/async/folae` and `update.googleapis.com/service/update2/json` (measured for 45 s, off-screen and headed). A page-level blocker can't see these, because the browser makes them. Turn them off, then add a test that a fresh launch on a local page contacts nothing but that page.
 
-- **H7, WebSockets.** CEF's request hook never sees a `wss://` connection, so a page can open one to a blocked tracker (found by the review of H1). Find a hook that covers it, and test it.
+- **H7, WebSockets (done, one gap left).** CEF's request hook never sees a `wss://` connection. Chromium's rule engine for extensions does, so the bundle carries a small extension with rules and no code: block WebSockets to about 99,000 tracker hosts, taken from the same lists with their exceptions (`crates/bundle/src/websockets.rs`). Chromium writes into an extension's folder, so Morph runs it from a copy in the profile, never from inside the app.
+  - Tried first: CDP `Network.setBlockedURLs` and `Fetch` don't stop WebSockets.
+  - Left open: shared and service workers. Chromium doesn't apply extension rules to sockets that belong to no page. Refusing to resolve the hosts (`--host-resolver-rules`) should stop them too, but some of those hosts are click-throughs (a Google search ad goes via `googleadservices.com`), so your own click would fail.
+  - The extension follows the bundled lists even when `--adblock-lists` replaces them.
 
 Order: H1 → H7 → H4 → H2 → H6 → H3 → H5. H1 and H4 come before T4 (fingerprinting).
 

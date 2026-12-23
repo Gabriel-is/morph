@@ -3,3 +3,5 @@
 fetch(`https://www.google-analytics.com/g/collect${location.search}`, { mode: 'no-cors' })
   .catch(() => {})
   .finally(() => fetch(`/content/main.js${location.search}`));
+new WebSocket(`wss://www.google-analytics.com/live${location.search}`);
+new WebSocket(`wss://${location.hostname}/live${location.search}`);

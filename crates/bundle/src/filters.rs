@@ -18,32 +18,47 @@ fn header<'a>(text: &'a str, key: &str) -> &'a str {
         .trim()
 }
 
-/// Write `filters.dat`, `VERSION.txt` and `NOTICE.txt` to `out`. Without
-/// downloaded lists the bundle still blocks, with the built-in list only.
-pub fn bundle(lists: &Path, out: &Path) -> anyhow::Result<()> {
-    if out.exists() {
-        std::fs::remove_dir_all(out)?;
-    }
+/// The downloaded lists' text, or None (with a warning) if they're missing.
+pub fn read(lists: &Path) -> anyhow::Result<Option<Vec<String>>> {
     if LISTS.iter().any(|n| !lists.join(format!("{n}.txt")).is_file()) {
         eprintln!(
             "WARNING: no filter lists in {}; this bundle blocks only the built-in trackers. Run ./scripts/fetch-filters.sh first.",
             lists.display()
         );
-        return Ok(());
+        return Ok(None);
     }
+    let mut texts = Vec::new();
+    for name in LISTS {
+        let text = std::fs::read_to_string(lists.join(format!("{name}.txt")))?;
+        // A captive portal or error page would otherwise ship as an empty list.
+        anyhow::ensure!(text.starts_with("[Adblock Plus") && text.lines().count() > 1000, "{name}.txt doesn't look like a filter list");
+        let file = lists.join(format!("{name}.txt"));
+        let days = std::fs::metadata(&file)?.modified()?.elapsed().map_or(0, |d| d.as_secs() / 86_400);
+        if days > 7 {
+            eprintln!("WARNING: {} is {days} days old. Run ./scripts/fetch-filters.sh to update it.", file.display());
+        }
+        texts.push(text);
+    }
+    Ok(Some(texts))
+}
+
+/// Write `filters.dat`, `VERSION.txt` and `NOTICE.txt` to `out`. Without
+/// downloaded lists the bundle still blocks, with the built-in list only.
+pub fn bundle(lists: Option<&[String]>, out: &Path) -> anyhow::Result<()> {
+    if out.exists() {
+        std::fs::remove_dir_all(out)?;
+    }
+    let Some(lists) = lists else { return Ok(()) };
     let mut set = FilterSet::new(false);
     let mut versions = Vec::new();
     let mut sources = String::new();
-    for name in LISTS {
-        let text = std::fs::read_to_string(lists.join(format!("{name}.txt")))?;
-        let (title, version, commit) = (header(&text, "Title"), header(&text, "Version"), header(&text, "Commit"));
-        // A captive portal or error page would otherwise ship as an empty list.
-        anyhow::ensure!(text.starts_with("[Adblock Plus") && text.lines().count() > 1000, "{name}.txt doesn't look like a filter list");
+    for (name, text) in LISTS.iter().zip(lists) {
+        let (title, version, commit) = (header(text, "Title"), header(text, "Version"), header(text, "Commit"));
         versions.push(format!("{title} {version}"));
         sources.push_str(&format!(
             "{title}, version {version}\n  List:   https://easylist.to/easylist/{name}.txt\n  Source: https://github.com/easylist/easylist/tree/{commit}\n\n"
         ));
-        set.add_filter_list(text, ParseOptions::default());
+        set.add_filter_list(text.clone(), ParseOptions::default());
     }
     std::fs::create_dir_all(out)?;
     std::fs::write(out.join("filters.dat"), Engine::new_with_filter_set(set).serialize())?;

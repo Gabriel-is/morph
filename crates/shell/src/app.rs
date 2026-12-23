@@ -5,7 +5,7 @@ use cef::*;
 use std::cell::RefCell;
 
 /// Switches applied to every Chromium process.
-fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine) {
+fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, profile: &std::path::Path) {
     let browser_process = process_type.is_none_or(|t| t.to_string().is_empty());
     if browser_process && crate::cdp_socket::pipe_ready() {
         // Browser-level CDP on fds 3/4, private to this process (cdp_socket.rs).
@@ -20,6 +20,28 @@ fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine) {
     ] {
         cmd.append_switch(Some(&CefString::from(name)));
     }
+    if browser_process && cmd.has_switch(Some(&CefString::from("test-only-no-tracker-blocking"))) == 0 {
+        load_websocket_blocking(cmd, profile);
+    }
+}
+
+/// Load the bundled WebSocket-blocking extension, next to any the caller asked for.
+fn load_websocket_blocking(cmd: &mut CommandLine, profile: &std::path::Path) {
+    let dir = match crate::adblock::websocket_extension(profile) {
+        Ok(d) => d,
+        Err(e) => {
+            log!("morph: WARNING: WebSocket connections to trackers are NOT blocked: {e}");
+            return;
+        }
+    };
+    let name = CefString::from("load-extension");
+    let mut value = dir.to_string_lossy().to_string();
+    let asked = CefString::from(&cmd.switch_value(Some(&name))).to_string();
+    if !asked.is_empty() {
+        value = format!("{asked},{value}");
+    }
+    cmd.append_switch_with_value(Some(&name), Some(&CefString::from(value.as_str())));
+    crate::adblock::check_websocket_extension(dir);
 }
 
 wrap_app! {
@@ -34,7 +56,7 @@ wrap_app! {
             command_line: Option<&mut CommandLine>,
         ) {
             if let Some(cmd) = command_line {
-                apply_switches(process_type, cmd);
+                apply_switches(process_type, cmd, &self.config.profile_dir);
             }
         }
 

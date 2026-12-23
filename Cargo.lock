@@ -963,6 +963,8 @@ dependencies = [
  "anyhow",
  "cef",
  "semver",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

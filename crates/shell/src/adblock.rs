@@ -48,13 +48,60 @@ pub fn init_floor() -> usize {
     count_rules(FLOOR_LIST)
 }
 
+/// The app bundle's resources folder.
+fn resources() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if cfg!(target_os = "macos") { Some(dir.parent()?.join("Resources")) } else { Some(dir.to_path_buf()) }
+}
+
+/// The bundled extension that blocks WebSockets to trackers, which CEF's
+/// request hook never sees (made by crates/bundle/src/websockets.rs).
+/// Chromium writes a compiled copy of the rules into an extension's folder,
+/// so it runs from a copy in the profile: writing into the app would break
+/// its signature, and Morph hangs at launch if it can't write there.
+pub fn websocket_extension(profile: &Path) -> Result<std::path::PathBuf, String> {
+    let from = resources().ok_or("no app folder")?.join("websocket-blocking");
+    let to = std::path::absolute(profile).map_err(|e| e.to_string())?.join("morph-websocket-blocking");
+    if to.to_string_lossy().contains(',') {
+        return Err(format!("{}: a profile path with a comma can't hold an extension", to.display()));
+    }
+    let fail = |p: &Path| { let p = p.display().to_string(); move |e: std::io::Error| format!("{p}: {e}") };
+    let files = ["manifest.json", "rules.json"];
+    let new: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(from.join(f)).map_err(fail(&from.join(f)))).collect::<Result<_, _>>()?;
+    // A kept profile usually has this version already, compiled rules and all.
+    if !files.iter().zip(&new).all(|(f, n)| std::fs::read(to.join(f)).is_ok_and(|old| old == *n)) {
+        if to.exists() {
+            std::fs::remove_dir_all(&to).map_err(fail(&to))?;
+        }
+        std::fs::create_dir_all(&to).map_err(fail(&to))?;
+        for (f, n) in files.iter().zip(&new) {
+            std::fs::write(to.join(f), n).map_err(fail(&to.join(f)))?;
+        }
+    }
+    // Prove we can write: Chromium must be able to.
+    let probe = to.join(".morph-write-test");
+    std::fs::write(&probe, "").map_err(fail(&probe))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(to)
+}
+
+/// Say so if Chromium didn't take the extension: it writes the compiled
+/// rules when it does.
+pub fn check_websocket_extension(dir: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        if !dir.join("_metadata/generated_indexed_rulesets").is_dir() {
+            log!("morph: WARNING: WebSocket connections to trackers are NOT blocked: Chromium didn't load the rules in {}", dir.display());
+        }
+    });
+}
+
 /// Load the lists compiled into the app bundle; returns their versions and
 /// the load time in ms. Errors leave only the floor.
 pub fn init_bundled() -> Result<(String, u128), String> {
     let started = std::time::Instant::now();
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("no app folder")?;
-    let dir = dir.join(if cfg!(target_os = "macos") { "../Resources/filters" } else { "filters" });
+    let dir = resources().ok_or("no app folder")?.join("filters");
     let file = dir.join("filters.dat");
     let data = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let mut engine = Engine::new_with_filter_set(FilterSet::new(false));
