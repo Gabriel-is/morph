@@ -334,6 +334,8 @@ fn read_pipe(from: File) {
 
 /// The socket, created under `early_path` but not yet accepting connections.
 static BOUND: Mutex<Option<socket2::Socket>> = Mutex::new(None);
+/// The socket at `PATH` is ours.
+static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Longest socket path we can take: the 104-byte limit, less the NUL and the
 /// `early_path` suffix.
@@ -347,6 +349,11 @@ fn early_path(path: &std::path::Path) -> PathBuf {
     p.into()
 }
 
+fn is_socket(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+}
+
 /// Create the socket for `path`. Call before CEF starts: the owner-only
 /// mode comes from the umask, which is process-wide, and a folder Chromium
 /// makes under it (0600, no `x`) is unusable for good. That cost profiles
@@ -354,13 +361,10 @@ fn early_path(path: &std::path::Path) -> PathBuf {
 pub fn configure(path: PathBuf) {
     let _ = PATH.set(path.clone());
     // Never chmod the parent: with --cdp-socket it may be a folder of yours.
-    // Replace only a stale *socket* at the path, never another file type.
+    // Whatever is at `path` itself stays until `start` can replace it.
     let early = early_path(&path);
-    for p in [&path, &early] {
-        use std::os::unix::fs::FileTypeExt;
-        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_socket()) {
-            let _ = std::fs::remove_file(p);
-        }
+    if is_socket(&early) {
+        let _ = std::fs::remove_file(&early);
     }
     // Bind under umask 0177 so the socket is 0600 from birth (no window).
     // SAFETY: umask only changes this process's file-creation mask.
@@ -391,16 +395,26 @@ pub fn start() {
     crate::loopback::start();
 
     let (Some(path), Some(socket)) = (PATH.get(), BOUND.lock().unwrap().take()) else { return };
-    // Never rename over a file that isn't ours (checked in `configure`, but
-    // --cdp-socket may be in a shared folder).
+    // With --cdp-socket the path may be in use: replace only a dead socket,
+    // never another Morph's or another kind of file.
+    if is_socket(path) && std::os::unix::net::UnixStream::connect(path).is_err() {
+        let _ = std::fs::remove_file(path);
+    }
     let ready = socket.listen(128).and_then(|()| {
         if std::fs::symlink_metadata(path).is_ok() {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already exists", path.display())));
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} is in use", path.display())));
         }
-        std::fs::rename(early_path(path), path)
+        std::fs::rename(early_path(path), path)?;
+        SERVING.store(true, Ordering::Relaxed);
+        Ok(())
     });
     if let Err(e) = ready {
         let _ = std::fs::remove_file(early_path(path));
+        // Don't advertise a socket that isn't ours: clients would find our
+        // token for someone else's Morph. The loopback still needs the file.
+        if !crate::loopback::enabled() {
+            crate::runtime::cleanup();
+        }
         log!("morph: cdp socket disabled: {e}");
         return;
     }
@@ -522,8 +536,13 @@ fn same_uid(stream: &UnixStream) -> bool {
 /// Remove the socket and discovery files on shutdown.
 pub fn cleanup() {
     if let Some(p) = PATH.get() {
-        let _ = std::fs::remove_file(p);
-        let _ = std::fs::remove_file(early_path(p));
+        // Only our own: if the path was in use, the socket there isn't ours.
+        if SERVING.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(p);
+        }
+        if BOUND.lock().is_ok_and(|b| b.is_some()) {
+            let _ = std::fs::remove_file(early_path(p));
+        }
     }
     crate::runtime::cleanup();
 }

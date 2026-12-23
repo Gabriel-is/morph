@@ -2,8 +2,9 @@
 // socket, with no TCP debugging port at all.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { statSync, readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createConnection } from 'node:net';
 import { launchMorph, serveFixtures, connectBridge, RUNTIME_DIR } from '../lib/harness.js';
@@ -104,4 +105,31 @@ test('several authenticated clients share Morph; ids are remapped per client', a
   await new Promise((r) => setTimeout(r, 1000));
   assert.ok(a.events.some((e) => e.sessionId === sessionId), 'A gets its own session events');
   assert.ok(!b.events.some((e) => e.sessionId === sessionId), 'B must not see A\'s session events');
+});
+
+test('a second Morph on the same --cdp-socket path leaves the first one alone', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'morph-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'morph.sock');
+  const args = { extraArgs: [`--cdp-socket=${path}`] };
+  const first = await launchMorph(args);
+  t.after(() => first.close());
+  assert.deepEqual(readdirSync(dir), ['morph.sock'], 'no temporary name left behind');
+  // The second one never serves, so the harness gives up waiting for it.
+  await assert.rejects(launchMorph({ ...args, timeoutMs: 4000 }), /cdp socket disabled: .*morph\.sock is in use/);
+  const mcp = await connectBridge(first);
+  t.after(() => mcp.close());
+  assert.equal((await mcp.tool('get_url')).url, 'about:blank', 'the first Morph still answers');
+});
+
+test('a dead socket left at the --cdp-socket path is replaced', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'morph-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'morph.sock');
+  // Bound, then its process is gone: the file stays and refuses connections.
+  spawnSync(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(path)}, () => process.kill(process.pid, 'SIGKILL'))`]);
+  assert.deepEqual(readdirSync(dir), ['morph.sock'], 'the dead socket is there');
+  const morph = await launchMorph({ extraArgs: [`--cdp-socket=${path}`] });
+  await morph.close();
+  assert.deepEqual(readdirSync(dir), [], 'removed on exit');
 });

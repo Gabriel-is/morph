@@ -111,6 +111,7 @@ fn main() {
             Ok(port) => Some(loopback::url(port)),
             Err(e) => {
                 log!("morph: {e}");
+                cdp_socket::cleanup();
                 std::process::exit(2);
             }
         }
@@ -119,6 +120,7 @@ fn main() {
     };
     if let Err(e) = runtime::publish(&run_dir, &socket_path, surface, &config.profile_dir, loopback.as_deref()) {
         log!("morph: {e}");
+        cdp_socket::cleanup();
         std::process::exit(2);
     }
 
@@ -177,6 +179,7 @@ fn main() {
     let scratch = config.temp_profile.then(|| config.profile_dir.clone());
     if ok != 1 {
         log!("morph: CEF failed to initialize");
+        cdp_socket::cleanup();
         if let Some(dir) = &scratch {
             let _ = std::fs::remove_dir_all(dir);
         }
