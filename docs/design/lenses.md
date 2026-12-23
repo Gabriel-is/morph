@@ -1,6 +1,6 @@
 # Design: page remixing ("lenses")
 
-Status: **approved by Gabe, 2026-12-23,** with all four recommendations (see Decisions). L1 is built. Based on the lab spike on branch `claude/lab-page-remix-67f9d5`; its findings are in `docs/design/lab-lenses.md` there. Gabe tried it: "very very cool in practice, lots to add".
+Status: **approved by Gabe, 2026-12-23,** with all four recommendations (see Decisions). L1 and L2 are built. Based on the lab spike on branch `claude/lab-page-remix-67f9d5`; its findings are in `docs/design/lab-lenses.md` there. Gabe tried it: "very very cool in practice, lots to add".
 
 ## Problem, scope, success
 You ask, the page changes, and it can stay changed. A **lens** is a saved set of changes to one site: how it looks, what's hidden, what order things come in, what they say.
@@ -30,11 +30,11 @@ What it can't do: add new interactive things, such as a button or a live chart. 
 - **Applying.** The bridge's `apply_lens` checks the CSS and operations, then Morph's own fixed script applies them in a separate script world. The page can't call it, and the lens carries only data.
 - **Undo.** Each operation records what it changed, so `remove_lens` reverses it in place: scroll position and typed text survive.
 - **Pages that keep changing.** A kept lens reapplies its operations when the page adds content (infinite scroll, single-page apps), at most once per frame.
-- **Seeing the result.** The agent gets a `screenshot` tool, and `apply_lens` reports rules that matched nothing and text that became hard to read. The spike's biggest failure was an unreadable page nobody noticed.
+- **Seeing the result.** `screenshot` returns what's on screen, scaled to 1200 px. Passwords, card numbers, one-time codes and embedded frames (payment forms use them) are painted over in the picture, never on screen. `apply_lens` reports what matched nothing, and text whose contrast fell below 3 compared with the site's own colours; it stays on the list until it's fixed. The spike's biggest failure was an unreadable page nobody noticed.
 - **Keeping.** The agent can suggest keeping a lens, but only the person can: a sheet asks "Keep this remix on <site>?". This is the same pattern as "Keep me signed in". Kept lenses are plain JSON files in `<profile>/lenses/`, one per site, easy to read, edit and version.
 - **Loading.** Morph applies kept lenses itself as each page starts, so no agent is needed and the original doesn't flash first.
 - **Showing.** While a page is remixed, the window says so, with "Show original" one click away.
-- **Snapshots** say `remixed: <lens name>` so an agent knows it isn't looking at the original. Hidden-text checks run against the page without the lens: recolouring could otherwise surface hidden prompt-injection text as ordinary text.
+- **Snapshots** say `remixed: <lens name>` so an agent knows it isn't looking at the original. Text that's visible only because of the lens stays reported as hidden: Morph checks each piece with the lens switched off, in one go so nothing flickers. Otherwise recolouring could surface planted instructions as ordinary text.
 
 ## Bites (each its own PR and tests)
 1. **L1, the tool:** `apply_lens` (CSS + operations), exact undo, warnings for rules that match nothing. No saving.
@@ -53,7 +53,8 @@ L1 and L2 already make it nicer than the spike to play with; L3 is what makes it
 
 ## Known limits
 - The lens belongs to the agent connection that made it. After a reconnect, snapshots don't say the page is remixed and `remove_lens` can't undo it (reload the page instead). L3 moves this into Morph itself.
-- Text the page itself reveals while remixed stays reported as hidden until the lens is removed.
+- Controls inside closed shadow roots can't be seen from the page, so text slotted into one isn't protected.
+- Contrast over pictures and gradients isn't judged: look at the screenshot.
 - CSS can still hide part of a button's label, or lay other text over it.
 
 ## Decisions (Gabe, 2026-12-23)

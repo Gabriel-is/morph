@@ -2,23 +2,112 @@
 // call or patch it; a lens itself is only data (docs/design/lenses.md).
 // `refs` are the elements for changes that named a snapshot ref.
 (payload, ...refs) => {
-  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false });
+  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false, planted: new Set() });
   const MAX = 1000;
   // Things a person acts on. A lens must not change what one says it does.
   const CONTROL = 'a, area, button, input, select, textarea, option, optgroup, label, legend, summary, output, meter, progress, [contenteditable]:not([contenteditable="false"]), '
     + ['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'checkbox', 'switch', 'radio', 'option', 'textbox', 'searchbox', 'combobox', 'slider', 'spinbutton'].map((r) => `[role="${r}" i]`).join(', ');
 
+  // Up one step as the page is drawn: through slots and out of shadow roots.
+  const flatParent = (n) => n.assignedSlot ?? n.parentElement ?? (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
+  const inControl = (el) => { for (let n = el; n; n = flatParent(n)) if (n.matches(CONTROL)) return true; return false; };
+  // Is there a control in here, web components included?
+  const holdsControl = (root) => !!root.querySelector(CONTROL) || [root, ...root.querySelectorAll('*')].some((e) => e.shadowRoot && holdsControl(e.shadowRoot));
+  // Would something put in here be drawn inside a control?
+  const slotsIntoControl = (el) => [...(el.shadowRoot?.querySelectorAll('slot') ?? [])].some(inControl);
+
   const undoTo = (mark) => {
     let lost = 0;
-    while (state.undo.length > mark) if (state.undo.pop()() === false) lost++;
+    while (state.undo.length > mark) {
+      // The page may have rearranged itself: one step failing mustn't stop the rest.
+      try { if (state.undo.pop()() === false) lost++; } catch { lost++; }
+    }
     return lost;
   };
+
+  // ---- What a person can see ----
+
+  // Any CSS colour as [r, g, b, a], by painting it.
+  const paint = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+  const seenColors = new Map();
+  const rgba = (c) => {
+    if (!seenColors.has(c)) {
+      paint.clearRect(0, 0, 1, 1); paint.fillStyle = '#000'; paint.fillStyle = c; paint.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = paint.getImageData(0, 0, 1, 1).data;
+      seenColors.set(c, [r, g, b, a / 255]);
+    }
+    return seenColors.get(c);
+  };
+  const over = (top, under) => top.slice(0, 3).map((v, i) => v * top[3] + under[i] * (1 - top[3]));
+  // The colour behind an element, or null if a picture or gradient is there.
+  const behind = (el) => {
+    const layers = [];
+    for (let n = el; n; n = flatParent(n)) {
+      const s = getComputedStyle(n);
+      if (s.backgroundImage !== 'none') return null;
+      const c = rgba(s.backgroundColor);
+      if (c[3] > 0) layers.push(c);
+      if (c[3] === 1) break;
+    }
+    return layers.reduceRight((under, top) => over(top, under), [255, 255, 255]);
+  };
+  // WCAG contrast of an element's text, 1 to 21; null if it can't be told.
+  const contrast = (el) => {
+    const bg = behind(el);
+    if (!bg) return null;
+    const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const [a, b] = [lum(over(rgba(getComputedStyle(el).color), bg)), lum(bg)].sort((x, y) => y - x);
+    return (a + 0.05) / (b + 0.05);
+  };
+  const textNodes = (root = document.body) => {
+    const out = [];
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (out.length < 5000 && w.nextNode()) if (w.currentNode.data.trim() && !w.currentNode.parentElement?.closest('script, style, noscript, template')) out.push(w.currentNode);
+    return out;
+  };
+  // Could a person see this text at all? Same idea as hidden.rs.
+  const seen = (node) => {
+    const el = node.parentElement;
+    if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const range = document.createRange(); range.selectNodeContents(node);
+    const r = range.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0 || parseFloat(getComputedStyle(el).fontSize) < 1) return false;
+    const c = contrast(el);
+    return c === null || c > 1.1;
+  };
+
+  // Colours that fade in would still read as the old ones.
+  const settled = (measure) => {
+    const still = new CSSStyleSheet();
+    still.replaceSync('*, *::before, *::after { transition: none !important }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, still];
+    try { return measure(); } finally {
+      document.documentElement.getBoundingClientRect(); getComputedStyle(document.documentElement).color;
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== still);
+    }
+  };
+
+  // Text that's visible only because of the lens: invisible text is a common
+  // way to plant instructions. Switches the lens off and on in one go, so
+  // nothing is drawn in between.
+  if (payload.revealed) {
+    if (!state.active) return [];
+    return settled(() => {
+      const now = textNodes().filter(seen);
+      for (const s of state.sheets) s.disabled = true;
+      const without = new Set(now.filter(seen));
+      for (const s of state.sheets) s.disabled = false;
+      for (const n of now) getComputedStyle(n.parentElement).color; // back in place before transitions are
+      return now.filter((n) => !without.has(n) || state.planted.has(n)).slice(0, 500);
+    });
+  }
 
   if (payload.remove) {
     const had = state.active;
     state.active = false;
     document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s));
     state.sheets.length = 0;
+    state.planted.clear();
     return { had, lost: undoTo(0) };
   }
 
@@ -75,7 +164,6 @@
     }
     return unmatched;
   };
-  const inControl = (el) => el?.closest?.(CONTROL);
   // Elements whose text names a control from elsewhere on the page.
   const labels = () => [...document.querySelectorAll('[aria-labelledby], [aria-describedby]')].filter((c) => c.matches(CONTROL))
     .flatMap((c) => `${c.getAttribute('aria-labelledby') ?? ''} ${c.getAttribute('aria-describedby') ?? ''}`.split(/\s+/)).filter(Boolean)
@@ -86,7 +174,8 @@
   // the rule beats the site's own !important ones.
   const HIDE = 'data-morph-hide';
   const hide = (els, o) => {
-    if (els.some((el) => inControl(el.parentElement))) fail(`${describe(o)} would change what a link, button or form field says; hide the whole control instead`);
+    const names = labels();
+    if (els.some((el) => inControl(flatParent(el)) || names.some((n) => n.contains(el)))) fail(`${describe(o)} would change what a link, button or form field says; hide the whole control instead`);
     if (!state.hider) {
       state.hider = new CSSStyleSheet();
       state.hider.replaceSync(`[${HIDE}]:not(#m#m#m#m) { display: none !important }`);
@@ -115,7 +204,9 @@
     const groups = els.map((el) => { const g = [el]; for (let i = 0, n = el; i < (o.with_next ?? 0); i++) { n = n.nextElementSibling; if (!n) break; g.push(n); } return g; });
     const all = [...new Set(groups.flat())];
     const form = parent.closest?.('form') ?? null;
-    if (inControl(parent) || all.some((el) => inControl(el.parentElement))) fail('move: nothing can be moved into or out of a link, button or form field');
+    const names = labels();
+    const named = (el) => names.some((n) => n.contains(el));
+    if (inControl(parent) || slotsIntoControl(parent) || named(parent) || all.some((el) => inControl(flatParent(el)) || named(el.parentNode))) fail('move: nothing can be moved into or out of a link, button or form field');
     for (const el of all) {
       if (el === target || el.contains(target)) fail('move: an element can\'t be moved relative to itself or into itself');
       if (el.closest('form') !== form && !el.matches('form')) fail('move: elements can\'t be moved into or out of a form');
@@ -123,6 +214,8 @@
     }
     let before = o.to === 'before' ? target : o.to === 'after' ? target.nextSibling : o.to === 'start' ? target.firstChild : null;
     while (before && all.includes(before)) before = before.nextSibling;
+    // Moving text out of an unseen place would show it: remember which.
+    for (const el of all) for (const n of textNodes(el)) if (!seen(n)) state.planted.add(n);
     for (const el of all) {
       const [from, next] = [el.parentNode, el.nextSibling];
       place(parent, el, before);
@@ -138,7 +231,7 @@
     const names = labels();
     for (const el of els) {
       if (names.some((n) => n.contains(el) || el.contains(n))) fail(`text: ${describe(o)} names a link, button or form field`);
-      if (el.closest(CONTROL) || el.querySelector(CONTROL)) fail(`text: ${describe(o)} would change what a link, button or form field says`);
+      if (inControl(el) || holdsControl(el)) fail(`text: ${describe(o)} would change what a link, button or form field says`);
       if (el.matches('script, style, noscript, template, iframe, svg, svg *')) fail(`text: ${el.localName} can't be rewritten`);
     }
     for (const el of els) {
@@ -146,7 +239,7 @@
       el.replaceChildren(o.text);
       const mine = el.firstChild;
       state.undo.push(() => {
-        const untouched = mine ? mine.parentNode === el && el.childNodes.length === 1 : !el.childNodes.length;
+        const untouched = mine ? mine.parentNode === el && el.childNodes.length === 1 && mine.data === o.text : !el.childNodes.length;
         if (untouched) el.replaceChildren(...old); // else the page rewrote it since: leave the newer text
         return untouched && el.isConnected;
       });
@@ -165,6 +258,15 @@
     }
     // Resolve everything first, so one change can't alter what the next means.
     const work = payload.changes.map((o) => [o, matches(o)]);
+    // How the site's own colours read, without what earlier calls did: a
+    // problem stays on the list until it's fixed.
+    const readable = settled(() => {
+      for (const s of state.sheets) s.disabled = true;
+      const own = new Map(textNodes().filter(seen).map((n) => [n, contrast(n.parentElement)]));
+      for (const s of state.sheets) s.disabled = false;
+      for (const n of own.keys()) getComputedStyle(n.parentElement).color;
+      return own;
+    });
     let changed = 0;
     for (const [o, els] of work) {
       if (!els.length) { unmatched.push(describe(o)); continue; }
@@ -173,7 +275,16 @@
     }
     if (sheet) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; state.sheets.push(sheet); }
     state.active ||= !!(rules || changed);
-    return { rules, changed, active: state.active, unmatched: unmatched.slice(0, 20) };
+    // Text that was readable and now isn't. Under 3 is hard for anyone; text
+    // that was already faint doesn't count unless it got clearly worse.
+    const faint = [];
+    settled(() => { for (const [n, was] of readable) {
+      const el = n.parentElement;
+      if (!n.isConnected || !el.checkVisibility()) continue;
+      const is = contrast(el);
+      if (is !== null && is < 3 && (was === null || is < was - 0.5)) faint.push({ text: n.data.trim().replace(/\s+/g, ' ').slice(0, 60), contrast: Math.round(is * 10) / 10 });
+    } });
+    return { rules, changed, active: state.active, unmatched: unmatched.slice(0, 20), faint: faint.length, faintest: faint.sort((a, b) => a.contrast - b.contrast).slice(0, 8) };
   } catch (e) {
     undoTo(mark); // all or nothing
     return { error: String(e?.message ?? e) };

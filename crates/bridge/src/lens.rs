@@ -15,20 +15,15 @@ const MAX_CSS: usize = 200_000;
 const MAX_CHANGES: usize = 100;
 const MAX_TEXT: usize = 5_000;
 
-/// The lens on one document. The rest of its state lives in the page's
-/// isolated world and dies with the document.
-pub struct Lens {
-    document: String,
-    /// Text that was hidden before the lens. Recolouring the page could make
-    /// it look visible, and hidden text is a common way to plant instructions.
-    pub hidden: HashSet<i64>,
-}
-
 pub struct Applied {
     pub rules: u64,
     pub changed: u64,
     /// CSS selectors and changes that matched nothing (the agent's own words).
     pub unmatched: Vec<String>,
+    /// How many pieces of text became hard to read, and the worst of them
+    /// as [text, contrast]. Page text: untrusted.
+    pub faint: u64,
+    pub faintest: Vec<(String, f64)>,
 }
 
 pub struct Removed {
@@ -38,9 +33,28 @@ pub struct Removed {
 }
 
 impl Browser {
-    /// The lens on the current document, if there is one.
-    pub async fn lens_hidden(&self, document: &str) -> Option<HashSet<i64>> {
-        self.lens.lock().await.as_ref().filter(|l| l.document == document).map(|l| l.hidden.clone())
+    /// Is there a lens on this document?
+    pub async fn is_remixed(&self, document: &str) -> bool {
+        self.lens.lock().await.as_deref() == Some(document)
+    }
+
+    /// Text nodes (by backend id) that are visible only because of the lens.
+    /// Invisible text is a common way to plant instructions, so snapshots keep
+    /// treating these as hidden. If this fails the fence still applies.
+    pub async fn revealed_by_lens(&self) -> HashSet<i64> {
+        let mut out = HashSet::new();
+        let Ok(ctx) = self.world().await else { return out };
+        let call = json!({ "executionContextId": ctx, "functionDeclaration": LENS_JS, "arguments": [{ "value": { "revealed": true } }] });
+        let Ok(r) = self.page_call("Runtime.callFunctionOn", call).await else { return out };
+        let Some(list) = r["result"]["objectId"].as_str() else { return out };
+        let Ok(items) = self.page_call("Runtime.getProperties", json!({ "objectId": list, "ownProperties": true })).await else { return out };
+        for p in items["result"].as_array().into_iter().flatten() {
+            let Some(node) = p["value"]["objectId"].as_str() else { continue };
+            if let Ok(d) = self.page_call("DOM.describeNode", json!({ "objectId": node })).await {
+                out.extend(d["node"]["backendNodeId"].as_i64());
+            }
+        }
+        out
     }
 
     async fn run_lens(&self, payload: Value, refs: Vec<String>) -> Result<Value> {
@@ -83,18 +97,21 @@ impl Browser {
         }
         let document = self.document_id().await?;
         let mut slot = self.lens.lock().await;
-        // Taken before every call, so hidden text the page added since the
-        // last one counts too.
-        let mut hidden = self.hidden_text().await;
         let v = self.run_lens(json!({ "css": css, "changes": checked }), refs).await?;
         if v["active"] == true {
-            hidden.extend(slot.take().filter(|l| l.document == document).into_iter().flat_map(|l| l.hidden));
-            *slot = Some(Lens { document, hidden });
+            *slot = Some(document);
         }
         Ok(Applied {
             rules: v["rules"].as_u64().unwrap_or(0),
             changed: v["changed"].as_u64().unwrap_or(0),
             unmatched: v["unmatched"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(Into::into)).collect(),
+            faint: v["faint"].as_u64().unwrap_or(0),
+            faintest: v["faintest"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| (f["text"].as_str().unwrap_or_default().to_string(), f["contrast"].as_f64().unwrap_or(0.0)))
+                .collect(),
         })
     }
 

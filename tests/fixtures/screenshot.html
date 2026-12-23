@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Morph Fixture: Screenshot</title>
+<style>body { margin: 0; background: rgb(0, 0, 255); } input, iframe, div { position: absolute; left: 50px; width: 300px; height: 40px; border: 0; padding: 0; background: rgb(255, 0, 0); color: rgb(255, 0, 0); }</style></head>
+<body>
+<input style="top: 50px" type="text" autocomplete="cc-number" value="4111 1111 1111 1111">
+<input style="top: 110px" type="password" value="hunter2">
+<iframe style="top: 170px" srcdoc="<body style='background: rgb(255, 0, 0)'>card form</body>"></iframe>
+<x-pay></x-pay>
+<div style="top: 290px; background: rgb(0, 255, 0)">Ordinary content</div>
+<script>
+  const x = document.querySelector('x-pay').attachShadow({ mode: 'open' });
+  x.innerHTML = '<input autocomplete="one-time-code" value="123456" style="position: absolute; left: 50px; top: 230px; width: 300px; height: 40px; border: 0; padding: 0; background: rgb(255, 0, 0)">';
+</script></body></html>

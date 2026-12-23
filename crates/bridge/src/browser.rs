@@ -23,8 +23,8 @@ pub struct Browser {
     /// Our isolated world in the main frame (security design decision 3),
     /// keyed by the document's loaderId: (loader, executionContextId).
     world: Mutex<Option<(String, i64)>>,
-    /// The lens on the current document, if any (lens.rs).
-    pub lens: Mutex<Option<crate::lens::Lens>>,
+    /// The document (`document_id`) that has a lens on it, if any (lens.rs).
+    pub lens: Mutex<Option<String>>,
 }
 
 struct Baseline {
@@ -248,7 +248,7 @@ impl Browser {
     /// Text nodes (by backend id) that a sighted user can't see, from one
     /// `DOMSnapshot.captureSnapshot` (security design decision 4). If the
     /// capture fails, nothing is treated as hidden: the fence still applies.
-    pub async fn hidden_text(&self) -> std::collections::HashSet<i64> {
+    async fn hidden_text(&self) -> std::collections::HashSet<i64> {
         let r = self
             .page_call(
                 "DOMSnapshot.captureSnapshot",
@@ -331,11 +331,10 @@ impl Browser {
         let secrets = self.secret_fields(&nodes).await;
         // Only full mode shows free text, so only it needs the layout pass.
         let mut hidden = if mode == Mode::Full { self.hidden_text().await } else { Default::default() };
-        // Text hidden before a lens stays reported as hidden, even if the
-        // lens recoloured it into view.
-        let lens = self.lens_hidden(&doc).await;
-        let remixed = lens.is_some();
-        hidden.extend(lens.into_iter().flatten());
+        let remixed = self.is_remixed(&doc).await;
+        if remixed && mode == Mode::Full {
+            hidden.extend(self.revealed_by_lens().await);
+        }
         let mut refs = self.refs.lock().await;
         refs.reset_for(&doc);
         let text = snapshot::render(&nodes, &mut refs, mode, &secrets, &hidden, show_hidden);

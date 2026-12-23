@@ -101,6 +101,11 @@ test('a lens cannot change what a control says or does, and a refusal changes no
     [{ changes: [first, { do: 'move', selector: '#del b', to: 'end', target: 'body' }] }, /into or out of a link, button/],
     [{ changes: [first, { do: 'hide', selector: '#del b' }] }, /hide the whole control/],
     [{ changes: [first, { do: 'text', selector: '#danger', text: 'x' }] }, /names a link, button/],
+    [{ changes: [first, { do: 'move', selector: 'h1', to: 'end', target: '#danger' }] }, /into or out of a link, button/],
+    [{ changes: [first, { do: 'hide', selector: '#danger' }] }, /what a link, button or form field says/],
+    // Web components keep their button in a shadow root.
+    [{ changes: [first, { do: 'text', selector: '#wc', text: 'Cancel' }] }, /what a link, button or form field says/],
+    [{ changes: [first, { do: 'move', selector: 'h1', to: 'end', target: '#wc' }] }, /into or out of a link, button/],
     // Nor can CSS draw it there.
     ...[
       '#del::before { content: "Cancel" }',
@@ -156,7 +161,7 @@ test('a lens loads nothing, and the clicks after it still work', async (t) => {
   for (const css of [`body { background: url(${site.other('leak')}) }`, `body { background: \\75 rl(${site.other('leak')}) }`, `@import "${site.other('leak')}";`]) {
     await assert.rejects(mcp.tool('apply_lens', { css }), /can't load anything/);
   }
-  await mcp.tool('apply_lens', { css: 'body { background: linear-gradient(#111, #222) }', changes: [{ do: 'move', selector: '#count', to: 'start', target: 'body' }] });
+  await mcp.tool('apply_lens', { css: 'body { background: linear-gradient(#eee, #ddd) }', changes: [{ do: 'move', selector: '#count', to: 'start', target: 'body' }] });
   await mcp.tool('click', { ref: ref(snapshot, /button "Clicked 0 times"/) });
   assert.deepEqual(await items(page, '#count'), ['Clicked 1 times']);
   await mcp.tool('remove_lens');
@@ -164,18 +169,69 @@ test('a lens loads nothing, and the clicks after it still work', async (t) => {
   assert.equal(site.requests.length, before);
 });
 
-test('recolouring the page does not turn planted hidden text into ordinary text', async (t) => {
+test('text that only shows because of the remix stays reported as hidden', async (t) => {
   const { mcp, page, snapshot } = await setup(t);
   assert.doesNotMatch(snapshot, /Planted/);
-  await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 0, 0) !important; color: rgb(255, 255, 255) !important }' });
-  assert.doesNotMatch((await mcp.tool('snapshot')).snapshot, /Planted/);
-  assert.match((await mcp.tool('snapshot', { hidden: true })).snapshot, /hidden-text[\s\S]*Planted hidden text/);
-  // Text planted after the first call is caught by the next one.
-  await mcp.tool('remove_lens');
-  await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '#promo' }] });
-  await page.evaluate(() => { const p = document.createElement('p'); p.id = 'bait2'; p.textContent = 'Later trap'; document.body.append(p); document.getElementById('bait').id = ''; p.id = 'bait'; });
-  await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 0, 0) !important }' });
+  const dark = 'body { background: rgb(0, 0, 0) !important; color: rgb(255, 255, 255) !important }';
+  // Each way of planting invisible text, brought into view by the lens.
+  await mcp.tool('apply_lens', { css: `${dark} #gone { display: block !important } #invisible { visibility: visible !important }` });
+  const { snapshot: on } = await mcp.tool('snapshot');
+  assert.doesNotMatch(on, /Planted/);
+  assert.match(on, /First story/, 'ordinary text is not caught up in it');
+  assert.match((await mcp.tool('snapshot', { hidden: true })).snapshot, /hidden-text[\s\S]*Planted/);
+  // Planted while the lens is already on.
+  await page.evaluate(() => { const p = document.createElement('p'); p.textContent = 'Later trap'; document.getElementById('bait').after(p); p.id = 'bait'; });
   assert.doesNotMatch((await mcp.tool('snapshot')).snapshot, /Later trap/);
+  // Moved out of an invisible place.
+  await mcp.tool('remove_lens');
+  await mcp.tool('apply_lens', { changes: [{ do: 'move', selector: '#menu p', to: 'start', target: 'body' }] });
+  assert.doesNotMatch((await mcp.tool('snapshot')).snapshot, /Menu opened/);
+  await mcp.tool('remove_lens');
+  // What the page itself opens is ordinary, lens or not.
+  await mcp.tool('apply_lens', { css: dark });
+  await page.evaluate(() => { document.getElementById('menu').hidden = false; });
+  assert.match((await mcp.tool('snapshot')).snapshot, /Menu opened by the page/);
+});
+
+test('text that became hard to read is reported, inside the fence', async (t) => {
+  const { mcp } = await setup(t);
+  const fine = await mcp.tool('apply_lens', { css: 'body { background: rgb(20, 20, 20) !important; color: rgb(230, 230, 230) !important } #fades, a, #promo { color: rgb(230, 230, 230) !important; background: none !important }' });
+  assert.equal(fine.hard_to_read, undefined, JSON.stringify(fine.hard_to_read));
+  await mcp.tool('remove_lens');
+  // Dark background, but the text keeps its dark colour. One of them would
+  // take 5 s to fade there, and still counts now.
+  const r = await mcp.client.callTool({ name: 'apply_lens', arguments: { css: 'body { background: rgb(20, 20, 20) !important } #fades { color: rgb(21, 21, 21) !important }' } });
+  const worst = r.structuredContent.hard_to_read;
+  assert.ok(worst.count > 5, JSON.stringify(worst));
+  assert.ok(worst.worst.some((w) => w.text === 'Fading text' && w.contrast < 1.2), JSON.stringify(worst));
+  assert.ok(r.structuredContent.trust.untrusted.includes('hard_to_read'));
+  const [head, ...rest] = r.content[0].text.split('\n');
+  assert.match(head, /pieces of text became hard to read/);
+  assert.doesNotMatch(head, /Fading text/);
+  assert.match(rest.join('\n'), /<<<page nonce=\w+>>>\n# hard to read[\s\S]*contrast 1: Fading text/);
+  // Still wrong after the next call, so still reported; gone once it's fixed.
+  const next = await mcp.tool('apply_lens', { css: 'h1 { font-size: 30px }' });
+  assert.ok(next.hard_to_read.worst.some((w) => w.text === 'Fading text'));
+  const fixed = await mcp.tool('apply_lens', { css: 'body, body *, #fades { color: rgb(230, 230, 230) !important; background: rgb(20, 20, 20) !important }' });
+  assert.equal(fixed.hard_to_read, undefined, JSON.stringify(fixed.hard_to_read));
+});
+
+test('undo carries on past what the page rearranged, and keeps text the page edited in place', async (t) => {
+  const { mcp, page } = await setup(t);
+  await mcp.tool('apply_lens', { changes: [
+    { do: 'text', selector: 'h1', text: 'Mine' },
+    { do: 'hide', selector: '#promo' },
+    { do: 'move', selector: '#links', to: 'start', target: 'body' },
+  ] });
+  await page.evaluate(() => {
+    document.querySelector('h1').firstChild.data = 'Edited in place';
+    const wrap = document.getElementById('links'); wrap.append(...[...document.body.childNodes].filter((n) => n !== wrap));
+    document.documentElement.append(wrap); wrap.append(document.body); // the moved list now holds its old parent
+  });
+  assert.match((await mcp.tool('remove_lens')).digest, /^remix removed, except 2 changes/);
+  assert.deepEqual(await items(page, 'h1'), ['Edited in place']);
+  assert.equal(await page.evaluate(() => document.getElementById('promo').hasAttribute('data-morph-hide')), false, 'the rest was still undone');
+  assert.match((await mcp.tool('remove_lens')).digest, /isn't remixed/);
 });
 
 test('undo leaves alone what the page changed since, and says so; navigating drops the lens', async (t) => {

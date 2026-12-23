@@ -1,0 +1,58 @@
+//! A picture of what the person sees, for checking a remix or a layout.
+//! Passwords, card numbers, one-time codes and embedded frames are painted
+//! over in the picture (never on screen), like the snapshot masks them.
+
+use crate::browser::Browser;
+use anyhow::{Result, anyhow, bail};
+use serde_json::{Value, json};
+
+const JS: &str = include_str!("screenshot.js");
+/// Wide enough to read, small enough not to flood the agent's context.
+const MAX_WIDTH: u32 = 1200;
+
+pub struct Screenshot {
+    pub jpeg: String,
+    pub width: u64,
+    pub height: u64,
+    pub secrets: usize,
+    pub frames: usize,
+}
+
+impl Browser {
+    async fn screenshot_js(&self, args: Vec<Value>) -> Result<Value> {
+        let args: Vec<Value> = args.into_iter().map(|v| json!({ "value": v })).collect();
+        let r = self
+            .page_call(
+                "Runtime.callFunctionOn",
+                json!({ "executionContextId": self.world().await?, "functionDeclaration": JS, "arguments": args, "returnByValue": true, "awaitPromise": true }),
+            )
+            .await?;
+        if let Some(e) = r.get("exceptionDetails") {
+            bail!("screenshot failed: {}", e["exception"]["description"].as_str().unwrap_or("exception"));
+        }
+        Ok(r["result"]["value"].clone())
+    }
+
+    pub async fn screenshot(&self) -> Result<Screenshot> {
+        let document = self.document_id().await?;
+        // Measured on both sides of the capture: if the page moves in between,
+        // both places are covered.
+        let before = self.screenshot_js(vec![Value::Null]).await?;
+        let shot = self.page_call("Page.captureScreenshot", json!({ "format": "png" })).await?;
+        let after = self.screenshot_js(vec![Value::Null]).await?;
+        if self.document_id().await? != document || before["width"] != after["width"] {
+            bail!("the page changed while the picture was taken; try again");
+        }
+        let png = shot["data"].as_str().ok_or_else(|| anyhow!("no picture came back"))?;
+        let rects: Vec<Value> = [&before, &after].iter().flat_map(|v| v["rects"].as_array().cloned().unwrap_or_default()).collect();
+        let done = self.screenshot_js(vec![json!(png), json!(rects), json!(MAX_WIDTH)]).await?;
+        let count = |kind: &str| after["rects"].as_array().into_iter().flatten().filter(|r| r["kind"] == kind).count();
+        Ok(Screenshot {
+            jpeg: done["jpeg"].as_str().ok_or_else(|| anyhow!("the picture could not be prepared"))?.to_string(),
+            width: done["width"].as_u64().unwrap_or(0),
+            height: done["height"].as_u64().unwrap_or(0),
+            secrets: count("secret"),
+            frames: count("frame"),
+        })
+    }
+}

@@ -66,11 +66,11 @@ async fn handle(browser: &Browser, line: &str) -> Option<Value> {
             let name = params["name"].as_str().unwrap_or_default();
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             match tools::call(browser, name, &args).await {
-                Ok(out) => json!({
-                    "content": [{ "type": "text", "text": out.text }],
-                    "structuredContent": out.structured,
-                    "isError": false
-                }),
+                Ok(out) => {
+                    let mut content = vec![json!({ "type": "text", "text": out.text })];
+                    content.extend(out.image.map(|i| json!({ "type": "image", "data": i, "mimeType": "image/jpeg" })));
+                    json!({ "content": content, "structuredContent": out.structured, "isError": false })
+                }
                 Err(e) => json!({
                     "content": [{ "type": "text", "text": format!("{e:#}") }],
                     "isError": true

@@ -10,6 +10,7 @@ mod instances;
 mod lens;
 mod cdp;
 mod mcp;
+mod screenshot;
 mod snapshot;
 mod tools;
 
