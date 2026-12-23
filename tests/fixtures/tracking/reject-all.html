@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tracking: Reject all</title></head>
+<body><h1>We value your privacy</h1>
+<button id="reject">Reject all</button> <span id="state">undecided</span>
+<script>
+  // The site from the OpenDingo study: it loads every tracker before you can
+  // choose, and loads them again after you click "Reject all".
+  const VENDORS = [
+    'www.google-analytics.com/analytics.js',
+    'region1.google-analytics.com/g/collect',
+    'www.googletagmanager.com/gtm.js',
+    'securepubads.g.doubleclick.net/tag/js/gpt.js',
+    'pagead2.googlesyndication.com/pagead/js/adsbygoogle.js',
+    'www.googleadservices.com/pagead/conversion.js',
+    'www.google.com/pagead/1p-user-list/1/',
+    'connect.facebook.net/en_US/fbevents.js',
+    'www.facebook.com/tr',
+    'www.clarity.ms/tag/abc',
+    'bat.bing.com/bat.js',
+    'snap.licdn.com/li.lms-analytics/insight.min.js',
+    'px.ads.linkedin.com/collect',
+    'js.hs-scripts.com/123.js',
+    'js.hs-analytics.net/analytics/1/123.js',
+    'c.amazon-adsystem.com/aax2/apstag.js',
+    'analytics.tiktok.com/i18n/pixel/events.js',
+    'static.criteo.net/js/ld/ld.js',
+    'sb.scorecardresearch.com/beacon.js',
+    'example.sc.omtrdc.net/b/ss/x/1',
+    'dpm.demdex.net/id',
+  ];
+  // Things the person wants, which must still load: the site's own script
+  // and Facebook login.
+  const WANTED = [`${location.hostname}/content/main.js`, 'connect.facebook.net/en_US/sdk.js'];
+  function load(phase) {
+    for (const v of [...VENDORS, ...WANTED]) {
+      const s = document.createElement('script');
+      s.src = `https://${v}?phase=${phase}`; // real URLs: the test maps every host here
+      document.body.append(s);
+      if (VENDORS.includes(v)) {
+        new Image().src = `${s.src}&via=img`;
+        navigator.sendBeacon(`${s.src}&via=beacon`, 'x');
+      }
+    }
+  }
+  load('before');
+  document.getElementById('reject').onclick = () => {
+    document.getElementById('state').textContent = 'rejected';
+    load('after');
+  };
+</script></body></html>

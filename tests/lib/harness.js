@@ -1,6 +1,8 @@
 // Test harness: serves fixtures over HTTP and launches the Morph shell.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync as fsRmSync, existsSync } from 'node:fs';
 
 /** Best-effort profile cleanup: a killed shell's helpers can keep writing for a
@@ -41,11 +43,25 @@ export function morphBinary() {
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
 
-/** Static server for tests/fixtures on an ephemeral port. Records POST bodies. */
-export async function serveFixtures() {
+/** A throwaway self-signed certificate (never committed). */
+function selfSigned() {
+  const dir = mkdtempSync(join(tmpdir(), 'morph-tls-'));
+  const [key, cert] = ['key', 'cert'].map((n) => join(dir, `${n}.pem`));
+  try {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=morph.test', '-keyout', key, '-out', cert], { stdio: 'pipe' });
+    return { key: readFileSync(key), cert: readFileSync(cert) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Static server for tests/fixtures on an ephemeral port. Records POST bodies.
+ * `tls: true` serves HTTPS (launch Morph with --ignore-certificate-errors);
+ * needed for HSTS-preloaded hosts, whose http requests never go out. */
+export async function serveFixtures({ tls = false } = {}) {
   const posts = [];
   const requests = [];
-  const server = createServer((req, res) => {
+  const listener = (req, res) => {
     const url = new URL(req.url, 'http://x');
     requests.push({ host: (req.headers.host || '').split(':')[0], path: url.pathname, query: url.search });
     if (req.method === 'POST') {
@@ -84,13 +100,14 @@ export async function serveFixtures() {
     }
     res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
     res.end(readFileSync(file));
-  });
+  };
+  const server = tls ? createTlsServer(selfSigned(), listener) : createServer(listener);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = `http${tls ? 's' : ''}://127.0.0.1:${server.address().port}`;
   const port = server.address().port;
   // `other(p)`: the same server as a different site (localhost), for
   // first- vs third-party tests without DNS.
-  const other = (p) => `http://localhost:${port}/${p}`;
+  const other = (p) => `http${tls ? 's' : ''}://localhost:${port}/${p}`;
   return { base, port, posts, requests, url: (p) => `${base}/${p}`, other, close: () => new Promise((r) => {
     // End keep-alive sockets too. Chromium's helpers can hold them open after
     // Morph exits, and server.close() alone waits for every one of them: on

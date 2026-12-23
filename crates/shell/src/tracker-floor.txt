@@ -1,0 +1,56 @@
+! Morph's built-in tracker floor (tracking design H1). Compiled into the
+! binary and checked before any downloaded list, so nothing a list says
+! (or a missing list) can turn it off. Adblock Plus syntax; our own list.
+!
+! Every vendor the OpenDingo "Reject all" study named (2026-12-21). Rules are
+! $third-party: a vendor's own site still works when you visit it. Hosts that
+! also serve things you asked for (Facebook login, embeds) are matched by
+! path, not blocked whole.
+
+! Google Analytics
+||google-analytics.com^$third-party
+||analytics.google.com^$third-party
+! Google Tag Manager
+||googletagmanager.com^$third-party
+! Google Ads / DoubleClick
+||doubleclick.net^$third-party
+||googlesyndication.com^$third-party
+||googleadservices.com^$third-party
+||googletagservices.com^$third-party
+||2mdn.net^$third-party
+||adservice.google.com^$third-party
+||google.com/ads/$third-party
+||google.com/pagead/$third-party
+||google.com/ccm/$third-party
+! Meta Pixel (not sdk.js, which is Facebook login)
+||connect.facebook.net/*/fbevents.js$third-party
+||connect.facebook.net/signals/$third-party
+||facebook.com/tr^$third-party
+! Microsoft Clarity, Microsoft Ads
+||clarity.ms^$third-party
+||bat.bing.com^$third-party
+||bat.bing.net^$third-party
+! LinkedIn Insight
+||snap.licdn.com^$third-party
+||ads.linkedin.com^$third-party
+! HubSpot tracking (hs-scripts.com is the loader for the rest)
+||hs-scripts.com^$third-party
+||hs-analytics.net^$third-party
+||hsadspixel.net^$third-party
+||hscollectedforms.net^$third-party
+||track.hubspot.com^$third-party
+! Amazon Ads
+||amazon-adsystem.com^$third-party
+! TikTok Pixel
+||analytics.tiktok.com^$third-party
+! Criteo
+||criteo.com^$third-party
+||criteo.net^$third-party
+! Comscore
+||scorecardresearch.com^$third-party
+! Adobe Analytics (and the Adobe tag manager that loads it)
+||omtrdc.net^$third-party
+||2o7.net^$third-party
+||demdex.net^$third-party
+||everesttech.net^$third-party
+||adobedtm.com^$third-party

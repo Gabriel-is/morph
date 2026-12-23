@@ -2,7 +2,7 @@
 
 What Morph does about each way a site can re-identify a browser (design: [tracking.md](design/tracking.md)). Every row is backed by the tests named in its last column (`tests/e2e/`). **Stock** is CEF 158 as Morph ships it today, before any Morph tracking protection.
 
-Last updated by tracking bite T3, 2026-12-20. Status: A1, A3 and A5 protections shipped; this is not yet a "no tracking" claim.
+Last updated by tracking bite T3, 2026-12-20. Status: A1, A3, A5 and H1 (built-in list) protections shipped; this is not yet a "no tracking" claim.
 
 | # | Technique | Stock CEF 158 | Morph | Test |
 |---|---|---|---|---|
@@ -10,6 +10,7 @@ Last updated by tracking bite T3, 2026-12-20. Status: A1, A3 and A5 protections 
 | A3 | Respawn: a cleared cookie restored from localStorage | **Trackable.** The same ID comes back after "clear cookies". | **`forget_site`** (MCP tool) erases cookies for the host and its subdomains plus every kind of site storage at once, so no copy is left to respawn the ID. It's on request only for now; clearing sites you haven't kept automatically when their cap runs out is a later bite. The HTTP cache isn't cleared per site (A4). | `A3 positive control`, `21-forget-site` |
 | A3 | Third-party storage across sites | **Protected.** It's partitioned by top-level site. | Same | `A3 baseline` |
 | A5 | Link decoration: per-click IDs in URLs (`gclid`, `fbclid`, `msclkid`, `mc_eid`, `_hsenc`, `utm_*`, …) | **Trackable.** IDs arrive with the page. | **Stripped** from every page and frame navigation before the request leaves (about 45 names, from Brave's and Firefox's lists, plus `utm_*`). Other parameters and the fragment are kept. Server redirects to a decorated URL are cleaned too. Subresource requests (`fetch`, images) aren't changed. | `23-link-params` |
+| H1 | Known trackers, whatever the consent banner says | **Trackable.** On a page that ignores "Reject all", 21 tracker URLs from the study's vendors load before and after the click (scripts, images and beacons). | **Blocked with no flags,** before and after the click. A filter list's exceptions can't re-allow them. Limits: only the vendors on the built-in list (`tracker-floor.txt`); lesser-known trackers need `--adblock-lists` for now. Requests are matched by address, so a tracker served from the site's own domain gets through (H5). | `24-tracker-floor` |
 | B1 | Canvas fingerprint | **Trackable.** It's identical on every read and on every site. | Planned T5: per-site, per-session farbling | `B1 positive control` |
 | B8 | WebRTC local IP | **Protected.** Host candidates are mDNS `.local` names. | Same; a VPN-mode option is planned in T6 | `B8 baseline` |
 | A2 | Third-party cookies | Not tested yet: needs HTTPS fixtures (`SameSite=None; Secure`) | Planned T1 | — |

@@ -26,8 +26,8 @@ target/bundle/morph.app/Contents/MacOS/morph --url=https://example.com
 ```
 
 Switches: `--url`, `--headed` (native window; default is off-screen), `--cdp-loopback` (see below),
-`--profile-dir` (default: fresh temp dir, removed on exit), `--adblock-lists=<dir>` (ad and tracker
-blocking with every `*.txt` Adblock Plus list in the folder; `./scripts/fetch-filters.sh` downloads
+`--profile-dir` (default: fresh temp dir, removed on exit), `--adblock-lists=<dir>` (the best-known
+trackers are always blocked; this adds every `*.txt` Adblock Plus list in the folder; `./scripts/fetch-filters.sh` downloads
 EasyList + EasyPrivacy to `.cef/lists`). See `docs/design/` for design notes.
 
 Off-screen is the default so it runs headless in CI and on the Mini without a Dock icon.

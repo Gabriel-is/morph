@@ -89,7 +89,7 @@ Fingerprinting reads stable traits and hashes them. There are two defences:
 - **T6:** fonts (B4) + WebRTC options (B8).
 - **T7:** `tracking_report` + the published claim wording.
 - **T8, Lab:** CNAME uncloaking (A7, now in H5), HSTS/favicon over HTTPS (A4), public-suite runs.
-- **H1–H5:** hard-blocked tracking; see the next section. H1 and H4 come before T4.
+- **H1–H6:** hard-blocked tracking; see the next section. H1 and H4 come before T4.
 
 Farbling lives in the renderer (Blink). Without patching Chromium it means **injected main-world shims** at document start in every frame and worker. Shims are detectable (a "lying" fingerprint is itself a signal, discussed below), and Brave does this inside Blink. Spike question for T5: is the shim approach good enough, or does Morph need a Chromium patch set? A patch set is a big step: Morph builds on CEF's binaries today.
 
@@ -103,7 +103,7 @@ The most common trackers were Google advertising (3,706 sites) and Google Analyt
 
 **Principle.** Morph never relies on a site's consent banner. Known trackers are blocked by the browser whatever the banner says, before the page runs and whether or not the person clicks anything. Tracking happens only if the person goes out of their way to allow it, one site at a time. Allowing it is meant to be annoying.
 
-**Gap today:** tracker blocking is **off by default**. It runs only with `--adblock-lists=<dir>`, and the lists are fetched by hand (`scripts/fetch-filters.sh`). A stock launch loads Google Analytics and Meta Pixel freely. Closing this comes first.
+**Status 2026-12-22:** H1 part 1 is in. The floor list below is compiled in and on with no flags, so the vendors in the study are blocked on a stock launch. EasyList and EasyPrivacy, which cover thousands of lesser-known trackers, still need `--adblock-lists=<dir>` and a manual download (`scripts/fetch-filters.sh`). Shipping them is part 2.
 
 Bites (each with its own test and a positive control):
 - **H1, blocking on by default.**
@@ -111,6 +111,8 @@ Bites (each with its own test and a positive control):
   - Add Morph's own **floor list**: the hosts of every vendor named above (Google Analytics, Google Tag Manager, Google Ads/DoubleClick, Meta Pixel, Microsoft Clarity/Ads, LinkedIn Insight, HubSpot, Amazon Ads, TikTok Pixel, Criteo, Comscore, Adobe Analytics).
   - The floor list is compiled in, so a missing or corrupt list folder can never turn blocking off.
   - Lists update in the background, never at the cost of the floor.
+  - EasyList and EasyPrivacy are dual-licensed GPLv3 / CC BY-SA 3.0. GPLv3 is compatible with Morph's AGPL, but bundling them needs their notices and attribution in the app.
+  - Known cost: Google Tag Manager, Adobe's tag manager and the HubSpot loader are blocked whole, so the rare site that loads real features through them loses those features until H4's exception exists.
   - Test: a fixture with a "Reject all" banner that loads all these vendors before and after the click. None of their requests reaches the server, in both phases. The positive control is a stock CEF launch, where they all arrive.
 - **H2, consent signals.** Send `Sec-GPC: 1` and expose `navigator.globalPrivacyControl = true`, which is legally binding in some US states. These are signals only; H1 does the blocking. Morph never answers a consent framework (TCF, Google Consent Mode) with "granted".
   - Test: the header and the property are present, and the stock control has neither.
@@ -128,7 +130,9 @@ Bites (each with its own test and a positive control):
 - **H5, first-party disguises.** These are trackers served from the site's own domain: CNAME uncloaking (A7, from T8, moved earlier) plus path rules for proxied tag managers.
   - Server-side tracking (the site forwarding data from its own servers) can't be blocked by any browser. The published matrix says so.
 
-Order: H1 → H4 → H2 → H3 → H5. H1 and H4 come before T4 (fingerprinting).
+- **H6, Morph's own calls home.** Found while testing H1: with no page asking, every launch contacts `www.google.com/async/folae` and `update.googleapis.com/service/update2/json` (measured for 45 s, off-screen and headed). A page-level blocker can't see these, because the browser makes them. Turn them off, then add a test that a fresh launch on a local page contacts nothing but that page.
+
+Order: H1 → H4 → H2 → H6 → H3 → H5. H1 and H4 come before T4 (fingerprinting).
 
 **Settled 2026-12-22:** this principle overrode decision 2, under which signing in kept a site automatically. Only the person's explicit "keep" keeps a site now; see decision 5. H4 also makes decision 4's per-site off switch for agents last one session (at most 24 h).
 
