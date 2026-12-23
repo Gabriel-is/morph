@@ -4,8 +4,23 @@ use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod filters;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod websockets;
 
 const LISTS: &str = ".cef/lists";
+/// Morph's built-in tracker list, always covered (the shell compiles it in).
+const FLOOR: &str = include_str!("../../shell/src/tracker-floor.txt");
+
+/// Everything Morph blocks with, into the bundle's resources folder.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn blocking(resources: &Path) -> anyhow::Result<()> {
+    let lists = filters::read(Path::new(LISTS))?;
+    filters::bundle(lists.as_deref(), &resources.join("filters"))?;
+    let mut all = lists.unwrap_or_default();
+    all.push(FLOOR.to_string());
+    websockets::bundle(&all, &resources.join("websocket-blocking"))?;
+    Ok(())
+}
 
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
@@ -24,7 +39,7 @@ fn main() -> anyhow::Result<()> {
     };
     let path = build_bundle(&output, "morph", info)?;
     // Before signing: the signature covers Resources.
-    filters::bundle(Path::new(LISTS), &path.join("Contents/Resources/filters"))?;
+    blocking(&path.join("Contents/Resources"))?;
     sign(&path)?;
     println!("{}", path.display());
     Ok(())
@@ -57,7 +72,7 @@ fn main() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("target/bundle"));
     let path = build_bundle(&output, "morph", false)?;
-    filters::bundle(Path::new(LISTS), &path.join("filters"))?;
+    blocking(&path)?;
     println!("{}", path.display());
     Ok(())
 }

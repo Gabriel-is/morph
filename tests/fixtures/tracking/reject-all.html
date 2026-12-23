@@ -1,6 +1,11 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Tracking: Reject all</title></head>
 <body><h1>We value your privacy</h1>
+<script>
+  // As early as a page can: live connections, which the request blocker can't
+  // see. The last one is the site's own and must work.
+  for (const h of ['www.google-analytics.com', 'ws.hotjar.com', location.hostname]) new WebSocket(`wss://${h}/live?via=page`);
+</script>
 <button id="reject">Reject all</button> <span id="state">undecided</span>
 <script>
   // The site from the OpenDingo study: it loads every tracker before you can

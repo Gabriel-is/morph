@@ -48,13 +48,24 @@ pub fn init_floor() -> usize {
     count_rules(FLOOR_LIST)
 }
 
+/// The app bundle's resources folder.
+fn resources() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if cfg!(target_os = "macos") { Some(dir.parent()?.join("Resources")) } else { Some(dir.to_path_buf()) }
+}
+
+/// The bundled extension that blocks WebSockets to trackers, which CEF's
+/// request hook never sees (made by crates/bundle/src/websockets.rs).
+pub fn websocket_extension() -> Option<std::path::PathBuf> {
+    resources().map(|r| r.join("websocket-blocking")).filter(|d| d.join("manifest.json").is_file())
+}
+
 /// Load the lists compiled into the app bundle; returns their versions and
 /// the load time in ms. Errors leave only the floor.
 pub fn init_bundled() -> Result<(String, u128), String> {
     let started = std::time::Instant::now();
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("no app folder")?;
-    let dir = dir.join(if cfg!(target_os = "macos") { "../Resources/filters" } else { "filters" });
+    let dir = resources().ok_or("no app folder")?.join("filters");
     let file = dir.join("filters.dat");
     let data = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let mut engine = Engine::new_with_filter_set(FilterSet::new(false));

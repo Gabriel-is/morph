@@ -20,6 +20,24 @@ fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine) {
     ] {
         cmd.append_switch(Some(&CefString::from(name)));
     }
+    if browser_process && cmd.has_switch(Some(&CefString::from("test-only-no-tracker-blocking"))) == 0 {
+        load_websocket_blocking(cmd);
+    }
+}
+
+/// Load the bundled WebSocket-blocking extension, next to any the caller asked for.
+fn load_websocket_blocking(cmd: &mut CommandLine) {
+    let Some(dir) = crate::adblock::websocket_extension() else {
+        log!("morph: WebSocket connections to trackers are NOT blocked: the bundled rules are missing");
+        return;
+    };
+    let name = CefString::from("load-extension");
+    let mut value = dir.to_string_lossy().to_string();
+    let asked = CefString::from(&cmd.switch_value(Some(&name))).to_string();
+    if !asked.is_empty() {
+        value = format!("{asked},{value}");
+    }
+    cmd.append_switch_with_value(Some(&name), Some(&CefString::from(value.as_str())));
 }
 
 wrap_app! {

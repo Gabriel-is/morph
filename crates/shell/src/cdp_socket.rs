@@ -397,7 +397,8 @@ pub fn start() {
     let (Some(path), Some(socket)) = (PATH.get(), BOUND.lock().unwrap().take()) else { return };
     // With --cdp-socket the path may be in use: replace only a dead socket,
     // never another Morph's or another kind of file.
-    if is_socket(path) && std::os::unix::net::UnixStream::connect(path).is_err() {
+    let dead = |e: std::io::Error| e.kind() == std::io::ErrorKind::ConnectionRefused;
+    if is_socket(path) && std::os::unix::net::UnixStream::connect(path).is_err_and(dead) {
         let _ = std::fs::remove_file(path);
     }
     let ready = socket.listen(128).and_then(|()| {
