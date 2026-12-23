@@ -16,10 +16,7 @@ const FLOOR: &str = include_str!("../../shell/src/tracker-floor.txt");
 fn blocking(resources: &Path) -> anyhow::Result<()> {
     let lists = filters::read(Path::new(LISTS))?;
     filters::bundle(lists.as_deref(), &resources.join("filters"))?;
-    let mut all = lists.unwrap_or_default();
-    all.push(FLOOR.to_string());
-    websockets::bundle(&all, &resources.join("websocket-blocking"))?;
-    Ok(())
+    websockets::bundle(&lists.unwrap_or_default(), FLOOR, &resources.join("websocket-blocking"))
 }
 
 #[cfg(target_os = "macos")]

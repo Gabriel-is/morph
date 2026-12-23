@@ -132,7 +132,7 @@ Bites (each with its own test and a positive control):
 
 - **H6, Morph's own calls home.** Found while testing H1: with no page asking, every launch contacts `www.google.com/async/folae` and `update.googleapis.com/service/update2/json` (measured for 45 s, off-screen and headed). A page-level blocker can't see these, because the browser makes them. Turn them off, then add a test that a fresh launch on a local page contacts nothing but that page.
 
-- **H7, WebSockets (done, one gap left).** CEF's request hook never sees a `wss://` connection. Chromium's rule engine for extensions does, so the bundle carries a small extension with one rule and no code: block WebSockets to about 99,000 tracker hosts, taken from the same lists (`crates/bundle/src/websockets.rs`).
+- **H7, WebSockets (done, one gap left).** CEF's request hook never sees a `wss://` connection. Chromium's rule engine for extensions does, so the bundle carries a small extension with rules and no code: block WebSockets to about 99,000 tracker hosts, taken from the same lists with their exceptions (`crates/bundle/src/websockets.rs`). Chromium writes into an extension's folder, so Morph runs it from a copy in the profile, never from inside the app.
   - Tried first: CDP `Network.setBlockedURLs` and `Fetch` don't stop WebSockets.
   - Left open: shared and service workers. Chromium doesn't apply extension rules to sockets that belong to no page. Refusing to resolve the hosts (`--host-resolver-rules`) should stop them too, but some of those hosts are click-throughs (a Google search ad goes via `googleadservices.com`), so your own click would fail.
   - The extension follows the bundled lists even when `--adblock-lists` replaces them.
