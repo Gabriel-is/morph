@@ -332,8 +332,47 @@ fn read_pipe(from: File) {
 
 // ------------------------------------------------------- unix socket front ---
 
+/// The socket, created under `early_path` but not yet accepting connections.
+static BOUND: Mutex<Option<socket2::Socket>> = Mutex::new(None);
+
+/// Longest socket path we can take: the 104-byte limit, less the NUL and the
+/// `early_path` suffix.
+pub const MAX_PATH: usize = 99;
+
+/// Where the socket sits until it's listening. Clients take the file at the
+/// real path to mean Morph is ready, so it's renamed there only then.
+fn early_path(path: &std::path::Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".new");
+    p.into()
+}
+
+/// Create the socket for `path`. Call before CEF starts: the owner-only
+/// mode comes from the umask, which is process-wide, and a folder Chromium
+/// makes under it (0600, no `x`) is unusable for good. That cost profiles
+/// their `Local Storage` when this ran after Chromium's threads were up.
 pub fn configure(path: PathBuf) {
-    let _ = PATH.set(path);
+    let _ = PATH.set(path.clone());
+    // Never chmod the parent: with --cdp-socket it may be a folder of yours.
+    // Replace only a stale *socket* at the path, never another file type.
+    let early = early_path(&path);
+    for p in [&path, &early] {
+        use std::os::unix::fs::FileTypeExt;
+        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_socket()) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    // Bind under umask 0177 so the socket is 0600 from birth (no window).
+    // SAFETY: umask only changes this process's file-creation mask.
+    let old_umask = unsafe { libc::umask(0o177) };
+    let bound = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)
+        .and_then(|s| s.bind(&socket2::SockAddr::unix(&early)?).map(|()| s));
+    // SAFETY: restoring the previous mask.
+    unsafe { libc::umask(old_umask) };
+    match bound {
+        Ok(s) => *BOUND.lock().unwrap() = Some(s),
+        Err(e) => log!("morph: cdp socket disabled: {e}"),
+    }
 }
 
 pub fn enabled() -> bool {
@@ -351,28 +390,21 @@ pub fn start() {
     *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
     crate::loopback::start();
 
-    let Some(path) = PATH.get().cloned() else { return };
-    // Never chmod the parent: with --cdp-socket it may be a folder of yours.
-    // Replace only a stale *socket* at the path, never another file type.
-    {
-        use std::os::unix::fs::FileTypeExt;
-        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
-            let _ = std::fs::remove_file(&path);
+    let (Some(path), Some(socket)) = (PATH.get(), BOUND.lock().unwrap().take()) else { return };
+    // Never rename over a file that isn't ours (checked in `configure`, but
+    // --cdp-socket may be in a shared folder).
+    let ready = socket.listen(128).and_then(|()| {
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already exists", path.display())));
         }
+        std::fs::rename(early_path(path), path)
+    });
+    if let Err(e) = ready {
+        let _ = std::fs::remove_file(early_path(path));
+        log!("morph: cdp socket disabled: {e}");
+        return;
     }
-    // Bind under umask 0177 so the socket is 0600 from birth (no window).
-    // SAFETY: umask only changes this process's file-creation mask.
-    let old_umask = unsafe { libc::umask(0o177) };
-    let bound = UnixListener::bind(&path);
-    // SAFETY: restoring the previous mask.
-    unsafe { libc::umask(old_umask) };
-    let listener = match bound {
-        Ok(l) => l,
-        Err(e) => {
-            log!("morph: cdp socket disabled: {e}");
-            return;
-        }
-    };
+    let listener = UnixListener::from(std::os::fd::OwnedFd::from(socket));
     let tcp = if crate::loopback::enabled() { " (+ loopback)" } else { " (no TCP port)" };
     log!("morph: CDP on unix socket {}{tcp}", path.display());
     std::thread::spawn(move || {
@@ -491,6 +523,7 @@ fn same_uid(stream: &UnixStream) -> bool {
 pub fn cleanup() {
     if let Some(p) = PATH.get() {
         let _ = std::fs::remove_file(p);
+        let _ = std::fs::remove_file(early_path(p));
     }
     crate::runtime::cleanup();
 }

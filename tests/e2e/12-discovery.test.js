@@ -102,7 +102,7 @@ test('an over-long runtime path falls back to a short socket path', { timeout: 3
   for (let i = 0; i < 100 && !log.includes('CDP on unix socket'); i++) await new Promise((r) => setTimeout(r, 100));
   try {
     const d = JSON.parse(readFileSync(join(long, `${p.pid}.json`), 'utf8'));
-    assert.ok(Buffer.byteLength(d.socket) <= 103, `socket path too long: ${d.socket}`);
+    assert.ok(Buffer.byteLength(d.socket) <= 99, `socket path too long: ${d.socket}`);
     assert.match(d.socket, new RegExp(`^/tmp/morph-${process.getuid()}/${p.pid}\\.sock$`));
     assert.ok(existsSync(d.socket), 'fallback socket must exist');
   } finally {
