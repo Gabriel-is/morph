@@ -9,6 +9,8 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
+# Shared so the bundler compiles filter lists with the version that loads them.
+adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 cef = { version = "=158.1.1", default-features = false }
 objc2 = "0.6.3"
 objc2-foundation = "0.3.2"

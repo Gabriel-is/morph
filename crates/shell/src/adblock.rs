@@ -8,8 +8,9 @@
 //! - the **floor** (`tracker-floor.txt`, tracking design H1): the best-known
 //!   trackers, compiled in and always on. It's its own engine, checked first,
 //!   so an `@@` exception in a list, or no list at all, can't weaken it;
-//! - **lists**: `--adblock-lists=<dir>` adds every `*.txt` in the folder
-//!   (Adblock Plus syntax, e.g. EasyList / EasyPrivacy).
+//! - **lists**: EasyList and EasyPrivacy, compiled into the app bundle and on
+//!   by default. `--adblock-lists=<dir>` uses every `*.txt` in that folder
+//!   (Adblock Plus syntax) instead; the floor stays either way.
 
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
@@ -45,6 +46,22 @@ pub fn init_floor() -> usize {
     set.add_filter_list(FLOOR_LIST.to_string(), ParseOptions::default());
     let _ = FLOOR.set(Engine::new_with_filter_set(set));
     count_rules(FLOOR_LIST)
+}
+
+/// Load the lists compiled into the app bundle; returns their versions and
+/// the load time in ms. Errors leave only the floor.
+pub fn init_bundled() -> Result<(String, u128), String> {
+    let started = std::time::Instant::now();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("no app folder")?;
+    let dir = dir.join(if cfg!(target_os = "macos") { "../Resources/filters" } else { "filters" });
+    let file = dir.join("filters.dat");
+    let data = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut engine = Engine::new_with_filter_set(FilterSet::new(false));
+    engine.deserialize(&data).map_err(|e| format!("{}: {e:?}", file.display()))?;
+    ENGINE.set(engine).map_err(|_| "adblock already initialised".to_string())?;
+    let versions = std::fs::read_to_string(dir.join("VERSION.txt")).unwrap_or_default();
+    Ok((versions.trim().to_string(), started.elapsed().as_millis()))
 }
 
 /// Load every `.txt` filter list in `dir`. Errors leave only the floor.
@@ -247,6 +264,9 @@ mod tests {
             "https://px.ads.linkedin.com/collect",
             "https://www.google.de/pagead/1p-user-list/1/",
             "https://www.google.co.uk/ads/ga-audiences",
+            "https://www.google.com.au/ccm/collect",
+            "https://www.linkedin.com/px/li_sync",
+            "https://www.facebook.com/privacy_sandbox/pixel/register/trigger/",
         ] {
             assert!(should_block(url, site, "script", "GET"), "{url}");
         }
@@ -257,7 +277,11 @@ mod tests {
             "https://www.google.com/recaptcha/api.js",
             "https://notdoubleclick.net/a.js",
             "https://www.google.de/maps/x.js",
-            "https://google.news.example/adsx/a.js",
+            // Only at the start of a real Google path, not anywhere in the URL.
+            "https://www.google.com/recaptcha/api2/anchor?x=/ads/y",
+            "https://accounts.google.com/o/oauth2/iframe?u=https://a.example/ads/",
+            "https://google.news.example/ads/a.js",
+            "https://www.google.com/x/ads/a.js",
         ] {
             assert!(!should_block(url, site, "script", "GET"), "{url}");
         }

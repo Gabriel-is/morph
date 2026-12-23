@@ -3,7 +3,9 @@
 ! (or a missing list) can turn it off. Adblock Plus syntax; our own list.
 !
 ! Every vendor the OpenDingo "Reject all" study named (2026-12-21). Rules are
-! $third-party: a vendor's own site still works when you visit it. Hosts that
+! $third-party: a vendor's own site still works when you visit it (its sister
+! domains count as third parties: facebook.com can't load facebook.net's
+! pixel, nor adobe.com adobedtm.com). Hosts that
 ! also serve things you asked for (Facebook login, embeds) are matched by
 ! path, not blocked whole.
 
@@ -20,13 +22,12 @@
 ||2mdn.net^$third-party
 ! google.*: ad pixels use the visitor's country domain (google.de, google.co.uk)
 ||adservice.google.*^$third-party
-||google.*/ads/$third-party
-||google.*/pagead/$third-party
-||google.*/ccm/$third-party
+/^https?:\/\/([a-z0-9-]+\.)*google\.(com|[a-z]{2}|com?\.[a-z]{2})\/(ads|pagead|ccm)\//$third-party
 ! Meta Pixel (not sdk.js, which is Facebook login)
 ||connect.facebook.net/*/fbevents.js$third-party
 ||connect.facebook.net/signals/$third-party
 ||facebook.com/tr^$third-party
+||facebook.com/privacy_sandbox/$third-party
 ! Microsoft Clarity, Microsoft Ads
 ||clarity.ms^$third-party
 ||bat.bing.com^$third-party
@@ -34,6 +35,7 @@
 ! LinkedIn Insight
 ||snap.licdn.com^$third-party
 ||ads.linkedin.com^$third-party
+||linkedin.com/px/$third-party
 ! HubSpot tracking (hs-scripts.com is the loader for the rest)
 ||hs-scripts.com^$third-party
 ||hs-analytics.net^$third-party

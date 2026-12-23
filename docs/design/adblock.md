@@ -11,7 +11,7 @@ Grab (Gabe's Chrome MV3 extension) blocks ads and trackers with **EasyList + Eas
 | Engine | (a) CDP `Network.setBlockedURLs` (b) CDP `Fetch` interception (c) **adblock-rust in the shell** | **(c)**. (a) was measured in the Lab: linear matching plus collateral blocking made pages *slower*. (b) costs a CDP round trip per request. adblock-rust (Brave's engine, MPL-2.0, AGPL-compatible) is indexed and runs in-process. |
 | Where to block | CDP bridge, or **CEF `on_before_resource_load`** (IO thread) | **CEF hook.** Blocked requests never leave the browser, and it works with no agent attached. |
 | What is never blocked | — | **Top-level documents**: the user or agent asked for that page. Everything else (scripts, frames, images, XHR, pings…) follows the lists, including `@@` exception rules. |
-| Lists (bite 1) | bundled / downloaded / flag | `--adblock-lists=<dir>` loads every `*.txt` in the folder. `scripts/fetch-filters.sh` downloads EasyList and EasyPrivacy for development. **Bite 2** adds automatic download and refresh into the app's data folder and turns blocking on by default. |
+| Lists (bite 1) | bundled / downloaded / flag | `--adblock-lists=<dir>` loads every `*.txt` in the folder. `scripts/fetch-filters.sh` downloads EasyList and EasyPrivacy for development. **Since 2026-12-23** the lists are compiled into the app bundle and on by default, and the flag replaces them. Background refresh is still to come. |
 | Threading | `Mutex<Engine>` / shared `Engine` | Shared, read-only engine (`single-thread` feature off, so `Engine` is `Send + Sync`). No lock on the hot path. |
 
 ## Bites

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Download the filter lists Grab uses (EasyList + EasyPrivacy) for local use:
+# Download the filter lists Grab uses (EasyList + EasyPrivacy). The bundler
+# compiles them into the app (crates/bundle/src/filters.rs):
 #   ./scripts/fetch-filters.sh            -> .cef/lists/
-#   morph --adblock-lists=.cef/lists ...
+#   cargo run -p morph-bundle
 # Lists are downloaded, never committed (EasyList: GPLv3 / CC BY-SA 3.0).
 set -euo pipefail
 cd "$(dirname "$0")/.."

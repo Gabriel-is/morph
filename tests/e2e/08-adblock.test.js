@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { launchMorph, serveFixtures, connectBridge, FIXTURES } from '../lib/harness.js';
 
 const LISTS = join(FIXTURES, 'filters');
+// Replaces the bundled lists with one that blocks nothing here.
+const NONE = join(FIXTURES, 'filters-none');
 // Fake hosts resolve to the local fixture server: no real DNS, fully offline.
 const hosts = ['--host-resolver-rules=MAP www.morph.test 127.0.0.1, MAP tracker.example.test 127.0.0.1'];
 
@@ -14,7 +16,7 @@ async function load(t, { adblock, page = 'adblock.html' }) {
   const site = await serveFixtures();
   t.after(() => site.close());
   const url = `http://www.morph.test:${site.port}/${page}`;
-  const morph = await launchMorph({ url, extraArgs: [...hosts, ...(adblock ? [`--adblock-lists=${LISTS}`] : [])] });
+  const morph = await launchMorph({ url, extraArgs: [...hosts, `--adblock-lists=${adblock ? LISTS : NONE}`] });
   t.after(() => morph.close());
   const mcp = await connectBridge(morph);
   t.after(() => mcp.close());
@@ -43,7 +45,7 @@ test('blocks ads and third-party trackers, honours exceptions and first-party us
   assert.match(morph.log(), /morph: adblock: 1 list, \d+ rules/);
 });
 
-test('without --adblock-lists, ads outside the built-in tracker list load', async (t) => {
+test('control: with lists that do not cover them, the same ads load', async (t) => {
   const { seen } = await load(t, { adblock: false });
   for (const [h, p] of [['www.morph.test', '/ads/banner.js'], ['www.morph.test', '/ads/frame.html'], ['tracker.example.test', '/pixel/track.gif']]) {
     assert.ok(seen(h, p), `${h}${p} should load when blocking is off`);
@@ -64,13 +66,14 @@ test('reports blocking stats on shutdown', async (t) => {
   assert.ok(Number(m[1]) >= 3, `blocked ${m[1]}`);
 });
 
-test('a missing lists folder logs a warning and keeps the built-in tracker list', async (t) => {
+test('a missing lists folder logs a warning and keeps the bundled and built-in lists', async (t) => {
   const site = await serveFixtures();
   t.after(() => site.close());
   const morph = await launchMorph({ url: site.url('hello.html'), extraArgs: ['--adblock-lists=/nonexistent/morph-lists'] });
   t.after(() => morph.close());
-  assert.match(morph.log(), /morph: adblock: no extra lists loaded: /);
+  assert.match(morph.log(), /morph: adblock: can't use --adblock-lists: /);
   assert.match(morph.log(), /morph: built-in tracker blocking on, \d+ rules/);
+  assert.match(morph.log(), /morph: adblock: bundled lists \(EasyList \d+, EasyPrivacy \d+\)/);
 });
 
 test('a tracking-decorated ad iframe stays blocked (link stripping runs first)', async (t) => {

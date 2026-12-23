@@ -122,26 +122,37 @@ fn main() {
         std::process::exit(2);
     }
 
-    // Ad and tracker blocking (docs/design/adblock.md). The built-in tracker
-    // list is always on; the switch exists only so tests can show what stock
-    // Chromium lets through.
-    if cmd.has_switch(Some(&CefString::from("test-only-no-tracker-floor"))) != 0 {
-        log!("morph: WARNING: built-in tracker blocking is OFF (--test-only-no-tracker-floor); sites can track you");
+    // Ad and tracker blocking (docs/design/adblock.md), on with no flags: the
+    // built-in tracker list, plus the bundled lists or --adblock-lists. The
+    // off switch exists only so tests can show what stock Chromium lets through.
+    let off = cmd.has_switch(Some(&CefString::from("test-only-no-tracker-blocking"))) != 0;
+    if off {
+        log!("morph: WARNING: tracker blocking is OFF (--test-only-no-tracker-blocking); sites can track you");
     } else {
         log!("morph: built-in tracker blocking on, {} rules", adblock::init_floor());
     }
     let lists = CefString::from("adblock-lists");
-    if cmd.has_switch(Some(&lists)) != 0 {
+    let mut own_lists = false;
+    if !off && cmd.has_switch(Some(&lists)) != 0 {
         let dir = CefString::from(&cmd.switch_value(Some(&lists))).to_string();
         match adblock::init(std::path::Path::new(&dir)) {
-            Ok(l) => log!(
-                "morph: adblock: {} list{}, {} rules, loaded in {} ms",
-                l.lists,
-                if l.lists == 1 { "" } else { "s" },
-                l.rules,
-                l.millis
-            ),
-            Err(e) => log!("morph: adblock: no extra lists loaded: {e}"),
+            Ok(l) => {
+                own_lists = true;
+                log!(
+                    "morph: adblock: {} list{}, {} rules, loaded in {} ms",
+                    l.lists,
+                    if l.lists == 1 { "" } else { "s" },
+                    l.rules,
+                    l.millis
+                );
+            }
+            Err(e) => log!("morph: adblock: can't use --adblock-lists: {e}"),
+        }
+    }
+    if !off && !own_lists {
+        match adblock::init_bundled() {
+            Ok((versions, ms)) => log!("morph: adblock: bundled lists ({versions}), loaded in {ms} ms"),
+            Err(e) => log!("morph: adblock: no bundled lists, only the built-in trackers are blocked: {e}"),
         }
     }
 

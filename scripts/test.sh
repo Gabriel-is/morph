@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --workspace
 cargo test -q --workspace
+[ -f .cef/lists/easyprivacy.txt ] || ./scripts/fetch-filters.sh
 cargo run -q -p morph-bundle
 cd tests
 [ -d node_modules ] || npm ci --silent
