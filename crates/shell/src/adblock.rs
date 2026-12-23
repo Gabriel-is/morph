@@ -3,8 +3,13 @@
 //! Brave's adblock-rust engine checks every subresource request in CEF's
 //! `on_before_resource_load` (IO thread) and cancels matches, so blocked
 //! requests never leave the browser. Top-level documents are never blocked.
-//! Enabled with `--adblock-lists=<dir>`: every `*.txt` list in the folder
-//! (Adblock Plus syntax, e.g. EasyList / EasyPrivacy) is loaded at startup.
+//!
+//! Two layers:
+//! - the **floor** (`tracker-floor.txt`, tracking design H1): the best-known
+//!   trackers, compiled in and always on. It's its own engine, checked first,
+//!   so an `@@` exception in a list, or no list at all, can't weaken it;
+//! - **lists**: `--adblock-lists=<dir>` adds every `*.txt` in the folder
+//!   (Adblock Plus syntax, e.g. EasyList / EasyPrivacy).
 
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
@@ -17,6 +22,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Read-only after startup; `Engine` is `Send + Sync` with the crate's
 /// `single-thread` feature off, so the hot path takes no lock.
 static ENGINE: OnceLock<Engine> = OnceLock::new();
+/// The compiled-in tracker floor.
+static FLOOR: OnceLock<Engine> = OnceLock::new();
+const FLOOR_LIST: &str = include_str!("tracker-floor.txt");
 static BLOCKED: AtomicU64 = AtomicU64::new(0);
 static CHECKED: AtomicU64 = AtomicU64::new(0);
 
@@ -26,7 +34,20 @@ pub struct Loaded {
     pub millis: u128,
 }
 
-/// Load every `.txt` filter list in `dir`. Errors leave blocking off.
+/// Rules in a list: not blank, comments or the `[Adblock Plus]` header.
+fn count_rules(text: &str) -> usize {
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!') && !l.starts_with('[')).count()
+}
+
+/// Turn on the compiled-in tracker floor; returns its rule count.
+pub fn init_floor() -> usize {
+    let mut set = FilterSet::new(false);
+    set.add_filter_list(FLOOR_LIST.to_string(), ParseOptions::default());
+    let _ = FLOOR.set(Engine::new_with_filter_set(set));
+    count_rules(FLOOR_LIST)
+}
+
+/// Load every `.txt` filter list in `dir`. Errors leave only the floor.
 pub fn init(dir: &Path) -> Result<Loaded, String> {
     let started = std::time::Instant::now();
     let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -42,11 +63,7 @@ pub fn init(dir: &Path) -> Result<Loaded, String> {
     let mut rules = 0;
     for path in &entries {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        rules += text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('!') && !l.starts_with('['))
-            .count();
+        rules += count_rules(&text);
         set.add_filter_list(text, ParseOptions::default());
     }
     ENGINE
@@ -56,7 +73,7 @@ pub fn init(dir: &Path) -> Result<Loaded, String> {
 }
 
 pub fn enabled() -> bool {
-    ENGINE.get().is_some()
+    FLOOR.get().is_some() || ENGINE.get().is_some()
 }
 
 /// (blocked, checked) so far.
@@ -86,10 +103,13 @@ pub fn should_block(url: &str, source: &str, kind: &str, method: &str) -> bool {
     if kind == "document" {
         return false; // the user or agent asked for this page
     }
-    let Some(engine) = ENGINE.get() else { return false };
+    if !enabled() {
+        return false;
+    }
     let Ok(req) = AbRequest::new(url, source, kind, method) else { return false };
     CHECKED.fetch_add(1, Ordering::Relaxed);
-    let hit = engine.check_network_request(&req).should_block();
+    // Floor first: a list's exceptions apply only to that list's own rules.
+    let hit = [&FLOOR, &ENGINE].iter().any(|e| e.get().is_some_and(|e| e.check_network_request(&req).should_block()));
     if hit {
         BLOCKED.fetch_add(1, Ordering::Relaxed);
     }
@@ -126,18 +146,46 @@ wrap_request_handler! {
             _request: Option<&mut Request>,
             _is_navigation: ::std::os::raw::c_int,
             _is_download: ::std::os::raw::c_int,
-            _request_initiator: Option<&CefString>,
+            request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
             // Always: the sign-in check needs a main-frame POST's body, which
             // only this hook sees. Blocking itself still needs the engine.
-            Some(BlockingResourceHandler::new())
+            Some(BlockingResourceHandler::new(origin(request_initiator)))
+        }
+    }
+}
+
+fn origin(initiator: Option<&CefString>) -> String {
+    initiator.map(|i| i.to_string()).unwrap_or_default()
+}
+
+wrap_request_context_handler! {
+    // Requests that belong to no browser: shared and service workers. CEF
+    // asks the browser's own handler first, so page requests don't come here.
+    pub struct WorkerRequestHandler;
+
+    impl RequestContextHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(BlockingResourceHandler::new(origin(request_initiator)))
         }
     }
 }
 
 wrap_resource_request_handler! {
-    pub struct BlockingResourceHandler;
+    pub struct BlockingResourceHandler {
+        // The origin that made the request (empty if CEF doesn't say).
+        initiator: String,
+    }
 
     impl ResourceRequestHandler {
         fn on_before_resource_load(
@@ -164,11 +212,11 @@ wrap_resource_request_handler! {
                 }
             }
             // The frame's URL decides first- vs third-party. Requests with no
-            // frame (service workers) fall back to the referrer.
+            // frame (shared and service workers) use the origin that made them.
             let source = frame
                 .map(|f| CefString::from(&f.url()).to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| CefString::from(&request.referrer_url()).to_string());
+                .unwrap_or_else(|| self.initiator.clone());
             let method = CefString::from(&request.method()).to_string();
             if should_block(&url, &source, request_type(request.resource_type()), &method) {
                 ReturnValue::CANCEL
@@ -182,6 +230,41 @@ wrap_resource_request_handler! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_floor_blocks_third_party_trackers_only() {
+        init_floor();
+        let site = "https://news.example/story";
+        for url in [
+            "https://www.google-analytics.com/g/collect?v=2",
+            "https://region1.google-analytics.com/g/collect",
+            "https://www.googletagmanager.com/gtm.js?id=GTM-X",
+            "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+            "https://www.google.com/pagead/1p-user-list/1/",
+            "https://connect.facebook.net/en_US/fbevents.js",
+            "https://www.facebook.com/tr?id=1&ev=PageView",
+            "https://www.facebook.com/tr/?id=1",
+            "https://px.ads.linkedin.com/collect",
+            "https://www.google.de/pagead/1p-user-list/1/",
+            "https://www.google.co.uk/ads/ga-audiences",
+        ] {
+            assert!(should_block(url, site, "script", "GET"), "{url}");
+        }
+        for url in [
+            "https://news.example/app.js",
+            "https://connect.facebook.net/en_US/sdk.js",
+            "https://www.facebook.com/translate/x.js",
+            "https://www.google.com/recaptcha/api.js",
+            "https://notdoubleclick.net/a.js",
+            "https://www.google.de/maps/x.js",
+            "https://google.news.example/adsx/a.js",
+        ] {
+            assert!(!should_block(url, site, "script", "GET"), "{url}");
+        }
+        // A vendor's own site keeps working.
+        assert!(!should_block("https://www.facebook.com/tr?id=1", "https://www.facebook.com/", "image", "GET"));
+        assert!(!should_block("https://www.google-analytics.com/", "", "document", "GET"));
+    }
 
     #[test]
     fn documents_are_never_blocked_even_without_an_engine() {

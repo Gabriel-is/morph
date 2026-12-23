@@ -122,7 +122,14 @@ fn main() {
         std::process::exit(2);
     }
 
-    // Ad and tracker blocking (docs/design/adblock.md).
+    // Ad and tracker blocking (docs/design/adblock.md). The built-in tracker
+    // list is always on; the switch exists only so tests can show what stock
+    // Chromium lets through.
+    if cmd.has_switch(Some(&CefString::from("test-only-no-tracker-floor"))) != 0 {
+        log!("morph: WARNING: built-in tracker blocking is OFF (--test-only-no-tracker-floor); sites can track you");
+    } else {
+        log!("morph: built-in tracker blocking on, {} rules", adblock::init_floor());
+    }
     let lists = CefString::from("adblock-lists");
     if cmd.has_switch(Some(&lists)) != 0 {
         let dir = CefString::from(&cmd.switch_value(Some(&lists))).to_string();
@@ -134,7 +141,7 @@ fn main() {
                 l.rules,
                 l.millis
             ),
-            Err(e) => log!("morph: adblock disabled: {e}"),
+            Err(e) => log!("morph: adblock: no extra lists loaded: {e}"),
         }
     }
 

@@ -43,7 +43,7 @@ test('blocks ads and third-party trackers, honours exceptions and first-party us
   assert.match(morph.log(), /morph: adblock: 1 list, \d+ rules/);
 });
 
-test('without --adblock-lists nothing is blocked', async (t) => {
+test('without --adblock-lists, ads outside the built-in tracker list load', async (t) => {
   const { seen } = await load(t, { adblock: false });
   for (const [h, p] of [['www.morph.test', '/ads/banner.js'], ['www.morph.test', '/ads/frame.html'], ['tracker.example.test', '/pixel/track.gif']]) {
     assert.ok(seen(h, p), `${h}${p} should load when blocking is off`);
@@ -64,12 +64,13 @@ test('reports blocking stats on shutdown', async (t) => {
   assert.ok(Number(m[1]) >= 3, `blocked ${m[1]}`);
 });
 
-test('a missing lists folder logs a warning and runs unblocked', async (t) => {
+test('a missing lists folder logs a warning and keeps the built-in tracker list', async (t) => {
   const site = await serveFixtures();
   t.after(() => site.close());
   const morph = await launchMorph({ url: site.url('hello.html'), extraArgs: ['--adblock-lists=/nonexistent/morph-lists'] });
   t.after(() => morph.close());
-  assert.match(morph.log(), /morph: adblock disabled: /);
+  assert.match(morph.log(), /morph: adblock: no extra lists loaded: /);
+  assert.match(morph.log(), /morph: built-in tracker blocking on, \d+ rules/);
 });
 
 test('a tracking-decorated ad iframe stays blocked (link stripping runs first)', async (t) => {

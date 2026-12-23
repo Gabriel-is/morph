@@ -21,7 +21,7 @@ Grab (Gabe's Chrome MV3 extension) blocks ads and trackers with **EasyList + Eas
 4. Per-site off switch plus stats as commands (MCP `adblock_status`, `adblock_toggle`).
 
 ## Failure modes
-- **Lists missing or unparseable:** log it and run unblocked. Never refuse to start.
+- **Lists missing or unparseable:** log it and run with only the built-in tracker list (`tracker-floor.txt`, tracking design H1). Never refuse to start.
 - **Over-blocking breaks a site:** the per-site off switch (bite 4); the exception rules in the lists already cover most cases.
 - **Memory:** the engine with both lists costs ~430 ms to load (measured) and some tens of MB. It's measured in the memory benchmark (D12) and must pay for itself, which it does on ad-heavy sites.
 
