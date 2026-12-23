@@ -38,4 +38,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSView",
     "NSResponder",
     "NSRunningApplication",
+    "NSWindow",
+    "block2",
 ] }
+block2 = "0.6"

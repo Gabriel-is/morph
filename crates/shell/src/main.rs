@@ -54,7 +54,12 @@ fn main() {
     if let Some(fd) = config.lifeline_fd {
         config.lifeline_fd = Some(app::protect_lifeline(fd)); // before CEF spawns helpers
     }
-    cookies::configure(config.cookie_cap_days, config.keep_sites.clone(), &config.profile_dir);
+    let keep_answer = match (config.test_keep_answer, config.surface) {
+        (Some(a), _) => cookies::Ask::Test(a),
+        (None, config::Surface::Native) => cookies::Ask::Window,
+        (None, config::Surface::Offscreen) => cookies::Ask::Nobody,
+    };
+    cookies::configure(config.cookie_cap_days, config.keep_sites.clone(), &config.profile_dir, keep_answer);
 
     // CDP on a private unix socket, always on (docs/design/security.md, S2 +
     // bite 3). Default path <runtime dir>/<pid>.sock; --cdp-socket overrides.

@@ -130,7 +130,7 @@ Bites (each with its own test and a positive control):
 
 Order: H1 → H4 → H2 → H3 → H5. H1 and H4 come before T4 (fingerprinting).
 
-**Open, for Gabe:** this principle conflicts with decision 2 in "Decisions (Gabe, 2026-12-18)" below, where signing in with "keep me signed in" keeps a site automatically. See the question raised on 2026-12-21. H4 also makes decision 4's per-site off switch for agents last one session (at most 24 h).
+**Settled 2026-12-22:** this principle overrode decision 2, under which signing in kept a site automatically. Only the person's explicit "keep" keeps a site now; see decision 5. H4 also makes decision 4's per-site off switch for agents last one session (at most 24 h).
 
 H1 is more than half a day of work; split it when it's picked up (lists in the bundle, then the floor list, then background updates).
 
@@ -154,3 +154,8 @@ H1 is more than half a day of work; split it when it's picked up (lists in the b
 2. **Cookie cap: 7 days** for sites you haven't kept. **Signing in keeps a site** (with "keep me signed in"), as does an explicit allowlist; kept sites retain lifetimes up to Chromium's 400 days.
 3. **Fingerprinting: randomize + uniform.** Per-site, per-session farbling for canvas, WebGL and audio; common fixed values for low-entropy traits.
 4. **Agents: same protections, on by default,** with a per-site off switch for sites where bot checks get in the way.
+5. **Only an explicit "keep" keeps a site (Gabe, 2026-12-22).** This replaces the automatic half of decision 2. After a sign-in (a password form you submitted), Morph asks in the window: "Keep me signed in on <site>?". Only "Keep me signed in" keeps it. The site's own "remember me" box doesn't count, and a page script can trigger the question but can't answer it. Off-screen (agent) runs have no window to ask in, so they never keep a site this way. Signing in again every week is acceptable, because Morph will make signing in easy (decision 6).
+6. **Passwords (Gabe, 2026-12-22): roadmap item.** Make signing in cheap enough that the 7-day cap doesn't hurt.
+   - First, work well with Chromium's built-in password manager, which already offers "Save password?" in Morph, and with the common third-party ones (1Password, Bitwarden; Apple Passwords on macOS).
+   - Later, maybe Morph's own password manager: free or at cost, end-to-end encrypted, and synced across devices.
+   - It needs its own design doc before any code (threat model, sync, recovery).
