@@ -2,7 +2,7 @@
 // call or patch it; a lens itself is only data (docs/design/lenses.md).
 // `refs` are the elements for changes that named a snapshot ref.
 (payload, ...refs) => {
-  const state = (globalThis.__morphLens ??= { sheets: [], undo: [] });
+  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false });
   const MAX = 1000;
   // Things a person acts on. A lens must not change what one says it does.
   const CONTROL = 'a, area, button, input, select, textarea, option, optgroup, label, legend, summary, output, meter, progress, [contenteditable]:not([contenteditable="false"]), '
@@ -15,7 +15,8 @@
   };
 
   if (payload.remove) {
-    const had = state.sheets.length + state.undo.length;
+    const had = state.active;
+    state.active = false;
     document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s));
     state.sheets.length = 0;
     return { had, lost: undoTo(0) };
@@ -36,20 +37,36 @@
     return els;
   };
 
-  // Generated text and swapped fonts could relabel a button, so CSS may not
-  // use them. Returns the rules that match nothing on the page right now.
+  // CSS could make a button say something else, with generated text, list
+  // markers or fonts. So this lists what's allowed, not what's forbidden:
+  // these kinds of rules, plain keywords for the properties that can draw
+  // text, and strings nowhere else but in font names and the like.
+  const known = (...names) => names.map((n) => globalThis[n]).filter(Boolean);
+  const GROUPS = known('CSSMediaRule', 'CSSSupportsRule', 'CSSContainerRule', 'CSSLayerBlockRule', 'CSSScopeRule', 'CSSStartingStyleRule', 'CSSKeyframesRule');
+  const DECLARATIONS = known('CSSStyleRule', 'CSSKeyframeRule', 'CSSNestedDeclarations');
+  const HARMLESS = known('CSSLayerStatementRule');
+  const DRAWS_TEXT = /^(content|quotes|list-style-type|text-overflow|hyphenate-character|-webkit-hyphenate-character|text-emphasis-style|-webkit-text-emphasis-style|block-ellipsis|line-clamp)$/;
+  const TAKES_STRINGS = /^(font-family|font-feature-settings|font-variation-settings|font-language-override|grid-template-areas|grid-template)$/;
+  const checkStyle = (style) => {
+    for (const p of style) {
+      const v = style.getPropertyValue(p).trim();
+      if (DRAWS_TEXT.test(p)) {
+        // An empty value means var() in a shorthand: it could become anything.
+        const ok = /^[a-z][a-z0-9 -]*$/i.test(v) || (p === 'content' && /^(["'])[^"'\\]?\1$/u.test(v));
+        if (!ok) fail(`CSS may not add text: ${p} takes only plain keywords${p === 'content' ? ' or a single character' : ''}, not ${v || 'var()'}`);
+      } else if (/["']|\battr\(/i.test(v) && !(TAKES_STRINGS.test(p) && !/\battr\(/i.test(v))) {
+        fail(`CSS may not add text: ${p} can't hold a string or attr()`);
+      }
+    }
+  };
+  // Returns the selectors that match nothing on the page right now.
   const checkSheet = (rules) => {
     const unmatched = [];
     for (const r of rules) {
-      if (r instanceof CSSFontFaceRule || r instanceof CSSCounterStyleRule) fail('CSS may not define fonts or counter styles');
-      if (r.style) {
-        const content = r.style.getPropertyValue('content').trim();
-        if (content && !/^(none|normal|(["'])[^"'\\]?\2)$/.test(content)) fail(`CSS content may only be none or one character, not ${content}`);
-        for (const p of ['quotes', 'text-overflow', 'list-style-type', '-webkit-locale', 'hyphenate-character', 'text-emphasis-style']) {
-          if (/["']|var\(/.test(r.style.getPropertyValue(p))) fail(`CSS may not add text with ${p}`);
-        }
-      }
-      if (r.cssRules?.length && !(r instanceof CSSKeyframesRule)) unmatched.push(...checkSheet(r.cssRules));
+      const is = (kinds) => kinds.some((k) => r instanceof k);
+      if (!is(GROUPS) && !is(DECLARATIONS) && !is(HARMLESS)) fail(`CSS may not use ${/^@[\w-]+/.exec(r.cssText)?.[0] ?? 'this kind of rule'}`);
+      if (is(DECLARATIONS)) checkStyle(r.style);
+      if (r.cssRules?.length) unmatched.push(...checkSheet(r.cssRules));
       if (r instanceof CSSStyleRule && !(r.parentRule instanceof CSSStyleRule)) {
         // Pseudo-elements and states (":hover") match nothing when asked about.
         const plain = r.selectorText.replace(/::[\w-]+(\([^)]*\))?/g, '').replace(/:(hover|focus(-within|-visible)?|active|visited|link|before|after|first-line|first-letter)\b/g, '');
@@ -58,12 +75,18 @@
     }
     return unmatched;
   };
+  const inControl = (el) => el?.closest?.(CONTROL);
+  // Elements whose text names a control from elsewhere on the page.
+  const labels = () => [...document.querySelectorAll('[aria-labelledby], [aria-describedby]')].filter((c) => c.matches(CONTROL))
+    .flatMap((c) => `${c.getAttribute('aria-labelledby') ?? ''} ${c.getAttribute('aria-describedby') ?? ''}`.split(/\s+/)).filter(Boolean)
+    .map((id) => document.getElementById(id)).filter(Boolean);
 
   // A marker and one rule, not inline style: under a strict CSP, touching
   // el.style wipes what the attribute held. The :not() only adds weight, so
   // the rule beats the site's own !important ones.
   const HIDE = 'data-morph-hide';
-  const hide = (els) => {
+  const hide = (els, o) => {
+    if (els.some((el) => inControl(el.parentElement))) fail(`${describe(o)} would change what a link, button or form field says; hide the whole control instead`);
     if (!state.hider) {
       state.hider = new CSSStyleSheet();
       state.hider.replaceSync(`[${HIDE}]:not(#m#m#m#m) { display: none !important }`);
@@ -92,6 +115,7 @@
     const groups = els.map((el) => { const g = [el]; for (let i = 0, n = el; i < (o.with_next ?? 0); i++) { n = n.nextElementSibling; if (!n) break; g.push(n); } return g; });
     const all = [...new Set(groups.flat())];
     const form = parent.closest?.('form') ?? null;
+    if (inControl(parent) || all.some((el) => inControl(el.parentElement))) fail('move: nothing can be moved into or out of a link, button or form field');
     for (const el of all) {
       if (el === target || el.contains(target)) fail('move: an element can\'t be moved relative to itself or into itself');
       if (el.closest('form') !== form && !el.matches('form')) fail('move: elements can\'t be moved into or out of a form');
@@ -111,7 +135,9 @@
   };
 
   const text = (els, o) => {
+    const names = labels();
     for (const el of els) {
+      if (names.some((n) => n.contains(el) || el.contains(n))) fail(`text: ${describe(o)} names a link, button or form field`);
       if (el.closest(CONTROL) || el.querySelector(CONTROL)) fail(`text: ${describe(o)} would change what a link, button or form field says`);
       if (el.matches('script, style, noscript, template, iframe, svg, svg *')) fail(`text: ${el.localName} can't be rewritten`);
     }
@@ -142,11 +168,12 @@
     let changed = 0;
     for (const [o, els] of work) {
       if (!els.length) { unmatched.push(describe(o)); continue; }
-      if (o.do === 'hide') hide(els); else if (o.do === 'move') move(els, o); else text(els, o);
+      if (o.do === 'hide') hide(els, o); else if (o.do === 'move') move(els, o); else text(els, o);
       changed += els.length;
     }
     if (sheet) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; state.sheets.push(sheet); }
-    return { rules, changed, unmatched: unmatched.slice(0, 20) };
+    state.active ||= !!(rules || changed);
+    return { rules, changed, active: state.active, unmatched: unmatched.slice(0, 20) };
   } catch (e) {
     undoTo(mark); // all or nothing
     return { error: String(e?.message ?? e) };

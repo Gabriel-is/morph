@@ -83,10 +83,12 @@ impl Browser {
         }
         let document = self.document_id().await?;
         let mut slot = self.lens.lock().await;
-        let fresh = slot.as_ref().is_none_or(|l| l.document != document);
-        let hidden = if fresh { self.hidden_text().await } else { HashSet::new() };
+        // Taken before every call, so hidden text the page added since the
+        // last one counts too.
+        let mut hidden = self.hidden_text().await;
         let v = self.run_lens(json!({ "css": css, "changes": checked }), refs).await?;
-        if fresh {
+        if v["active"] == true {
+            hidden.extend(slot.take().filter(|l| l.document == document).into_iter().flat_map(|l| l.hidden));
             *slot = Some(Lens { document, hidden });
         }
         Ok(Applied {
@@ -100,7 +102,7 @@ impl Browser {
     pub async fn remove_lens(&self) -> Result<Removed> {
         let v = self.run_lens(json!({ "remove": true }), vec![]).await?;
         *self.lens.lock().await = None;
-        Ok(Removed { had_lens: v["had"].as_u64().unwrap_or(0) > 0, lost: v["lost"].as_u64().unwrap_or(0) })
+        Ok(Removed { had_lens: v["had"] == true, lost: v["lost"].as_u64().unwrap_or(0) })
     }
 }
 

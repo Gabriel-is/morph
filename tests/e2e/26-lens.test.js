@@ -91,14 +91,36 @@ test('a lens cannot change what a control says or does, and a refusal changes no
     [{ changes: [first, { do: 'text', selector: 'form button', text: 'Cancel' }] }, /what a link, button or form field says/],
     [{ changes: [first, { do: 'text', selector: '#links', text: 'x' }] }, /what a link, button or form field says/],
     [{ changes: [first, { do: 'text', selector: 'label', text: 'x' }] }, /what a link, button or form field says/],
-    [{ changes: [first, { do: 'move', selector: 'input[name=pw]', to: 'end', target: 'body' }] }, /into or out of a form/],
+    [{ changes: [first, { do: 'move', selector: 'input[name=pw]', to: 'end', target: 'body' }] }, /into or out of a link, button or form field/],
+    [{ changes: [first, { do: 'move', selector: 'form button', to: 'end', target: 'body' }] }, /into or out of a form/],
     [{ changes: [first, { do: 'move', selector: '#count', to: 'end', target: 'form' }] }, /into or out of a form/],
     [{ changes: [first, { do: 'move', selector: 'ul', to: 'start', target: '#stories li' }] }, /into itself/],
-    [{ changes: [first], css: 'form button { font-size: 0 } form button::before { content: "Cancel" }' }, /content may only be/],
-    [{ changes: [first], css: 'form button::before { content: var(--x) }' }, /content may only be/],
-    [{ changes: [first], css: '@media all { form button::before { content: attr(title) } }' }, /content may only be/],
-    [{ changes: [first], css: '@font-face { font-family: x; src: local("y") }' }, /fonts/],
-    [{ changes: [first], css: 'h1 { list-style-type: "Cancel" }' }, /list-style-type/],
+    // Text can't get into a control from elsewhere, nor its own words out.
+    [{ changes: [first, { do: 'move', selector: 'h1', to: 'start', target: '#del' }] }, /into or out of a link, button/],
+    [{ changes: [first, { do: 'move', selector: 'h1', to: 'before', target: '#del b' }] }, /into or out of a link, button/],
+    [{ changes: [first, { do: 'move', selector: '#del b', to: 'end', target: 'body' }] }, /into or out of a link, button/],
+    [{ changes: [first, { do: 'hide', selector: '#del b' }] }, /hide the whole control/],
+    [{ changes: [first, { do: 'text', selector: '#danger', text: 'x' }] }, /names a link, button/],
+    // Nor can CSS draw it there.
+    ...[
+      '#del::before { content: "Cancel" }',
+      '#del::before { content: var(--x) }',
+      '@media all { #del::before { content: attr(title) } }',
+      'body { & #del::before { content: "Cancel" } }',
+      '@keyframes k { from, to { content: "Cancel" } } #del::before { content: ""; animation: k 1s infinite }',
+      '#del { display: list-item; list-style-type: "Cancel" }',
+      '#del { display: list-item; --x: "Cancel "; list-style: inside var(--x) }',
+      '#del { display: list-item; list-style: inside var(--from-the-site) }',
+      '#del { display: list-item; list-style-type: attr(title) }',
+      '#del { display: list-item; list-style-type: --f() }',
+      '@function --f() { result: "Cancel " } #del { color: red }',
+      '@property --x { syntax: "*"; inherits: true; initial-value: "Cancel" }',
+      '@counter-style c { system: cyclic; symbols: "Cancel" }',
+      '@font-face { font-family: x; src: local("y") }',
+      ':root { --label: "Cancel" }',
+      '#del { quotes: "Cancel" "" }',
+      '#del { all: var(--x) }',
+    ].map((css) => [{ changes: [first], css }, /CSS may not/]),
     [{ changes: [first, { do: 'hide', selector: 'p[' }] }, /not a valid selector/],
     [{ changes: [{ do: 'eval', selector: 'h1' }] }, /hide, move or text/],
   ]) {
@@ -106,6 +128,26 @@ test('a lens cannot change what a control says or does, and a refusal changes no
     assert.equal(await html(page), original, JSON.stringify(args));
   }
   assert.equal(await background(page), 'rgb(255, 255, 255)');
+});
+
+test('ordinary styling still works: variables, fonts, nesting, animations, one-character icons', async (t) => {
+  const { mcp, page } = await setup(t);
+  await mcp.tool('apply_lens', { css: `
+    :root { --bg: rgb(9, 9, 9); }
+    body { background: var(--bg) !important; font: 18px/1.5 "Georgia", serif; & h1 { color: red; } }
+    @media (min-width: 1px) { h1::before { content: "★"; } li { list-style: square inside; } }
+    @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+    h1 { animation: fade 1ms; display: grid; grid-template-areas: "a b"; text-overflow: ellipsis; }` });
+  assert.equal(await background(page), 'rgb(9, 9, 9)');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('h1'), '::before').content), '"★"');
+});
+
+test('a call that is refused, or matches nothing, does not count as a remix', async (t) => {
+  const { mcp } = await setup(t);
+  await assert.rejects(mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '#promo' }, { do: 'text', selector: '#del', text: 'x' }] }));
+  assert.match((await mcp.tool('remove_lens')).digest, /this page isn't remixed/);
+  await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '.nope' }] });
+  assert.equal((await mcp.tool('snapshot')).remixed, false);
 });
 
 test('a lens loads nothing, and the clicks after it still work', async (t) => {
@@ -123,11 +165,17 @@ test('a lens loads nothing, and the clicks after it still work', async (t) => {
 });
 
 test('recolouring the page does not turn planted hidden text into ordinary text', async (t) => {
-  const { mcp, snapshot } = await setup(t);
+  const { mcp, page, snapshot } = await setup(t);
   assert.doesNotMatch(snapshot, /Planted/);
   await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 0, 0) !important; color: rgb(255, 255, 255) !important }' });
   assert.doesNotMatch((await mcp.tool('snapshot')).snapshot, /Planted/);
   assert.match((await mcp.tool('snapshot', { hidden: true })).snapshot, /hidden-text[\s\S]*Planted hidden text/);
+  // Text planted after the first call is caught by the next one.
+  await mcp.tool('remove_lens');
+  await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '#promo' }] });
+  await page.evaluate(() => { const p = document.createElement('p'); p.id = 'bait2'; p.textContent = 'Later trap'; document.body.append(p); document.getElementById('bait').id = ''; p.id = 'bait'; });
+  await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 0, 0) !important }' });
+  assert.doesNotMatch((await mcp.tool('snapshot')).snapshot, /Later trap/);
 });
 
 test('undo leaves alone what the page changed since, and says so; navigating drops the lens', async (t) => {

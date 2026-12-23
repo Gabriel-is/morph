@@ -12,6 +12,8 @@
 <p id="bait">Planted hidden text</p>
 <form method="post" action="/order"><label>Note <input name="note"></label><label>Password <input type="password" name="pw" value="hunter2"></label><button>Order</button></form>
 <button id="count">Clicked 0 times</button>
+<h2 id="danger">Danger zone</h2>
+<button id="del" title="Cancel "><b>Delete</b></button><button id="del2" aria-labelledby="danger">x</button>
 <script nonce="page">
   let n = 0;
   document.getElementById('count').onclick = (e) => { e.target.textContent = `Clicked ${++n} times`; };

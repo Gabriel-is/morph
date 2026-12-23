@@ -17,9 +17,9 @@ The spike let an agent run JavaScript in the page. It worked, but a fixture pass
 
 | Operation | Does | Limits |
 |---|---|---|
-| CSS | restyle, hide, reorder with flex/grid | loads nothing and shows no pictures: every `url()` is refused, `data:` too, since a picture of the word "Cancel" over a Delete button needs no request. No generated text beyond one character, no fonts |
-| `hide` | hides matching elements | |
-| `move` | moves elements before, after or into another | never into or out of a form |
+| CSS | restyle, hide, reorder with flex/grid | loads nothing and shows no pictures: every `url()` is refused, `data:` too, since a picture of the word "Cancel" over a Delete button needs no request. No generated text beyond one character, no fonts. Checked against a list of what's allowed, after the first review drew "Cancel" on a Delete button three ways |
+| `hide` | hides matching elements | a whole link or button, never part of one |
+| `move` | moves elements before, after or into another | never into or out of a form, link, button or field |
 | `text` | replaces an element's text | not on buttons, links, form fields or their labels |
 
 This covers everything Gabe tried in the spike (dark mode, bigger text, no sidebars, hiding lines, moving stories to the bottom). It closes every leak the spike found, except that the site itself can see what a lens writes into it. The tool tells agents not to put private information there.
@@ -50,6 +50,11 @@ L1 and L2 already make it nicer than the spike to play with; L3 is what makes it
 - **Sites change and selectors rot.** A kept lens whose rules stop matching says so in the window and in `list_lenses`, and never breaks the page.
 - **Signed-in pages** are where remixing is most useful (mail, dashboards) and most sensitive. Without scripts a lens can't read or send anything, so they're allowed.
 - **Speed.** Operations run on every kept page. Budget: under 5 ms on a large page, measured in L3.
+
+## Known limits
+- The lens belongs to the agent connection that made it. After a reconnect, snapshots don't say the page is remixed and `remove_lens` can't undo it (reload the page instead). L3 moves this into Morph itself.
+- Text the page itself reveals while remixed stays reported as hidden until the lens is removed.
+- CSS can still hide part of a button's label, or lay other text over it.
 
 ## Decisions (Gabe, 2026-12-23)
 1. **No scripts in lenses.**
