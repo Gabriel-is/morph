@@ -1,6 +1,11 @@
 //! `cargo run -p morph-bundle` builds `morph` + `morph_helper` and lays out a
 //! runnable bundle under `target/bundle`.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod filters;
+
+const LISTS: &str = ".cef/lists";
 
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
@@ -18,6 +23,8 @@ fn main() -> anyhow::Result<()> {
         version: semver::Version::parse(env!("CARGO_PKG_VERSION"))?,
     };
     let path = build_bundle(&output, "morph", info)?;
+    // Before signing: the signature covers Resources.
+    filters::bundle(Path::new(LISTS), &path.join("Contents/Resources/filters"))?;
     sign(&path)?;
     println!("{}", path.display());
     Ok(())
@@ -50,6 +57,7 @@ fn main() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("target/bundle"));
     let path = build_bundle(&output, "morph", false)?;
+    filters::bundle(Path::new(LISTS), &path.join("filters"))?;
     println!("{}", path.display());
     Ok(())
 }

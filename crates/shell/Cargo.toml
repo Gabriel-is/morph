@@ -18,7 +18,7 @@ path = "src/bin/morph_helper.rs"
 helper_name = "morph_helper"
 
 [dependencies]
-adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+adblock.workspace = true
 cef.workspace = true
 libc = "0.2"
 psl = "2"

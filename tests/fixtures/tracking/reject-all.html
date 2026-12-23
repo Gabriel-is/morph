@@ -44,7 +44,20 @@
     }
   }
   load('before');
-  // Workers belong to no page, so they take a different path in the browser.
+  // Known only to the bundled lists, not to Morph's built-in one.
+  for (const v of ['static.hotjar.com/c/hotjar-1.js', 'cdn.mxpnl.com/libs/mixpanel-2-latest.min.js', 'mc.yandex.ru/metrika/tag.js']) {
+    const s = document.createElement('script');
+    s.src = `https://${v}?phase=lists`;
+    document.body.append(s);
+  }
+  // Other ways in: a frame, and a redirect from the site's own address.
+  const frame = document.createElement('iframe');
+  frame.src = 'https://www.googletagmanager.com/ns.html?phase=extra';
+  document.body.append(frame);
+  new Image().src = `/__redirect?to=${encodeURIComponent('https://www.facebook.com/tr?phase=extra')}`;
+  // Shared and service workers belong to no page, so they take a different
+  // path in the browser from the page's own worker.
+  new Worker('/tracking/worker.js?phase=worker&via=dedicated');
   new SharedWorker('/tracking/worker.js?phase=worker&via=shared');
   navigator.serviceWorker.register('/tracking/worker.js?phase=worker&via=service');
   document.getElementById('reject').onclick = () => {

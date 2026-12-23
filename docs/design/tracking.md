@@ -103,7 +103,7 @@ The most common trackers were Google advertising (3,706 sites) and Google Analyt
 
 **Principle.** Morph never relies on a site's consent banner. Known trackers are blocked by the browser whatever the banner says, before the page runs and whether or not the person clicks anything. Tracking happens only if the person goes out of their way to allow it, one site at a time. Allowing it is meant to be annoying.
 
-**Status 2026-12-22:** H1 part 1 is in. The floor list below is compiled in and on with no flags, so the vendors in the study are blocked on a stock launch. EasyList and EasyPrivacy, which cover thousands of lesser-known trackers, still need `--adblock-lists=<dir>` and a manual download (`scripts/fetch-filters.sh`). Shipping them is part 2.
+**Status 2026-12-23:** H1 parts 1 and 2 are in. With no flags, Morph blocks the floor list below (compiled in) plus EasyList and EasyPrivacy, about 140,000 rules, compiled into the app bundle. The bundler does the compiling (`crates/bundle/src/filters.rs`), so loading takes about 5 ms instead of 440 ms. Still to do: updating the lists in the background. Until then they're as old as the build.
 
 Bites (each with its own test and a positive control):
 - **H1, blocking on by default.**
@@ -111,7 +111,7 @@ Bites (each with its own test and a positive control):
   - Add Morph's own **floor list**: the hosts of every vendor named above (Google Analytics, Google Tag Manager, Google Ads/DoubleClick, Meta Pixel, Microsoft Clarity/Ads, LinkedIn Insight, HubSpot, Amazon Ads, TikTok Pixel, Criteo, Comscore, Adobe Analytics).
   - The floor list is compiled in, so a missing or corrupt list folder can never turn blocking off.
   - Lists update in the background, never at the cost of the floor.
-  - EasyList and EasyPrivacy are dual-licensed GPLv3 / CC BY-SA 3.0. GPLv3 is compatible with Morph's AGPL, but bundling them needs their notices and attribution in the app.
+  - EasyList and EasyPrivacy are dual-licensed GPLv3 / CC BY-SA 3.0. GPLv3 is compatible with Morph's AGPL. The bundle carries a `NOTICE.txt` with the attribution, the exact versions and links to their source.
   - Known cost: Google Tag Manager, Adobe's tag manager and the HubSpot loader are blocked whole, so the rare site that loads real features through them loses those features until H4's exception exists.
   - Test: a fixture with a "Reject all" banner that loads all these vendors before and after the click. None of their requests reaches the server, in both phases. The positive control is a stock CEF launch, where they all arrive.
 - **H2, consent signals.** Send `Sec-GPC: 1` and expose `navigator.globalPrivacyControl = true`, which is legally binding in some US states. These are signals only; H1 does the blocking. Morph never answers a consent framework (TCF, Google Consent Mode) with "granted".

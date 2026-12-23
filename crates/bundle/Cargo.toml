@@ -8,5 +8,6 @@ publish.workspace = true
 
 [dependencies]
 cef = { workspace = true, features = ["build-util"] }
+adblock.workspace = true
 anyhow = "1"
 semver = "1"
