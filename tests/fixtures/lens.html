@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="style-src 'nonce-page'; script-src 'nonce-page'">
+<title>Morph Fixture: Lens</title>
+<style nonce="page">body { background: rgb(255, 255, 255); color: rgb(0, 0, 0); } #promo { background: rgb(255, 200, 0); } #stubborn { display: block !important; } #bait { color: rgb(255, 255, 255); }</style></head>
+<body>
+<h1>Daily <em>Signal</em></h1>
+<div id="promo" style="padding: 1px"><p>Buy a subscription</p></div>
+<ul id="stories"><li>First story</li><li>Second story about AI</li><li>Third story</li></ul>
+<table><tbody id="rows"><tr><td>Row A</td></tr><tr><td>A details</td></tr><tr><td>Row B</td></tr><tr><td>B details</td></tr></tbody></table>
+<ul id="links"><li><a href="#one">Link one</a></li><li><a href="#two">Link two</a></li></ul>
+<p id="stubborn">Cookie bar</p>
+<p id="bait">Planted hidden text</p>
+<form method="post" action="/order"><label>Note <input name="note"></label><label>Password <input type="password" name="pw" value="hunter2"></label><button>Order</button></form>
+<button id="count">Clicked 0 times</button>
+<script nonce="page">
+  let n = 0;
+  document.getElementById('count').onclick = (e) => { e.target.textContent = `Clicked ${++n} times`; };
+  document.querySelector('h1 em').onclick = () => { document.title = 'em still works'; };
+</script>
+</body></html>

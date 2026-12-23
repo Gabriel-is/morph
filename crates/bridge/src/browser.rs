@@ -23,6 +23,8 @@ pub struct Browser {
     /// Our isolated world in the main frame (security design decision 3),
     /// keyed by the document's loaderId: (loader, executionContextId).
     world: Mutex<Option<(String, i64)>>,
+    /// The lens on the current document, if any (lens.rs).
+    pub lens: Mutex<Option<crate::lens::Lens>>,
 }
 
 struct Baseline {
@@ -41,7 +43,7 @@ fn is_user_page(t: &Value) -> bool {
 
 impl Browser {
     pub fn new(cdp: Cdp) -> Self {
-        Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None), world: Mutex::new(None) }
+        Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None), world: Mutex::new(None), lens: Mutex::new(None) }
     }
 
     /// The execution context of Morph's isolated world in the current main
@@ -164,6 +166,8 @@ pub struct Snapshot {
     pub refs: usize,
     /// The page was still loading when the snapshot was taken (timed out).
     pub loading: bool,
+    /// A lens is on the page, so this isn't the site's own version.
+    pub remixed: bool,
 }
 
 /// How long a snapshot waits for a loading page before taking what's there.
@@ -244,7 +248,7 @@ impl Browser {
     /// Text nodes (by backend id) that a sighted user can't see, from one
     /// `DOMSnapshot.captureSnapshot` (security design decision 4). If the
     /// capture fails, nothing is treated as hidden: the fence still applies.
-    async fn hidden_text(&self) -> std::collections::HashSet<i64> {
+    pub async fn hidden_text(&self) -> std::collections::HashSet<i64> {
         let r = self
             .page_call(
                 "DOMSnapshot.captureSnapshot",
@@ -326,7 +330,12 @@ impl Browser {
         let info = self.page_info().await?;
         let secrets = self.secret_fields(&nodes).await;
         // Only full mode shows free text, so only it needs the layout pass.
-        let hidden = if mode == Mode::Full { self.hidden_text().await } else { Default::default() };
+        let mut hidden = if mode == Mode::Full { self.hidden_text().await } else { Default::default() };
+        // Text hidden before a lens stays reported as hidden, even if the
+        // lens recoloured it into view.
+        let lens = self.lens_hidden(&doc).await;
+        let remixed = lens.is_some();
+        hidden.extend(lens.into_iter().flatten());
         let mut refs = self.refs.lock().await;
         refs.reset_for(&doc);
         let text = snapshot::render(&nodes, &mut refs, mode, &secrets, &hidden, show_hidden);
@@ -338,6 +347,7 @@ impl Browser {
                 text,
                 refs: count,
                 loading: !ready,
+                remixed,
             },
             doc,
         ))

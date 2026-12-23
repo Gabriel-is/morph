@@ -67,7 +67,7 @@ Allow?" "Allow" is remembered in `~/Library/Application Support/Morph/allowed-cl
 instances and the program that launched Morph (`morph-mcp --launch`) are never
 asked. `--approve-clients=ask` turns the prompt on for off-screen runs too.
 
-Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(ref, option)`, `snapshot`. Actions return a one-line digest plus only what changed since your last snapshot (`observe: diff|full|none`), and `snapshot {diff: true}` polls for async changes.
+Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(ref, option)`, `snapshot`, and `apply_lens` / `remove_lens`, which restyle and rearrange the page you're looking at and put it back (`docs/design/lenses.md`). Actions return a one-line digest plus only what changed since your last snapshot (`observe: diff|full|none`), and `snapshot {diff: true}` polls for async changes.
 
 ## Test
 

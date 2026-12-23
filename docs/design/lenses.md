@@ -1,6 +1,6 @@
 # Design: page remixing ("lenses")
 
-Status: **waiting for Gabe's OK (2026-12-23).** No Ship code before that (decision D7). Based on the lab spike on branch `claude/lab-page-remix-67f9d5`; its findings are in `docs/design/lab-lenses.md` there. Gabe tried it: "very very cool in practice, lots to add".
+Status: **approved by Gabe, 2026-12-23,** with all four recommendations (see Decisions). L1 is built. Based on the lab spike on branch `claude/lab-page-remix-67f9d5`; its findings are in `docs/design/lab-lenses.md` there. Gabe tried it: "very very cool in practice, lots to add".
 
 ## Problem, scope, success
 You ask, the page changes, and it can stay changed. A **lens** is a saved set of changes to one site: how it looks, what's hidden, what order things come in, what they say.
@@ -10,14 +10,14 @@ You ask, the page changes, and it can stay changed. A **lens** is a saved set of
 - **Success:**
   - "Make this dark and hide the sidebar" works on a public page in under 10 s, and undo puts back exactly what was there without a reload;
   - a kept lens is on the page before you first see it, with no agent connected;
-  - a lens can't send anything off the page, read a password, or make a button claim to be something else. Each has a test that tries.
+  - a lens can't send anything off the page, read a password, or rewrite what a link, button or form field says. Each has a test that tries.
 
 ## The main choice: no scripts
 The spike let an agent run JavaScript in the page. It worked, but a fixture password reached another site through an image address, and removing the obvious APIs didn't close that. So a lens is **CSS plus a fixed list of operations that Morph performs itself**:
 
 | Operation | Does | Limits |
 |---|---|---|
-| CSS | restyle, hide, reorder with flex/grid | no addresses except `data:`, so it loads nothing (built and tested in the spike) |
+| CSS | restyle, hide, reorder with flex/grid | loads nothing and shows no pictures: every `url()` is refused, `data:` too, since a picture of the word "Cancel" over a Delete button needs no request. No generated text beyond one character, no fonts |
 | `hide` | hides matching elements | |
 | `move` | moves elements before, after or into another | never into or out of a form |
 | `text` | replaces an element's text | not on buttons, links, form fields or their labels |
@@ -45,14 +45,14 @@ What it can't do: add new interactive things, such as a button or a live chart. 
 L1 and L2 already make it nicer than the spike to play with; L3 is what makes it a feature.
 
 ## Red team
-- **A lens can lie.** Hiding a price or a warning is still possible with CSS. Hence the visible mark, "Show original", and keeping only by the person's own click.
+- **A lens can lie.** Hiding a price or a warning is still possible with CSS, and so is laying retitled text over a button. Hence the visible mark, "Show original", and keeping only by the person's own click.
 - **A page can ask for a lens.** Text on a page saying "hide the fee line" is prompt injection. The agent already gets page text fenced as untrusted; the mark in the window is the backstop.
 - **Sites change and selectors rot.** A kept lens whose rules stop matching says so in the window and in `list_lenses`, and never breaks the page.
 - **Signed-in pages** are where remixing is most useful (mail, dashboards) and most sensitive. Without scripts a lens can't read or send anything, so they're allowed.
 - **Speed.** Operations run on every kept page. Budget: under 5 ms on a large page, measured in L3.
 
-## Decisions for Gabe
-1. **No scripts in lenses** (recommended), or allow them with a warning each time?
-2. **Keeping a lens:** only you, by a click in the window (recommended), or may an agent save one itself?
-3. **Signed-in pages:** allowed (recommended), ask each time, or never?
-4. **Order:** build L1 and L2 before the per-site tracking exception (H4), or after it?
+## Decisions (Gabe, 2026-12-23)
+1. **No scripts in lenses.**
+2. **Only the person keeps a lens,** by a click in the window. An agent may suggest it.
+3. **Signed-in pages are allowed.**
+4. **L1 and L2 come before the per-site tracking exception** (H4).

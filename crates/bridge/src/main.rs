@@ -7,6 +7,7 @@ mod browser;
 mod diff;
 mod hidden;
 mod instances;
+mod lens;
 mod cdp;
 mod mcp;
 mod snapshot;

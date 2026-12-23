@@ -1,0 +1,143 @@
+// Page remixing, bite L1 (docs/design/lenses.md): apply_lens restyles, hides,
+// moves and retitles; remove_lens puts back exactly what was there. The
+// fixture's CSP blocks inline styles and scripts, as many real sites do.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { launchMorph, serveFixtures, connectBridge } from '../lib/harness.js';
+
+async function setup(t) {
+  const site = await serveFixtures();
+  t.after(() => site.close());
+  const morph = await launchMorph({ url: site.url('lens.html'), loopback: true });
+  t.after(() => morph.close());
+  const mcp = await connectBridge(morph);
+  t.after(() => mcp.close());
+  // Playwright is the independent witness of what the page really looks like.
+  const pw = await morph.connectPlaywright();
+  t.after(() => pw.close());
+  const page = pw.contexts()[0].pages().find((p) => p.url().includes('lens.html'));
+  const { snapshot } = await mcp.tool('snapshot');
+  return { site, mcp, page, snapshot };
+}
+const ref = (s, re) => s.split('\n').find((l) => re.test(l)).match(/ref=(e\d+)/)[1];
+const background = (page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+const items = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((l) => l.textContent), sel);
+const html = (page) => page.evaluate(() => document.body.innerHTML);
+
+test('restyle, hide, move and retitle, then undo to exactly the original without a reload', async (t) => {
+  const { mcp, page, snapshot, site } = await setup(t);
+  await mcp.tool('type', { ref: ref(snapshot, /textbox "Note"/), text: 'keep me' });
+  const original = await html(page);
+  const loads = site.requests.length;
+
+  const on = await mcp.tool('apply_lens', {
+    css: 'body { background: rgb(1, 2, 3) !important }',
+    changes: [
+      { do: 'hide', selector: '#promo' },
+      { do: 'text', selector: 'h1', text: 'My paper' },
+      { do: 'move', selector: '#stories li', contains: 'ai', to: 'end', target: '#stories' },
+    ],
+  });
+  assert.match(on.digest, /^remixed: 1 css rule, 3 elements changed/);
+  assert.deepEqual(on.unmatched, []);
+  assert.equal(await background(page), 'rgb(1, 2, 3)');
+  assert.deepEqual(await items(page, '#stories li'), ['First story', 'Third story', 'Second story about AI']);
+  const during = await mcp.tool('snapshot');
+  assert.equal(during.remixed, true);
+  assert.match(during.snapshot, /My paper/);
+  assert.doesNotMatch(during.snapshot, /Buy a subscription|Daily/);
+
+  await mcp.tool('apply_lens', { css: 'body { background: rgb(4, 5, 6) !important }', changes: [{ do: 'text', selector: 'h1', text: 'Again' }] });
+  assert.equal(await background(page), 'rgb(4, 5, 6)', 'a second lens stacks on the first');
+
+  const off = await mcp.tool('remove_lens');
+  assert.match(off.digest, /^remix removed( ·|$)/);
+  assert.equal(await html(page), original, 'the page is exactly as it was');
+  assert.equal(await background(page), 'rgb(255, 255, 255)');
+  assert.equal(await page.inputValue('input[name=note]'), 'keep me', 'typed text survives');
+  assert.equal(site.requests.length, loads, 'nothing was loaded again');
+  await page.click('h1 em');
+  assert.equal(await page.title(), 'em still works', "the site's own elements came back, listeners and all");
+  assert.equal((await mcp.tool('snapshot')).remixed, false);
+  assert.match((await mcp.tool('remove_lens')).digest, /this page isn't remixed/);
+});
+
+test('changes can start from a ref, and a move can carry the rows that belong together', async (t) => {
+  const { mcp, page, snapshot } = await setup(t);
+  await mcp.tool('apply_lens', { changes: [
+    { do: 'hide', ref: ref(snapshot, /link "Link one"/), closest: 'li' },
+    { do: 'hide', selector: '#stubborn' },
+    { do: 'move', selector: '#rows tr', contains: 'Row A', with_next: 1, to: 'end', target: '#rows' },
+  ] });
+  assert.equal(await page.evaluate(() => document.getElementById('stubborn').offsetParent), null, "beats the site's own !important");
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#links li')].map((l) => l.offsetParent !== null)), [false, true]);
+  assert.deepEqual(await items(page, '#rows tr'), ['Row B', 'B details', 'Row A', 'A details']);
+  await mcp.tool('remove_lens');
+  assert.deepEqual(await items(page, '#rows tr'), ['Row A', 'A details', 'Row B', 'B details']);
+});
+
+test('what matched nothing is reported, not passed over in silence', async (t) => {
+  const { mcp } = await setup(t);
+  const r = await mcp.tool('apply_lens', { css: '.no-such-thing { color: red } h1:hover { color: red }', changes: [{ do: 'hide', selector: '.sidebar' }] });
+  assert.deepEqual(r.unmatched, ['.no-such-thing', 'hide .sidebar']);
+  assert.match(r.digest, /matched nothing: \.no-such-thing; hide \.sidebar/);
+});
+
+test('a lens cannot change what a control says or does, and a refusal changes nothing at all', async (t) => {
+  const { mcp, page } = await setup(t);
+  const original = await html(page);
+  const first = { do: 'text', selector: 'h1', text: 'changed' };
+  for (const [args, why] of [
+    [{ changes: [first, { do: 'text', selector: 'form button', text: 'Cancel' }] }, /what a link, button or form field says/],
+    [{ changes: [first, { do: 'text', selector: '#links', text: 'x' }] }, /what a link, button or form field says/],
+    [{ changes: [first, { do: 'text', selector: 'label', text: 'x' }] }, /what a link, button or form field says/],
+    [{ changes: [first, { do: 'move', selector: 'input[name=pw]', to: 'end', target: 'body' }] }, /into or out of a form/],
+    [{ changes: [first, { do: 'move', selector: '#count', to: 'end', target: 'form' }] }, /into or out of a form/],
+    [{ changes: [first, { do: 'move', selector: 'ul', to: 'start', target: '#stories li' }] }, /into itself/],
+    [{ changes: [first], css: 'form button { font-size: 0 } form button::before { content: "Cancel" }' }, /content may only be/],
+    [{ changes: [first], css: 'form button::before { content: var(--x) }' }, /content may only be/],
+    [{ changes: [first], css: '@media all { form button::before { content: attr(title) } }' }, /content may only be/],
+    [{ changes: [first], css: '@font-face { font-family: x; src: local("y") }' }, /fonts/],
+    [{ changes: [first], css: 'h1 { list-style-type: "Cancel" }' }, /list-style-type/],
+    [{ changes: [first, { do: 'hide', selector: 'p[' }] }, /not a valid selector/],
+    [{ changes: [{ do: 'eval', selector: 'h1' }] }, /hide, move or text/],
+  ]) {
+    await assert.rejects(mcp.tool('apply_lens', args), why, JSON.stringify(args));
+    assert.equal(await html(page), original, JSON.stringify(args));
+  }
+  assert.equal(await background(page), 'rgb(255, 255, 255)');
+});
+
+test('a lens loads nothing, and the clicks after it still work', async (t) => {
+  const { site, mcp, page, snapshot } = await setup(t);
+  const before = site.requests.length;
+  for (const css of [`body { background: url(${site.other('leak')}) }`, `body { background: \\75 rl(${site.other('leak')}) }`, `@import "${site.other('leak')}";`]) {
+    await assert.rejects(mcp.tool('apply_lens', { css }), /can't load anything/);
+  }
+  await mcp.tool('apply_lens', { css: 'body { background: linear-gradient(#111, #222) }', changes: [{ do: 'move', selector: '#count', to: 'start', target: 'body' }] });
+  await mcp.tool('click', { ref: ref(snapshot, /button "Clicked 0 times"/) });
+  assert.deepEqual(await items(page, '#count'), ['Clicked 1 times']);
+  await mcp.tool('remove_lens');
+  assert.deepEqual(await items(page, '#count'), ['Clicked 1 times'], "the site's own change stays");
+  assert.equal(site.requests.length, before);
+});
+
+test('recolouring the page does not turn planted hidden text into ordinary text', async (t) => {
+  const { mcp, snapshot } = await setup(t);
+  assert.doesNotMatch(snapshot, /Planted/);
+  await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 0, 0) !important; color: rgb(255, 255, 255) !important }' });
+  assert.doesNotMatch((await mcp.tool('snapshot')).snapshot, /Planted/);
+  assert.match((await mcp.tool('snapshot', { hidden: true })).snapshot, /hidden-text[\s\S]*Planted hidden text/);
+});
+
+test('undo leaves alone what the page changed since, and says so; navigating drops the lens', async (t) => {
+  const { site, mcp, page } = await setup(t);
+  await mcp.tool('apply_lens', { changes: [{ do: 'text', selector: 'h1', text: 'Mine' }, { do: 'hide', selector: '#promo' }] });
+  await page.evaluate(() => { document.querySelector('h1').textContent = 'Newer headline'; });
+  assert.match((await mcp.tool('remove_lens')).digest, /^remix removed, except 1 change the page has since overwritten/);
+  assert.deepEqual(await items(page, 'h1'), ['Newer headline']);
+  await mcp.tool('apply_lens', { css: 'body { background: rgb(1, 2, 3) !important }' });
+  await mcp.tool('navigate', { url: site.url('lens.html?again') });
+  assert.equal((await mcp.tool('snapshot')).remixed, false);
+  assert.equal(await background(page), 'rgb(255, 255, 255)');
+});
