@@ -89,7 +89,7 @@ Fingerprinting reads stable traits and hashes them. There are two defences:
 - **T6:** fonts (B4) + WebRTC options (B8).
 - **T7:** `tracking_report` + the published claim wording.
 - **T8, Lab:** CNAME uncloaking (A7, now in H5), HSTS/favicon over HTTPS (A4), public-suite runs.
-- **H1–H6:** hard-blocked tracking; see the next section. H1 and H4 come before T4.
+- **H1–H7:** hard-blocked tracking; see the next section. H1 and H4 come before T4.
 
 Farbling lives in the renderer (Blink). Without patching Chromium it means **injected main-world shims** at document start in every frame and worker. Shims are detectable (a "lying" fingerprint is itself a signal, discussed below), and Brave does this inside Blink. Spike question for T5: is the shim approach good enough, or does Morph need a Chromium patch set? A patch set is a big step: Morph builds on CEF's binaries today.
 
@@ -132,7 +132,9 @@ Bites (each with its own test and a positive control):
 
 - **H6, Morph's own calls home.** Found while testing H1: with no page asking, every launch contacts `www.google.com/async/folae` and `update.googleapis.com/service/update2/json` (measured for 45 s, off-screen and headed). A page-level blocker can't see these, because the browser makes them. Turn them off, then add a test that a fresh launch on a local page contacts nothing but that page.
 
-Order: H1 → H4 → H2 → H6 → H3 → H5. H1 and H4 come before T4 (fingerprinting).
+- **H7, WebSockets.** CEF's request hook never sees a `wss://` connection, so a page can open one to a blocked tracker (found by the review of H1). Find a hook that covers it, and test it.
+
+Order: H1 → H7 → H4 → H2 → H6 → H3 → H5. H1 and H4 come before T4 (fingerprinting).
 
 **Settled 2026-12-22:** this principle overrode decision 2, under which signing in kept a site automatically. Only the person's explicit "keep" keeps a site now; see decision 5. H4 also makes decision 4's per-site off switch for agents last one session (at most 24 h).
 

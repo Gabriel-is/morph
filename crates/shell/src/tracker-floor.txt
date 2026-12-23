@@ -18,10 +18,11 @@
 ||googleadservices.com^$third-party
 ||googletagservices.com^$third-party
 ||2mdn.net^$third-party
-||adservice.google.com^$third-party
-||google.com/ads/$third-party
-||google.com/pagead/$third-party
-||google.com/ccm/$third-party
+! google.*: ad pixels use the visitor's country domain (google.de, google.co.uk)
+||adservice.google.*^$third-party
+||google.*/ads/$third-party
+||google.*/pagead/$third-party
+||google.*/ccm/$third-party
 ! Meta Pixel (not sdk.js, which is Facebook login)
 ||connect.facebook.net/*/fbevents.js$third-party
 ||connect.facebook.net/signals/$third-party

@@ -12,14 +12,16 @@ import { launchMorph, serveFixtures, connectBridge, FIXTURES } from '../lib/harn
 // The vendor list lives in the fixture; read it from there so they can't drift.
 const page = readFileSync(join(FIXTURES, 'tracking/reject-all.html'), 'utf8');
 const VENDORS = [...page.match(/VENDORS = \[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+const WORKER = 'www.google-analytics.com/g/collect'; // from tracking/worker.js
 const SITE = 'news.morph.test';
 // Every host goes to the fixture server, port included, so the page can use
 // the trackers' real URLs and no request leaves the machine.
 const net = (port) => [`--host-resolver-rules=MAP * 127.0.0.1:${port}`, '--ignore-certificate-errors'];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Load the page, click "Reject all", and return the requests that arrived. */
-async function run(t, extraArgs = []) {
+/** Load the page, click "Reject all", and return the requests that arrived.
+ * `expect`: how many tracker requests to wait for (the control's; else 0). */
+async function run(t, extraArgs = [], expect = 0) {
   const site = await serveFixtures({ tls: true });
   t.after(() => site.close());
   const morph = await launchMorph({ url: `https://${SITE}/tracking/reject-all.html`, extraArgs: [...net(site.port), ...extraArgs] });
@@ -32,15 +34,18 @@ async function run(t, extraArgs = []) {
   const { snapshot } = await mcp.tool('snapshot');
   await mcp.tool('click', { ref: snapshot.match(/button "Reject all".*?ref=(e\d+)/)[1] });
   await until(() => arrived(`${SITE}/content/main.js`, 'after').length);
-  await wait(1000); // anything not blocked has arrived by now (see the control)
-  return { morph, site, arrived };
+  await until(() => arrived(`${SITE}/content/main.js`, 'worker').length === 2); // both workers ran
+  const trackers = () => site.requests.filter((r) => r.query.includes('phase=') && [...VENDORS, WORKER].includes(r.host + r.path));
+  if (expect) await until(() => trackers().length >= expect);
+  else await wait(1000); // time for a leak to show up
+  return { morph, site, arrived, trackers };
 }
 
-function assertBlocked({ site, arrived }) {
+function assertBlocked({ arrived, trackers }) {
   // The page tags its requests with phase=; Chromium's own calls to Google
   // (a separate gap, see tracking.md) have none.
-  const leaked = site.requests.filter((r) => r.query.includes('phase=') && VENDORS.includes(r.host + r.path)).map((r) => r.host + r.path + r.query);
-  assert.deepEqual(leaked, [], 'trackers reached the server');
+  assert.deepEqual(trackers().map((r) => r.host + r.path + r.query), [], 'trackers reached the server');
+  assert.equal(arrived(`${SITE}/content/main.js`, 'worker').length, 2, 'the shared and service workers ran');
   for (const phase of ['before', 'after']) {
     assert.ok(arrived(`${SITE}/content/main.js`, phase).length, `the site's own script loads (${phase})`);
     assert.ok(arrived('connect.facebook.net/en_US/sdk.js', phase).length, `Facebook login loads (${phase})`);
@@ -54,13 +59,14 @@ test('with no flags, no known tracker loads, before or after "Reject all"', asyn
 });
 
 test('positive control: without the built-in list, every tracker loads, before and after', async (t) => {
-  const { arrived, morph } = await run(t, ['--test-only-no-tracker-floor']);
+  const { arrived, morph } = await run(t, ['--test-only-no-tracker-floor'], VENDORS.length * 6 + 2);
   for (const phase of ['before', 'after']) {
     for (const v of VENDORS) {
       const via = arrived(v, phase).map((r) => r.query.match(/via=(\w+)/)?.[1] ?? 'script').sort();
       assert.deepEqual(via, ['beacon', 'img', 'script'], `${v} (${phase})`);
     }
   }
+  assert.deepEqual(arrived(WORKER, 'worker').map((r) => r.query.match(/via=(\w+)/)[1]).sort(), ['service', 'shared']);
   assert.match(morph.log(), /WARNING: built-in tracker blocking is OFF/);
 });
 

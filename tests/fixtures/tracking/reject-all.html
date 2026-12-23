@@ -13,6 +13,7 @@
     'pagead2.googlesyndication.com/pagead/js/adsbygoogle.js',
     'www.googleadservices.com/pagead/conversion.js',
     'www.google.com/pagead/1p-user-list/1/',
+    'www.google.de/pagead/1p-user-list/1/',
     'connect.facebook.net/en_US/fbevents.js',
     'www.facebook.com/tr',
     'www.clarity.ms/tag/abc',
@@ -43,6 +44,9 @@
     }
   }
   load('before');
+  // Workers belong to no page, so they take a different path in the browser.
+  new SharedWorker('/tracking/worker.js?phase=worker&via=shared');
+  navigator.serviceWorker.register('/tracking/worker.js?phase=worker&via=service');
   document.getElementById('reject').onclick = () => {
     document.getElementById('state').textContent = 'rejected';
     load('after');

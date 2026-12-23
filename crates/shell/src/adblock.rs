@@ -146,18 +146,46 @@ wrap_request_handler! {
             _request: Option<&mut Request>,
             _is_navigation: ::std::os::raw::c_int,
             _is_download: ::std::os::raw::c_int,
-            _request_initiator: Option<&CefString>,
+            request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
             // Always: the sign-in check needs a main-frame POST's body, which
             // only this hook sees. Blocking itself still needs the engine.
-            Some(BlockingResourceHandler::new())
+            Some(BlockingResourceHandler::new(origin(request_initiator)))
+        }
+    }
+}
+
+fn origin(initiator: Option<&CefString>) -> String {
+    initiator.map(|i| i.to_string()).unwrap_or_default()
+}
+
+wrap_request_context_handler! {
+    // Requests that belong to no browser: shared and service workers. CEF
+    // asks the browser's own handler first, so page requests don't come here.
+    pub struct WorkerRequestHandler;
+
+    impl RequestContextHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(BlockingResourceHandler::new(origin(request_initiator)))
         }
     }
 }
 
 wrap_resource_request_handler! {
-    pub struct BlockingResourceHandler;
+    pub struct BlockingResourceHandler {
+        // The origin that made the request (empty if CEF doesn't say).
+        initiator: String,
+    }
 
     impl ResourceRequestHandler {
         fn on_before_resource_load(
@@ -184,11 +212,11 @@ wrap_resource_request_handler! {
                 }
             }
             // The frame's URL decides first- vs third-party. Requests with no
-            // frame (service workers) fall back to the referrer.
+            // frame (shared and service workers) use the origin that made them.
             let source = frame
                 .map(|f| CefString::from(&f.url()).to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| CefString::from(&request.referrer_url()).to_string());
+                .unwrap_or_else(|| self.initiator.clone());
             let method = CefString::from(&request.method()).to_string();
             if should_block(&url, &source, request_type(request.resource_type()), &method) {
                 ReturnValue::CANCEL
@@ -217,6 +245,8 @@ mod tests {
             "https://www.facebook.com/tr?id=1&ev=PageView",
             "https://www.facebook.com/tr/?id=1",
             "https://px.ads.linkedin.com/collect",
+            "https://www.google.de/pagead/1p-user-list/1/",
+            "https://www.google.co.uk/ads/ga-audiences",
         ] {
             assert!(should_block(url, site, "script", "GET"), "{url}");
         }
@@ -226,6 +256,8 @@ mod tests {
             "https://www.facebook.com/translate/x.js",
             "https://www.google.com/recaptcha/api.js",
             "https://notdoubleclick.net/a.js",
+            "https://www.google.de/maps/x.js",
+            "https://google.news.example/adsx/a.js",
         ] {
             assert!(!should_block(url, site, "script", "GET"), "{url}");
         }

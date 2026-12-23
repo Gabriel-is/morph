@@ -59,6 +59,12 @@ wrap_browser_process_handler! {
             crate::surface::create_browser(&self.config, &mut client);
             *self.client.borrow_mut() = Some(client);
         }
+
+        /// Profiles opened from Chromium's own UI get the worker handler too
+        /// (Morph's own window gets it in surface.rs).
+        fn default_request_context_handler(&self) -> Option<RequestContextHandler> {
+            Some(crate::adblock::WorkerRequestHandler::new())
+        }
     }
 }
 
