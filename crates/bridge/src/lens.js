@@ -45,7 +45,7 @@
   const GROUPS = known('CSSMediaRule', 'CSSSupportsRule', 'CSSContainerRule', 'CSSLayerBlockRule', 'CSSScopeRule', 'CSSStartingStyleRule', 'CSSKeyframesRule');
   const DECLARATIONS = known('CSSStyleRule', 'CSSKeyframeRule', 'CSSNestedDeclarations');
   const HARMLESS = known('CSSLayerStatementRule');
-  const DRAWS_TEXT = /^(content|quotes|list-style-type|text-overflow|hyphenate-character|-webkit-hyphenate-character|text-emphasis-style|-webkit-text-emphasis-style|block-ellipsis|line-clamp)$/;
+  const DRAWS_TEXT = /^(all|content|quotes|list-style-type|text-overflow|hyphenate-character|-webkit-hyphenate-character|text-emphasis-style|-webkit-text-emphasis-style|block-ellipsis|line-clamp)$/;
   const TAKES_STRINGS = /^(font-family|font-feature-settings|font-variation-settings|font-language-override|grid-template-areas|grid-template)$/;
   const checkStyle = (style) => {
     for (const p of style) {
