@@ -91,7 +91,13 @@ export async function serveFixtures() {
   // `other(p)`: the same server as a different site (localhost), for
   // first- vs third-party tests without DNS.
   const other = (p) => `http://localhost:${port}/${p}`;
-  return { base, port, posts, requests, url: (p) => `${base}/${p}`, other, close: () => new Promise((r) => server.close(r)) };
+  return { base, port, posts, requests, url: (p) => `${base}/${p}`, other, close: () => new Promise((r) => {
+    // End keep-alive sockets too. Chromium's helpers can hold them open after
+    // Morph exits, and server.close() alone waits for every one of them: on
+    // the CI runner that added 60-600 s to each test that loaded pages.
+    server.close(r);
+    server.closeAllConnections();
+  }) };
 }
 
 /** Launch Morph off-screen and wait until its CDP hub is serving.
