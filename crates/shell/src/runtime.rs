@@ -50,7 +50,7 @@ pub fn sweep(dir: &Path) -> usize {
     let mut swept = 0;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let Some(stem) = name.strip_suffix(".json").or_else(|| name.strip_suffix(".sock")) else { continue };
+        let Some(stem) = name.strip_suffix(".json").or_else(|| name.strip_suffix(".sock")).or_else(|| name.strip_suffix(".sock.new")) else { continue };
         let Ok(pid) = stem.parse::<i32>() else { continue };
         // SAFETY: signal 0 only checks existence.
         let alive = unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
@@ -134,9 +134,8 @@ pub fn token_matches(given: &str) -> bool {
 /// location is too long (long HOME or $MORPH_RUNTIME_DIR), use a short
 /// per-user dir, /tmp/morph-<uid>, with the same owner and 0700 checks.
 pub fn socket_path(run_dir: &Path, pid: u32) -> Result<PathBuf, String> {
-    const SUN_PATH_MAX: usize = 103; // 104 including the trailing NUL
     let default = run_dir.join(format!("{pid}.sock"));
-    if default.as_os_str().len() <= SUN_PATH_MAX {
+    if default.as_os_str().len() <= crate::cdp_socket::MAX_PATH {
         return Ok(default);
     }
     // SAFETY: getuid has no preconditions.
@@ -150,7 +149,7 @@ pub fn socket_path(run_dir: &Path, pid: u32) -> Result<PathBuf, String> {
         return Err(format!("{} is not a private directory owned by you; refusing", short.display()));
     }
     let p = short.join(format!("{pid}.sock"));
-    if p.as_os_str().len() > SUN_PATH_MAX {
+    if p.as_os_str().len() > crate::cdp_socket::MAX_PATH {
         return Err(format!("socket path {} is too long", p.display()));
     }
     Ok(p)

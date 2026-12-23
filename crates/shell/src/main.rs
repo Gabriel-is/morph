@@ -86,8 +86,8 @@ fn main() {
             }
         },
     };
-    if socket_path.as_os_str().len() > 103 {
-        log!("morph: socket path {} exceeds the 104-byte limit; refusing", socket_path.display());
+    if socket_path.as_os_str().len() > cdp_socket::MAX_PATH {
+        log!("morph: socket path {} is longer than {} bytes; refusing", socket_path.display(), cdp_socket::MAX_PATH);
         std::process::exit(2);
     }
     // S1: who may connect without asking. The launcher holding our lifeline
@@ -142,6 +142,13 @@ fn main() {
                 l.millis
             ),
             Err(e) => log!("morph: adblock: no extra lists loaded: {e}"),
+        }
+    }
+
+    if !config.temp_profile {
+        let fixed = repair_profile(&config.profile_dir, 3);
+        if fixed > 0 {
+            log!("morph: repaired {fixed} unusable folder{} in the profile", if fixed == 1 { "" } else { "s" });
         }
     }
 
@@ -205,4 +212,30 @@ fn main() {
     if let Some(dir) = scratch {
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// Make folders in the profile usable again if their owner can't enter them.
+/// Morph before 2026-12-23 could leave one that way (see
+/// `cdp_socket::configure`), and Chromium then never saves to it. Symlinks
+/// aren't followed. Returns how many it fixed.
+fn repair_profile(dir: &std::path::Path, depth: u32) -> usize {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixed = 0;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        // DirEntry's metadata doesn't follow symlinks.
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_dir() {
+            continue;
+        }
+        let mode = meta.permissions().mode() & 0o7777;
+        if mode & 0o700 != 0o700
+            && std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode | 0o700)).is_ok()
+        {
+            fixed += 1;
+        }
+        if depth > 1 {
+            fixed += repair_profile(&entry.path(), depth - 1);
+        }
+    }
+    fixed
 }
