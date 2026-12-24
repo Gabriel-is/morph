@@ -30,11 +30,17 @@ Switches: `--url`, `--headed` (native window; default is off-screen), `--cdp-loo
 ads and trackers with no flags; this uses the `*.txt` Adblock Plus lists in the folder instead of the
 bundled EasyList + EasyPrivacy). Run `./scripts/fetch-filters.sh` before bundling to include those lists. See `docs/design/` for design notes.
 
+**Install it as an app:** `./scripts/install.sh` builds, signs and puts `Morph.app` in `~/Applications`.
+Opened as an app (Finder, Dock, a link), Morph shows a window; run from a terminal it stays off-screen
+unless you pass `--headed`. To make it your default browser, pick it in System Settings → Desktop & Dock →
+Default web browser. Morph never changes that itself.
+
 **Profiles.** A window you open keeps its profile in `~/Library/Application Support/Morph/Profile`, so
 cookies on kept sites, history and bookmarks survive a restart. Opening Morph again adds a tab to the
 window that's running. Off-screen runs, and windows a program starts (`morph-mcp --launch`), get a
 temporary profile that's removed on exit; `--temp-profile` gives you one too. `--profile-dir=<dir>` picks
-any folder. Morph refuses one that other users can open.
+any folder, but only a window you open can use your own profile, and Morph refuses a folder that other
+users can open.
 
 A kept profile's cookies and saved passwords are encrypted with a key in your login Keychain
 ("MorphApp Safe Storage"), so macOS may ask you to allow Morph; choose "Always Allow". A build that isn't

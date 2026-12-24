@@ -32,6 +32,7 @@ use cef::{args::Args, *};
 use config::Config;
 
 fn main() {
+    let as_app = profile::opened_as_app();
     let _guard = platform::load_cef(false);
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     platform::install_application();
@@ -48,10 +49,13 @@ fn main() {
         std::process::exit(code);
     }
 
-    let mut config = match Config::from_command_line(&cmd) {
+    let mut config = match Config::from_command_line(&cmd, as_app) {
         Ok(c) => c,
         Err(e) => {
             log!("morph: {e}");
+            if as_app {
+                platform::tell("Morph can't start", &e);
+            }
             std::process::exit(2);
         }
     };
@@ -173,14 +177,16 @@ fn main() {
         }
     }
 
-    if !config.temp_profile {
+    if !config.temp_profile && !config.handing_over {
         let fixed = repair_profile(&config.profile_dir, 3);
         if fixed > 0 {
             log!("morph: repaired {fixed} unusable folder{} in the profile", if fixed == 1 { "" } else { "s" });
         }
     }
 
-    if let Err(e) = keychain::prepare(&config) {
+    if !config.handing_over
+        && let Err(e) = keychain::prepare(&config)
+    {
         log!("morph: {e}");
         if config.surface == config::Surface::Native && !config.background {
             platform::tell("Morph can't open your profile", &e);
@@ -213,6 +219,13 @@ fn main() {
             let _ = std::fs::remove_dir_all(dir);
         }
         std::process::exit(if handed_over { 0 } else { 1 });
+    }
+    if config.handing_over {
+        // The other Morph quit in the meantime, so this one got the profile,
+        // but without its protections set up. Don't browse like that.
+        log!("morph: the Morph using this profile just quit; open Morph again");
+        cdp_socket::cleanup();
+        std::process::exit(1);
     }
     platform::prepare_surface(config.surface, config.background);
     // After initialize, so these replace Chromium's default signal handling.

@@ -964,6 +964,7 @@ dependencies = [
  "adblock",
  "anyhow",
  "cef",
+ "plist",
  "semver",
  "serde",
  "serde_json",
