@@ -165,9 +165,9 @@ fn check_css(css: &str) -> Result<()> {
         bail!("css is longer than {MAX_CSS} bytes");
     }
     let plain = unescape(css).to_ascii_lowercase();
-    for f in ["@import", "url(", "image-set(", "image(", "src("] {
+    for f in ["@import", "url(", "image-set(", "image(", "src(", "attr("] {
         if plain.contains(f) {
-            bail!("refused: lens CSS can't load anything or show pictures, so {f}{} isn't allowed", if f.ends_with('(') { ")" } else { "" });
+            bail!("refused: lens CSS can't load anything, show pictures or read attributes, so {f}{} isn't allowed", if f.ends_with('(') { ")" } else { "" });
         }
     }
     Ok(())
@@ -212,7 +212,7 @@ mod tests {
     fn plain_css_passes() {
         for css in [
             "body { background: #111; color: #eee }",
-            ".q::before { content: '\\201C' }",
+            ".q::before { content: '' }",
             "body { background: linear-gradient(#111, #222) }",
         ] {
             assert!(check_css(css).is_ok(), "{css}");
@@ -231,6 +231,7 @@ mod tests {
             "a { --x: u\\72l(https://evil.test/); background: var(--x) }",
             "a { background: image-set('https://evil.test/' 1x) }",
             "@import 'https://evil.test/x.css';",
+            "input { width: calc(\\61 ttr(value type(<number>)) * 1px) }",
         ] {
             assert!(check_css(css).is_err(), "{css}");
         }

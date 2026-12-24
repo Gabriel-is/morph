@@ -109,14 +109,18 @@ test('a lens cannot change what a control says or does, and a refusal changes no
     // Nor can CSS draw it there.
     ...[
       '#del::before { content: "Cancel" }',
+      '#del::before { content: "O" } #del::after { content: "K" }',
       '#del::before { content: var(--x) }',
-      '@media all { #del::before { content: attr(title) } }',
       'body { & #del::before { content: "Cancel" } }',
       '@keyframes k { from, to { content: "Cancel" } } #del::before { content: ""; animation: k 1s infinite }',
+      '#del::before { content: counter(x, upper-alpha) }',
+      '#del b { counter-set: list-item 42150614 }',
+      '#del b { counter-reset: x 5 }',
+      '#del b { counter-increment: x 5 }',
+      '#del b { display: list-item; list-style: inside upper-alpha }',
       '#del { display: list-item; list-style-type: "Cancel" }',
       '#del { display: list-item; --x: "Cancel "; list-style: inside var(--x) }',
       '#del { display: list-item; list-style: inside var(--from-the-site) }',
-      '#del { display: list-item; list-style-type: attr(title) }',
       '#del { display: list-item; list-style-type: --f() }',
       '@function --f() { result: "Cancel " } #del { color: red }',
       '@property --x { syntax: "*"; inherits: true; initial-value: "Cancel" }',
@@ -125,9 +129,22 @@ test('a lens cannot change what a control says or does, and a refusal changes no
       ':root { --label: "Cancel" }',
       '#del { quotes: "Cancel" "" }',
       '#del { all: var(--x) }',
+      '#del { text-overflow: "Cancel" }',
+      '#del { direction: rtl; unicode-bidi: bidi-override }',
+      // Values that read the page, or that we don't know.
+      'input { field-sizing: content }',
+      'input { width: calc(sibling-index() * 1px) }',
+      'input { width: if(style(--x: 1): 1px; else: 2px) }',
+      'input { width: --f(1px) }',
+      // What's never on screen stays off it.
+      'script { display: block !important }',
+      'head, head title, head style { display: block !important }',
     ].map((css) => [{ changes: [first], css }, /CSS may not/]),
     [{ changes: [first, { do: 'hide', selector: 'p[' }] }, /not a valid selector/],
     [{ changes: [{ do: 'eval', selector: 'h1' }] }, /hide, move or text/],
+    [{ changes: [first], css: '#del::before { content: attr(title) }' }, /read attributes/],
+    [{ changes: [first], css: 'input[name=pw] { width: calc(\\61 ttr(value type(<number>)) * 1px) !important }' }, /read attributes/],
+    [{ changes: [first], observe: 'bogus' }, /unknown observe value/],
   ]) {
     await assert.rejects(mcp.tool('apply_lens', args), why, JSON.stringify(args));
     assert.equal(await html(page), original, JSON.stringify(args));
@@ -135,16 +152,16 @@ test('a lens cannot change what a control says or does, and a refusal changes no
   assert.equal(await background(page), 'rgb(255, 255, 255)');
 });
 
-test('ordinary styling still works: variables, fonts, nesting, animations, one-character icons', async (t) => {
+test('ordinary styling still works: variables, fonts, nesting, animations, gradients', async (t) => {
   const { mcp, page } = await setup(t);
   await mcp.tool('apply_lens', { css: `
     :root { --bg: rgb(9, 9, 9); }
     body { background: var(--bg) !important; font: 18px/1.5 "Georgia", serif; & h1 { color: red; } }
-    @media (min-width: 1px) { h1::before { content: "★"; } li { list-style: square inside; } }
+    @media (min-width: 1px) { h1::before { content: ""; display: block; height: 3px; background: linear-gradient(90deg, red, var(--bg)); } li { list-style: square inside; } }
     @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
     h1 { animation: fade 1ms; display: grid; grid-template-areas: "a b"; text-overflow: ellipsis; }` });
   assert.equal(await background(page), 'rgb(9, 9, 9)');
-  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('h1'), '::before').content), '"★"');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('h1'), '::before').height), '3px');
 });
 
 test('a call that is refused, or matches nothing, does not count as a remix', async (t) => {
@@ -218,10 +235,10 @@ test('text that became hard to read is reported, inside the fence', async (t) =>
 
 test('what matched cannot be used to spell out a password, a token or unseen text', async (t) => {
   const { mcp } = await setup(t);
-  const no = /can't test the (value|content) attribute|only the whole data-key attribute/;
+  const no = /can't test the (value|content) attribute|only the whole (data-key|href|src) attribute/;
   for (const sel of [
     'input[type=password][value^="h"]', '[value]', '[VALUE*="unt" i]', '[*|value^=h]', '[\\76 alue^="h"]', '[ value = "hunter2" ]',
-    'body:has(input[value^="h"])', ':is(p, [value$="2"])', '[title="]"][value^=h]', 'meta[content^="tok"]', '[data-key^="se"]',
+    'body:has(input[value^="h"])', ':is(p, [value$="2"])', '[title="]"][value^=h]', 'meta[content^="tok"]', '[data-key^="se"]', 'a[href*="o"]', 'img[src^="h"]',
   ]) {
     await assert.rejects(mcp.tool('apply_lens', { css: `${sel} { color: red }` }), no, `css ${sel}`);
     await assert.rejects(mcp.tool('apply_lens', { css: `body { & ${sel} { color: red } }` }), no, `nested ${sel}`);
@@ -235,7 +252,7 @@ test('what matched cannot be used to spell out a password, a token or unseen tex
   const r = await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: 'script', contains: 'customElements' }, { do: 'hide', selector: 'textarea', contains: 'draft' }] });
   assert.equal(r.unmatched.length, 2, JSON.stringify(r.unmatched));
   // Ordinary attribute selectors still work.
-  const ok = await mcp.tool('apply_lens', { css: 'a[href^="#o"] { color: red } [data-key="secret-key"] { color: red } [data-key] { color: red } [class*="none"] { color: red }' });
+  const ok = await mcp.tool('apply_lens', { css: 'a[href="#one"] { color: red } [data-key="secret-key"] { color: red } [data-key] { color: red } [class*="none"] { color: red }' });
   assert.deepEqual(ok.unmatched, ['[class*="none"]']);
 });
 

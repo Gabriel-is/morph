@@ -42,8 +42,8 @@ fn is_user_page(t: &Value) -> bool {
 }
 
 /// Does a field hold a password, card number or one-time code? All arguments
-/// in lower case. Keep in step with `secret` in screenshot.js.
-fn is_secret(ty: &str, autocomplete: &str, names: &[String]) -> bool {
+/// in lower case. Used for snapshots and pictures alike.
+pub fn is_secret(ty: &str, autocomplete: &str, names: &[String]) -> bool {
     const WORDS: [&str; 6] = ["passw", "passcode", "passphrase", "pwd", "cvv", "cvc"];
     const JOINED: [&str; 3] = ["cardnum", "ccnum", "onetime"];
     ty == "password"
@@ -373,7 +373,7 @@ mod tests {
         assert!(is_secret("password", "", &[]));
         assert!(is_secret("text", "section-a cc-number", &[]));
         assert!(is_secret("text", "current-password", &[]));
-        for n in ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "one-time-code"] {
+        for n in ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "cc-number", "cc_num", "one-time-code"] {
             assert!(named(n), "{n}");
         }
         for n in ["note", "email", "passenger", "discard", "compass", "phone"] {

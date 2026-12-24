@@ -3,11 +3,6 @@
 // down, as JPEG. The page itself is never touched.
 async (png, rects, maxWidth) => {
   if (!png) {
-    // Keep in step with `is_secret` in browser.rs. Names count too: "show
-    // password" turns the field into ordinary text.
-    const secret = (el) => el.matches('input, textarea') && (el.type === 'password'
-      || (el.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/).some((t) => t.startsWith('cc-') || t === 'one-time-code' || t.endsWith('-password'))
-      || ['name', 'id'].some((a) => /passw|passcode|passphrase|pwd|cvv|cvc|card-?_?num|ccnum|one-?_?time/i.test(el.getAttribute(a) ?? '')));
     // Would something draw it a second time, outside its own box?
     const twice = (el) => {
       for (let n = el; n; n = n.assignedSlot ?? n.parentElement ?? (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null)) {
@@ -16,23 +11,24 @@ async (png, rects, maxWidth) => {
       }
       return false;
     };
-    let copied = false;
     const out = [];
     const walk = (root) => {
       for (const el of root.querySelectorAll('*')) {
         // Frames are other documents: payment forms use them, and we can't tell.
-        const kind = secret(el) ? 'secret' : /^(iframe|frame|object|embed|fencedframe)$/.test(el.localName) ? 'frame' : null;
+        const kind = el.matches('input, textarea') ? 'field' : /^(iframe|frame|object|embed|fencedframe)$/.test(el.localName) ? 'frame' : null;
         if (kind) {
-          copied ||= twice(el);
           const r = el.getBoundingClientRect();
-          if (r.width && r.height && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight) out.push({ kind, x: r.x, y: r.y, w: r.width, h: r.height });
+          if (r.width && r.height && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight) {
+            const a = (n) => el.getAttribute(n) ?? '';
+            // Which fields are secret is decided in Rust, the same way as for snapshots.
+            out.push({ kind, x: r.x, y: r.y, w: r.width, h: r.height, twice: twice(el), type: el.type ?? '', autocomplete: a('autocomplete'), names: [a('name'), a('id')] });
+          }
         }
         if (el.shadowRoot) walk(el.shadowRoot);
       }
     };
     walk(document);
-    const why = copied ? 'a shadow or reflection draws a secret field or frame a second time, so it can\'t be painted over. Remove that styling (filter: drop-shadow, -webkit-box-reflect) or the remix'
-      : visualViewport.scale !== 1 ? 'the window is pinch-zoomed; ask the person to zoom back out'
+    const why = visualViewport.scale !== 1 ? 'the window is pinch-zoomed; ask the person to zoom back out'
       : document.activeViewTransition ? 'the page is in the middle of a transition; try again' : null;
     return { rects: out, width: innerWidth, why };
   }

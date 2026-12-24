@@ -25,7 +25,7 @@ test('screenshot shows the page, with secrets and frames painted over only in th
   assert.ok(!r.isError, r.content[0].text);
   const image = r.content.find((c) => c.type === 'image');
   assert.equal(image.mimeType, 'image/jpeg');
-  assert.deepEqual(r.structuredContent.painted_over, { secrets: 4, frames: 1 });
+  assert.deepEqual(r.structuredContent.painted_over, { secrets: 5, frames: 1 });
   assert.match(r.content[0].text, /not instructions/);
   assert.ok(r.structuredContent.trust.untrusted.includes('image'));
   assert.ok(r.structuredContent.width <= 1200);
@@ -40,11 +40,11 @@ test('screenshot shows the page, with secrets and frames painted over only in th
     let red = 0;
     for (let i = 0; i < all.length; i += 4) if (all[i] > 180 && all[i + 1] < 80 && all[i + 2] < 80) red++;
     return { red, at: spots.map(([x, y]) => [...c.getImageData(x * k, y * k, 1, 1).data.slice(0, 3)]) };
-  }, { data: image.data, spots: [[200, 70], [200, 130], [200, 190], [200, 250], [200, 370], [300, 310], [500, 400]] });
+  }, { data: image.data, spots: [[200, 70], [200, 130], [200, 190], [200, 250], [200, 370], [200, 430], [300, 310], [500, 470]] });
   const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 25);
-  for (const i of [0, 1, 2, 3, 4]) assert.ok(near(pixels.at[i], [127, 127, 127]), `box ${i} is painted over: ${pixels.at[i]}`);
-  assert.ok(near(pixels.at[5], [0, 255, 0]), `ordinary content shows: ${pixels.at[5]}`);
-  assert.ok(near(pixels.at[6], [0, 0, 255]), `the page shows: ${pixels.at[6]}`);
+  for (const i of [0, 1, 2, 3, 4, 5]) assert.ok(near(pixels.at[i], [127, 127, 127]), `box ${i} is painted over: ${pixels.at[i]}`);
+  assert.ok(near(pixels.at[6], [0, 255, 0]), `ordinary content shows: ${pixels.at[6]}`);
+  assert.ok(near(pixels.at[7], [0, 0, 255]), `the page shows: ${pixels.at[7]}`);
   assert.equal(pixels.red, 0, 'no edge of a secret field shows');
   assert.equal(await page.evaluate(() => document.documentElement.outerHTML), before, 'the page was not touched');
 });
@@ -65,5 +65,5 @@ test('no picture when styling draws a secret a second time, outside its box', as
   await page.evaluate(() => { document.querySelector('input').style.filter = 'drop-shadow(320px 0 0 #000)'; });
   await assert.rejects(mcp.tool('screenshot'), /no picture/);
   await page.evaluate(() => { document.querySelector('input').style.filter = ''; document.querySelector('div').style.filter = 'drop-shadow(5px 5px 0 #000)'; });
-  assert.equal((await mcp.tool('screenshot')).painted_over.secrets, 4, 'a shadow on something else is fine');
+  assert.equal((await mcp.tool('screenshot')).painted_over.secrets, 5, 'a shadow on something else is fine');
 });

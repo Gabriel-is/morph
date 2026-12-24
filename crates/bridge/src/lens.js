@@ -118,7 +118,7 @@
   // form token. Parts may be tested only on attributes that hold nothing
   // private; the rest take [name] or [name="exact"]; these few, nothing.
   const PRIVATE = /^(value|content|nonce|srcdoc|integrity)$/;
-  const PUBLIC = /^(class|id|role|type|name|for|rel|lang|dir|alt|title|href|src|srcset|media|scope|headers|aria-.*)$/;
+  const PUBLIC = /^(class|id|role|type|name|for|rel|lang|dir|alt|title|media|scope|headers|aria-.*)$/;
   const checkSelector = (text) => {
     // `text` comes from the CSS parser, so escapes are resolved and strings quoted.
     const bare = text.replace(/"(\\.|[^"\\])*"/g, '""');
@@ -146,25 +146,48 @@
     return els;
   };
 
-  // CSS could make a button say something else, with generated text, list
-  // markers or fonts. So this lists what's allowed, not what's forbidden:
-  // these kinds of rules, plain keywords for the properties that can draw
-  // text, and strings nowhere else but in font names and the like.
+  // CSS could make a button say something else, or read the page out. So this
+  // lists what's allowed, not what's forbidden: these kinds of rules, these
+  // functions, and no way to add a single character of text.
   const known = (...names) => names.map((n) => globalThis[n]).filter(Boolean);
   const GROUPS = known('CSSMediaRule', 'CSSSupportsRule', 'CSSContainerRule', 'CSSLayerBlockRule', 'CSSScopeRule', 'CSSStartingStyleRule', 'CSSKeyframesRule');
   const DECLARATIONS = known('CSSStyleRule', 'CSSKeyframeRule', 'CSSNestedDeclarations');
   const HARMLESS = known('CSSLayerStatementRule');
-  const DRAWS_TEXT = /^(all|content|quotes|list-style-type|text-overflow|hyphenate-character|-webkit-hyphenate-character|text-emphasis-style|-webkit-text-emphasis-style|block-ellipsis|line-clamp)$/;
-  const TAKES_STRINGS = /^(font-family|font-feature-settings|font-variation-settings|font-language-override|grid-template-areas|grid-template)$/;
+  // Properties that can put words on the page take only these values.
+  const PLAIN = {
+    content: /^(none|normal|"")$/,
+    'list-style-type': /^(none|disc|circle|square|disclosure-open|disclosure-closed)$/,
+    'text-overflow': /^(clip|ellipsis)( (clip|ellipsis))?$/,
+    'text-emphasis-style': /^(none|(filled|open)?( ?(dot|circle|double-circle|triangle|sesame))?)$/,
+    'unicode-bidi': /^(normal|embed|isolate|plaintext)$/,
+    all: /^$/,
+  };
+  const DEFAULTS = /^(initial|inherit|unset|revert|revert-layer)$/;
+  // Counters spell words ("upper-alpha" is base 26), quotes and hyphens are
+  // text, and a field sized to its content shows how long a password is.
+  const REFUSED = /^(counter-|quotes$|(-webkit-)?hyphenate-character$|block-ellipsis$|(-webkit-)?line-clamp$|field-sizing$|src$|symbols$)/;
+  const STRINGS = /^(font-family|font-feature-settings|font-variation-settings|font-language-override|grid-template-areas)$/;
+  // Everything else a value may call. Not attr(), which reads the page; not
+  // url() and friends, which load; nothing we haven't thought about.
+  const FUNCTIONS = new Set(('var calc min max clamp round mod rem abs sign sin cos tan asin acos atan atan2 pow sqrt hypot log exp env '
+    + 'rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark '
+    + 'linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient '
+    + 'repeat minmax fit-content cubic-bezier steps linear '
+    + 'translate translatex translatey translatez translate3d rotate rotatex rotatey rotatez rotate3d scale scalex scaley scalez scale3d skew skewx skewy matrix matrix3d perspective '
+    + 'blur brightness contrast drop-shadow grayscale hue-rotate invert opacity saturate sepia '
+    + 'inset circle ellipse polygon rect xywh').split(' '));
   const checkStyle = (style) => {
     for (const p of style) {
+      // Empty means var() in a shorthand: it could become anything.
       const v = style.getPropertyValue(p).trim();
-      if (DRAWS_TEXT.test(p)) {
-        // An empty value means var() in a shorthand: it could become anything.
-        const ok = /^[a-z][a-z0-9 -]*$/i.test(v) || (p === 'content' && /^(["'])[^"'\\]?\1$/u.test(v));
-        if (!ok) fail(`CSS may not add text: ${p} takes only plain keywords${p === 'content' ? ' or a single character' : ''}, not ${v || 'var()'}`);
-      } else if (/["']|\battr\(/i.test(v) && !(TAKES_STRINGS.test(p) && !/\battr\(/i.test(v))) {
-        fail(`CSS may not add text: ${p} can't hold a string or attr()`);
+      const name = p.replace(/^-webkit-(?=text-emphasis)/, '');
+      if (REFUSED.test(p)) fail(`CSS may not use ${p}`);
+      if (Object.hasOwn(PLAIN, name) && !PLAIN[name].test(v) && !DEFAULTS.test(v)) fail(`CSS may not add text: ${p} can't be ${v || 'var()'}`);
+      // The parser resolves escapes, except where it keeps the original words.
+      if (v.includes('\\')) fail(`CSS may not use escapes in ${p}`);
+      if (/["']/.test(v) && !STRINGS.test(p) && !(p === 'content' && v === '""')) fail(`CSS may not add text: ${p} can't hold a string`);
+      for (const [, f] of v.replace(/"[^"]*"|'[^']*'/g, '""').matchAll(/([^\s(),/*+"']*)\(/g)) {
+        if (f && !FUNCTIONS.has(f.toLowerCase())) fail(`CSS may not use ${f}() in ${p}`);
       }
     }
   };
@@ -268,6 +291,10 @@
     }
   };
 
+  // Scripts and the head are never on screen, and can hold tokens. CSS could
+  // put them there.
+  const offstage = () => new Set([...document.querySelectorAll('head, head *, script, style, template, noscript, datalist, param, input[type="hidden" i]')].filter((e) => getComputedStyle(e).display !== 'none'));
+
   const mark = state.undo.length;
   let sheet, rules = 0, unmatched = [];
   try {
@@ -295,7 +322,15 @@
       if (o.do === 'hide') hide(els, o); else if (o.do === 'move') move(els, o); else text(els, o);
       changed += els.length;
     }
-    if (sheet) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; state.sheets.push(sheet); }
+    if (sheet) {
+      const before = offstage();
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      if ([...offstage()].some((e) => !before.has(e))) {
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== sheet);
+        fail("CSS may not show the page's scripts or head");
+      }
+      state.sheets.push(sheet);
+    }
     state.active ||= !!(rules || changed);
     // Text that was readable and now isn't. Under 3 is hard for anyone; text
     // that was already faint doesn't count unless it got clearly worse.

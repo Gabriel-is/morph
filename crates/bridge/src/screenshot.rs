@@ -2,7 +2,7 @@
 //! Passwords, card numbers, one-time codes and embedded frames are painted
 //! over in the picture (never on screen), like the snapshot masks them.
 
-use crate::browser::Browser;
+use crate::browser::{Browser, is_secret};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 
@@ -16,6 +16,18 @@ pub struct Screenshot {
     pub height: u64,
     pub secrets: usize,
     pub frames: usize,
+}
+
+/// The places to paint over: embedded frames, and the fields that are secret.
+fn covered(measured: &Value) -> Vec<Value> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_ascii_lowercase();
+    measured["rects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"] == "frame" || is_secret(&text(&r["type"]), &text(&r["autocomplete"]), &[text(&r["names"][0]), text(&r["names"][1])]))
+        .cloned()
+        .collect()
 }
 
 impl Browser {
@@ -47,14 +59,18 @@ impl Browser {
             bail!("no picture: {why}");
         }
         let png = shot["data"].as_str().ok_or_else(|| anyhow!("no picture came back"))?;
-        let rects: Vec<Value> = [&before, &after].iter().flat_map(|v| v["rects"].as_array().cloned().unwrap_or_default()).collect();
+        let (now, mut rects) = (covered(&after), covered(&before));
+        rects.extend(now.iter().cloned());
+        if rects.iter().any(|r| r["twice"] == true) {
+            bail!("no picture: a shadow or reflection draws a secret field or frame a second time, so it can't be painted over. Remove that styling (filter: drop-shadow, -webkit-box-reflect) or the remix");
+        }
         let done = self.screenshot_js(vec![json!(png), json!(rects), json!(MAX_WIDTH)]).await?;
-        let count = |kind: &str| after["rects"].as_array().into_iter().flatten().filter(|r| r["kind"] == kind).count();
+        let count = |kind: &str| now.iter().filter(|r| r["kind"] == kind).count();
         Ok(Screenshot {
             jpeg: done["jpeg"].as_str().ok_or_else(|| anyhow!("the picture could not be prepared"))?.to_string(),
             width: done["width"].as_u64().unwrap_or(0),
             height: done["height"].as_u64().unwrap_or(0),
-            secrets: count("secret"),
+            secrets: count("field"),
             frames: count("frame"),
         })
     }
