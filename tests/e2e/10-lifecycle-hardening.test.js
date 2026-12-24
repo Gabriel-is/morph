@@ -2,26 +2,27 @@
 // startup sweeper for profiles left by crashed runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { launchMorph } from '../lib/harness.js';
 
 const exitOf = (proc) => new Promise((r) => proc.once('exit', (code, signal) => r({ code, signal, at: Date.now() })));
 
 test('startup sweeps temp profiles left by dead Morph processes, and keeps live ones', async () => {
-  const dead = join(tmpdir(), 'morph-profile-999999-deadbeef');   // pid 999999 is not running
-  const live = join(tmpdir(), `morph-profile-${process.pid}-cafe`); // the test runner itself is alive
+  // Its own temp folder: any other Morph starting on this Mac sweeps the shared
+  // one, and could get there first. Kept short for Chromium's socket path.
+  const tmp = mkdtempSync('/tmp/morph-sw-');
+  const dead = join(tmp, 'morph-profile-999999-deadbeef');   // pid 999999 is not running
+  const live = join(tmp, `morph-profile-${process.pid}-cafe`); // the test runner itself is alive
   for (const d of [dead, live]) { mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'Cookies'), 'x'); }
   try {
-    const morph = await launchMorph({ ownProfile: true });
+    const morph = await launchMorph({ ownProfile: true, env: { TMPDIR: tmp } });
     await morph.close();
     assert.equal(existsSync(dead), false, 'profile of a dead pid must be swept');
     assert.equal(existsSync(live), true, 'profile of a live pid must be kept');
     assert.match(morph.log(), /morph: swept 1 stale temp profile/);
   } finally {
-    rmSync(dead, { recursive: true, force: true });
-    rmSync(live, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
   }
 });
 
