@@ -102,7 +102,7 @@ wrap_browser_process_handler! {
         fn on_context_initialized(&self) {
             let mut client = client(None);
             crate::tabs::configure(&self.config);
-            crate::surface::create_browser(&self.config, &mut client);
+            assert!(crate::surface::create_browser(&self.config, &mut client), "failed to create browser");
             *self.client.borrow_mut() = Some(client);
         }
 
@@ -284,9 +284,17 @@ pub fn browsers() -> Vec<Browser> {
     BROWSERS.with(|v| v.borrow().clone())
 }
 
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `close_all_browsers` has run.
+pub fn closing() -> bool {
+    CLOSING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Orderly shutdown, UI thread only: close every browser; the last
 /// `on_before_close` quits the run loop. With none open, quit directly.
 pub fn close_all_browsers() {
+    CLOSING.store(true, std::sync::atomic::Ordering::Relaxed);
     let open = browsers();
     if open.is_empty() {
         quit_message_loop();

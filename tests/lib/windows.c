@@ -1,5 +1,5 @@
 // Print how many windows a process has, by macOS's own list (tests/e2e/33).
-// Usage: windows <pid>. The tiny ones AppKit keeps for itself don't count.
+// Usage: windows <pid>, or windows for everyone's. The tiny ones AppKit keeps for itself don't count.
 #include <CoreGraphics/CoreGraphics.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +14,7 @@ int main(int argc, char **argv) {
     CGRect r = CGRectZero;
     CFNumberGetValue(CFDictionaryGetValue(w, kCGWindowOwnerPID), kCFNumberIntType, &pid);
     CGRectMakeWithDictionaryRepresentation(CFDictionaryGetValue(w, kCGWindowBounds), &r);
-    if (pid == want && r.size.width > 1 && r.size.height > 1) count++;
+    if ((!want || pid == want) && r.size.width > 1 && r.size.height > 1) count++;
   }
   printf("%d\n", count);
   return 0;
