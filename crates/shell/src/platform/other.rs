@@ -9,6 +9,9 @@ pub fn install_application() {}
 
 pub(super) fn prepare_surface_impl(_surface: Surface, _background: bool) {}
 
+/// No native alert yet; the log has the message.
+pub fn tell(_message: &str, _info: &str) {}
+
 /// No native window yet.
 pub fn come_forward() {}
 

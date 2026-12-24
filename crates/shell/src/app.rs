@@ -5,23 +5,26 @@ use cef::*;
 use std::cell::RefCell;
 
 /// Switches applied to every Chromium process.
-fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, profile: &std::path::Path) {
+fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, config: &Config) {
     let browser_process = process_type.is_none_or(|t| t.to_string().is_empty());
     if browser_process && crate::cdp_socket::pipe_ready() {
         // Browser-level CDP on fds 3/4, private to this process (cdp_socket.rs).
         cmd.append_switch(Some(&CefString::from("remote-debugging-pipe")));
     }
     for name in [
-        // Never touch the real macOS Keychain (no permission prompts in tests).
-        "use-mock-keychain",
         "no-first-run",
         "no-default-browser-check",
         "disable-background-networking",
     ] {
         cmd.append_switch(Some(&CefString::from(name)));
     }
+    if config.mock_keychain {
+        // A public key instead of the real macOS Keychain, so no prompts
+        // (security.md, section 5). Never for a profile a person keeps.
+        cmd.append_switch(Some(&CefString::from("use-mock-keychain")));
+    }
     if browser_process && cmd.has_switch(Some(&CefString::from("test-only-no-tracker-blocking"))) == 0 {
-        load_websocket_blocking(cmd, profile);
+        load_websocket_blocking(cmd, &config.profile_dir);
     }
 }
 
@@ -56,7 +59,7 @@ wrap_app! {
             command_line: Option<&mut CommandLine>,
         ) {
             if let Some(cmd) = command_line {
-                apply_switches(process_type, cmd, &self.config.profile_dir);
+                apply_switches(process_type, cmd, &self.config);
             }
         }
 

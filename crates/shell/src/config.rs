@@ -7,6 +7,8 @@
 //!   --profile-dir=<dir>  browser profile/cache root (default: the person's own
 //!                        for a window they open, else a fresh temp dir; profile.rs)
 //!   --temp-profile       a fresh temp profile for a window too
+//!   --insecure-mock-keychain  encrypt a kept profile's secrets with a public key
+//!                        instead of one in the Keychain (tests; keychain.rs)
 
 use crate::profile;
 use cef::{CefString, CommandLine, ImplCommandLine};
@@ -34,6 +36,12 @@ pub struct Config {
     pub profile_dir: PathBuf,
     /// True when Morph made the profile dir itself (and should remove it).
     pub temp_profile: bool,
+    /// Encrypt saved cookies and passwords with Chromium's public test key:
+    /// for temp profiles, and with `--insecure-mock-keychain`.
+    pub mock_keychain: bool,
+    /// Test hook (`--test-only-no-keychain-prompt`): where macOS would ask
+    /// about the Keychain, act as if the person refused.
+    pub no_keychain_prompt: bool,
     /// Test hook (`--test-only-background`): a window that never takes the
     /// focus or a Dock icon, so tests don't interrupt whoever uses this Mac.
     pub background: bool,
@@ -161,8 +169,10 @@ impl Config {
             profile::Choice::Temporary => (fresh_temp_profile()?, true),
         };
         let profile_dir = profile::private(&profile_dir)?;
+        let mock_keychain = temp_profile || switch(cmd, "insecure-mock-keychain").is_some();
+        let no_keychain_prompt = switch(cmd, "test-only-no-keychain-prompt").is_some();
         let background = switch(cmd, "test-only-background").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, mock_keychain, no_keychain_prompt, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 

@@ -16,6 +16,7 @@ mod app;
 mod approval;
 mod cdp_socket;
 mod config;
+mod keychain;
 mod lenses;
 mod linkparams;
 mod cookies;
@@ -167,6 +168,15 @@ fn main() {
         if fixed > 0 {
             log!("morph: repaired {fixed} unusable folder{} in the profile", if fixed == 1 { "" } else { "s" });
         }
+    }
+
+    if let Err(e) = keychain::prepare(&config) {
+        log!("morph: {e}");
+        if config.surface == config::Surface::Native && !config.background {
+            platform::tell("Morph can't open your profile", &e);
+        }
+        cdp_socket::cleanup();
+        std::process::exit(2);
     }
 
     let settings = Settings {

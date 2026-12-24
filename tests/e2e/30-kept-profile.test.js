@@ -48,7 +48,7 @@ async function tabAt(cdp, url) {
 /** Run morph to its end; for launches that should exit by themselves. */
 function run(args, env = {}) {
   return new Promise((resolve) => {
-    const p = spawn(morphBinary(), args, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(morphBinary(), ['--insecure-mock-keychain', ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let log = '';
     p.stdout.on('data', (d) => (log += d));
     p.stderr.on('data', (d) => (log += d));

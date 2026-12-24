@@ -26,7 +26,7 @@ Today a double-click starts Morph off-screen, with no window at all.
 | Option | Notes |
 |---|---|
 | (a) Make headed the default everywhere | Breaks every script and agent that relies on off-screen. |
-| (b) **An app launch (Finder, Dock, `open`, a clicked link) is headed; running the binary is not** | macOS sets the bundle's `LSEnvironment` only for app launches, so the bundle can mark them. |
+| (b) **An app launch (Finder, Dock, `open`, a clicked link) is headed; running the binary is not** | macOS sets the bundle's `LSEnvironment` only for app launches, so the bundle can mark them. Morph clears the mark at startup, so nothing it starts inherits it. |
 
 **Choice: (b).** A second launch on the same profile hands its URL to the running Morph instead of failing.
 
@@ -37,12 +37,14 @@ The approved design (`security.md`, section 5) wants a Morph-owned item, never s
 |---|---|
 | (a) Accept the shared name | Simple, but any Chromium install would share Morph's key, against the approved design. |
 | (b) Patch Chromium | Means building CEF ourselves. |
-| (c) **The bundler renames it in Morph's copy of the framework, before signing** | The name appears exactly once. The replacement has the same length, and the build fails if the count is ever not one. |
+| (c) **The bundler renames it in Morph's copy of the framework, before signing** | The name appears exactly once. The replacement, `MorphApp Safe Storage`, has the same length (21), and the build fails if the count is ever not one. |
 
 **Choice: (c).** The mock key remains only for temporary profiles and behind `--insecure-mock-keychain`, which warns on every launch.
 - **Tests:** the harness always passes the mock flag.
 - **Off-screen with `--profile-dir`** also uses the real key, so an agent can meet a Keychain prompt there. That's the price of keeping secrets; without `--profile-dir` there is none.
-- **Moving from D1 to D2:** cookies saved under the mock key can't be read with the new one. They're dropped, once, with a log line: D1 and D2 land back to back, so no one has anything to lose yet.
+- **Moving from D1 to D2:** cookies saved under the mock key can't be read with the new one. They're dropped, once, with a log line. D1 and D2 ship in one PR, so there is never a kept profile on the public key by default.
+- **A profile remembers which key it uses** (`morph-key`). One with a real key is never opened with the mock flag, which would drop its cookies.
+- **"Deny"** stops Morph before Chromium starts, so nothing in the profile is lost. It says why, in a window if there is one.
 
 Bundles are signed with the "Apple Development" certificate when there is one, so "Always Allow" survives rebuilds.
 
@@ -72,7 +74,7 @@ Both need Chrome's `Chrome Safe Storage` Keychain key, so macOS asks the person 
 - An agent can't start an import: it's a person's action in the window or a command-line flag.
 
 ## Bites (each ≤ half a day, one PR, its own test)
-1. **D1** Kept profile for headed launches, private folder checks, second launch hands over.
+1. **D1** (one PR with D2) Kept profile for headed launches, private folder checks, second launch hands over.
 2. **D2** Real Keychain key for kept profiles; stable signing.
 3. **D3** App launches are headed; links and HTML files can be opened with Morph (registered, never set as default).
 4. **D4** Session restore.
@@ -86,9 +88,9 @@ D2 comes before anything that imports secrets.
 
 ## Test plan
 - **D1:** a cookie on a kept site survives quit and relaunch in the default profile; off-screen runs still use and remove a temporary one; a folder others can read is refused; a window started by a program is temporary; a second launch opens its page in the running window.
-- **D2:** with a throwaway Keychain under a temporary `HOME`, the item has Morph's name and a saved cookie does not decrypt with the public mock key; with the mock flag it does (positive control). Runs only with `MORPH_TEST_KEYCHAIN=1`, and first checks that the default Keychain is the throwaway one. The real login Keychain is never touched.
-- **D2, denied prompt:** Morph says saved sign-ins can't be read, and doesn't fall back to the mock key.
-- **D3:** the bundle's `Info.plist` declares the schemes; a launch with the app marker is headed.
+- **D2:** with a throwaway Keychain under a temporary `HOME`, the item has Morph's name and a saved cookie does not decrypt with the public mock key; with the mock flag it does (positive control). `scripts/test.sh` turns it on (`MORPH_TEST_KEYCHAIN=1`). It first checks that the default Keychain is the throwaway one. The real login Keychain is never touched.
+- **D2, denied prompt:** Morph stops, says why, and the cookies are still there afterwards.
+- **D3:** the bundle's `Info.plist` declares the schemes; a launch with the app marker is headed; one without it, even started from Morph, is not.
 - **D4:** two tabs come back after a quit; after a kill too.
 - **D5:** a download from a fixture lands in the chosen folder and is listed.
 - **D6–D8:** generated fixture profiles only: nested folders, duplicates, odd characters, a locked database, a damaged file. Importing twice adds nothing.

@@ -107,6 +107,18 @@ pub(super) fn prepare_surface_impl(surface: Surface, background: bool) {
     NSApp(mtm).setActivationPolicy(policy);
 }
 
+/// Say something in an alert before Chromium is running. Main thread.
+pub fn tell(message: &str, info: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    NSApp(mtm).setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let alert = objc2_app_kit::NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(message));
+    alert.setInformativeText(&NSString::from_str(info));
+    #[allow(deprecated)]
+    NSApp(mtm).activateIgnoringOtherApps(true);
+    alert.runModal();
+}
+
 /// Bring Morph's windows to the front (not in tests' background mode).
 pub fn come_forward() {
     let Some(mtm) = MainThreadMarker::new() else { return };
