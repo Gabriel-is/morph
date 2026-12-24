@@ -12,9 +12,9 @@ A remix needs an idea and an agent. A theme is a finished remix you put on with 
   - no page gains sideways scrolling, and keyboard focus always shows;
   - password fields and embedded frames are untouched;
   - taking it off gives back the same HTML;
-  - with 20,000 elements, nothing holds the page up for more than 50 ms at a time.
+  - with 20,000 elements, no single piece of the theme's own work takes more than 50 ms.
 
-  The lab version meets these on its own demo pages. On eight public pages a few pieces of text were still low, and on a 20,000-element page it held things up for 222 ms.
+  The lab version met all but the last on its own demo pages. On seven public pages, one got worse for reading: the shop went from 0 low pieces of text to 3. With 20,000 elements the longest hold-up went from 54 ms without the theme to 222 ms with it.
 
 ## Decisions
 **1. How a theme gets its look.**
@@ -42,9 +42,11 @@ A remix needs an idea and an agent. A theme is a finished remix you put on with 
 - **It beats an agent's CSS** on the same page. Fine for now; the tool's reply should say so.
 
 ## Bites (each its own PR and tests)
+Until T3 is in, `apply_theme` is offered only when Morph is started with `--themes`, and kept files that name a theme are skipped without it. So nobody gets a theme that's hard to read or slow by accident.
+
 1. **T1, the path:** the fixed list, `apply_theme`, kept files that name a theme, and sweater mode without the font and photo buttons. Tests: refused names, exact undo, keep and reload, "Show original", untouched private fields, gradients rebuilt from colours.
 2. **T2, readable:** the pixel contrast check as a test on light, dark and strict fixtures; focus and forms.
-3. **T3, fast:** dress what's on screen first and the rest while idle. Test: no hold-up over 50 ms with 20,000 elements.
+3. **T3, fast:** dress what's on screen first and the rest while idle. Test: with 20,000 elements, no slice of the theme's work over 50 ms, timed by the theme itself, since such a page can stall that long without it.
 4. **T4, charming:** the stitched font with its licence file, photo buttons, Fair Isle bands, and heading fit.
 5. **T5, the button:** where Gabe chooses, with sweater and newsprint in it. The person can put a theme on with no agent.
 
