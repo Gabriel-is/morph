@@ -20,9 +20,31 @@ fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, profi
     ] {
         cmd.append_switch(Some(&CefString::from(name)));
     }
+    if browser_process {
+        no_calls_home(cmd);
+    }
     if browser_process && cmd.has_switch(Some(&CefString::from("test-only-no-tracker-blocking"))) == 0 {
         load_websocket_blocking(cmd, profile);
     }
+}
+
+/// Chromium's own requests at every launch, which no page asked for (tracking
+/// bite H6). `disable-background-networking` doesn't cover these.
+const CALLS_HOME: [&str; 3] = [
+    "NetworkTimeServiceQuerying", // clients2.google.com/time: compares clocks
+    "AimEnabled",                 // www.google.com/async/folae: may this person use Google's AI search?
+    "PreconnectToSearch",         // www.google.com: a connection held open for the next search
+];
+
+fn no_calls_home(cmd: &mut CommandLine) {
+    // update.googleapis.com: component updates. The cost: Chromium's list of
+    // revoked certificates is as old as the CEF release Morph is built with.
+    cmd.append_switch(Some(&CefString::from("disable-component-update")));
+    // Added to the list there is; a second switch would replace it.
+    let name = CefString::from("disable-features");
+    let asked = CefString::from(&cmd.switch_value(Some(&name))).to_string();
+    let all: Vec<&str> = asked.split(',').filter(|f| !f.is_empty()).chain(CALLS_HOME).collect();
+    cmd.append_switch_with_value(Some(&name), Some(&CefString::from(all.join(",").as_str())));
 }
 
 /// Load the bundled WebSocket-blocking extension, next to any the caller asked for.
