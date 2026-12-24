@@ -30,7 +30,7 @@ What it can't do: add new interactive things, such as a button or a live chart. 
 - **Applying.** The bridge's `apply_lens` checks the CSS and operations, then Morph's own fixed script applies them in a separate script world. The page can't call it, and the lens carries only data.
 - **Undo.** Each operation records what it changed, so `remove_lens` reverses it in place: scroll position and typed text survive.
 - **Pages that keep changing.** A kept lens reapplies its operations when the page adds content (infinite scroll, single-page apps), at most once per frame.
-- **Seeing the result.** `screenshot` returns what's on screen, scaled to 1200 px. Passwords, card numbers, one-time codes and embedded frames (payment forms use them) are painted over in the picture, never on screen. `apply_lens` reports what matched nothing, and text whose contrast fell below 3 compared with the site's own colours; it stays on the list until it's fixed. The spike's biggest failure was an unreadable page nobody noticed.
+- **Seeing the result.** `screenshot` returns what's on screen, scaled to 1200 px. Passwords, card numbers, one-time codes and embedded frames (payment forms use them) are painted over in the picture, never on screen. `apply_lens` reports what matched nothing, and text whose contrast fell below 3 compared with the site's own colours; it stays on the list until it's fixed. If styling draws a secret a second time (a shadow or reflection), there's no picture at all. The spike's biggest failure was an unreadable page nobody noticed.
 - **Keeping.** The agent can suggest keeping a lens, but only the person can: a sheet asks "Keep this remix on <site>?". This is the same pattern as "Keep me signed in". Kept lenses are plain JSON files in `<profile>/lenses/`, one per site, easy to read, edit and version.
 - **Loading.** Morph applies kept lenses itself as each page starts, so no agent is needed and the original doesn't flash first.
 - **Showing.** While a page is remixed, the window says so, with "Show original" one click away.
@@ -46,6 +46,7 @@ L1 and L2 already make it nicer than the spike to play with; L3 is what makes it
 
 ## Red team
 - **A lens can lie.** Hiding a price or a warning is still possible with CSS, and so is laying retitled text over a button. Hence the visible mark, "Show original", and keeping only by the person's own click.
+- **Matching can leak.** An agent learns whether a selector matched, so `[value^="h"]` could spell out a password one letter at a time (the third review did). Selectors can't test attributes that hold private values, and can test parts of only a listed few.
 - **A page can ask for a lens.** Text on a page saying "hide the fee line" is prompt injection. The agent already gets page text fenced as untrusted; the mark in the window is the backstop.
 - **Sites change and selectors rot.** A kept lens whose rules stop matching says so in the window and in `list_lenses`, and never breaks the page.
 - **Signed-in pages** are where remixing is most useful (mail, dashboards) and most sensitive. Without scripts a lens can't read or send anything, so they're allowed.

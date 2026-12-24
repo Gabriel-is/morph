@@ -113,14 +113,34 @@
 
   const fail = (m) => { throw new Error(`lens: ${m}`); };
   const describe = (o) => `${o.do} ${o.ref ?? o.selector}${o.contains ? ` containing ${JSON.stringify(o.contains)}` : ''}`;
-  const find = (selector) => {
-    try { return [...document.querySelectorAll(selector)]; } catch { return fail(`not a valid selector: ${selector}`); }
+  // Whether a selector matched is told to the agent, so one that tests part
+  // of an attribute can spell its value out letter by letter: a password, a
+  // form token. Parts may be tested only on attributes that hold nothing
+  // private; the rest take [name] or [name="exact"]; these few, nothing.
+  const PRIVATE = /^(value|content|nonce|srcdoc|integrity)$/;
+  const PUBLIC = /^(class|id|role|type|name|for|rel|lang|dir|alt|title|href|src|srcset|media|scope|headers|aria-.*)$/;
+  const checkSelector = (text) => {
+    // `text` comes from the CSS parser, so escapes are resolved and strings quoted.
+    const bare = text.replace(/"(\\.|[^"\\])*"/g, '""');
+    for (const [, name, op] of bare.matchAll(/\[\s*(?:[\w*-]*\|(?!=))?([^\]~|^$*=\s]+)\s*([~|^$*]?=)?/g)) {
+      const n = name.toLowerCase();
+      if (PRIVATE.test(n)) fail(`selectors can't test the ${n} attribute: it can hold passwords and tokens`);
+      if (op && op !== '=' && !PUBLIC.test(n)) fail(`selectors can test only the whole ${n} attribute, with [${n}="…"]`);
+    }
+    return text;
   };
+  const parsed = (selector) => {
+    const sheet = new CSSStyleSheet();
+    try { sheet.insertRule(`${selector} {}`); } catch { fail(`not a valid selector: ${selector}`); }
+    if (sheet.cssRules.length !== 1 || !(sheet.cssRules[0] instanceof CSSStyleRule)) fail(`not a valid selector: ${selector}`);
+    return checkSelector(sheet.cssRules[0].selectorText);
+  };
+  const find = (selector) => [...document.querySelectorAll(parsed(selector))];
   const movable = (el) => el !== document.documentElement && el !== document.body && el !== document.head && !document.head?.contains(el);
   const matches = (o) => {
     let els = o.ref ? [refs[o.refIndex]] : find(o.selector);
-    if (o.contains) { const c = o.contains.toLowerCase(); els = els.filter((e) => e.textContent.toLowerCase().includes(c)); }
-    if (o.closest) { try { els = els.map((e) => e.closest(o.closest)).filter(Boolean); } catch { fail(`not a valid selector: ${o.closest}`); } }
+    if (o.contains) { const c = o.contains.toLowerCase(); els = els.filter((e) => textNodes(e).filter((n) => !n.parentElement.closest('textarea')).map((n) => n.data).join('').toLowerCase().includes(c)); }
+    if (o.closest) { const c = parsed(o.closest); els = els.map((e) => e.closest(c)).filter(Boolean); }
     els = [...new Set(els)].filter((e) => e.isConnected && movable(e));
     if (els.length > MAX) fail(`${describe(o)} matches ${els.length} elements; the limit is ${MAX}`);
     return els;
@@ -155,6 +175,8 @@
       const is = (kinds) => kinds.some((k) => r instanceof k);
       if (!is(GROUPS) && !is(DECLARATIONS) && !is(HARMLESS)) fail(`CSS may not use ${/^@[\w-]+/.exec(r.cssText)?.[0] ?? 'this kind of rule'}`);
       if (is(DECLARATIONS)) checkStyle(r.style);
+      if (r.selectorText) checkSelector(r.selectorText);
+      for (const s of [r.start, r.end]) if (s) checkSelector(s); // @scope
       if (r.cssRules?.length) unmatched.push(...checkSheet(r.cssRules));
       if (r instanceof CSSStyleRule && !(r.parentRule instanceof CSSStyleRule)) {
         // Pseudo-elements and states (":hover") match nothing when asked about.

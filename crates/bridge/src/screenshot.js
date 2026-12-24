@@ -3,14 +3,27 @@
 // down, as JPEG. The page itself is never touched.
 async (png, rects, maxWidth) => {
   if (!png) {
+    // Keep in step with `is_secret` in browser.rs. Names count too: "show
+    // password" turns the field into ordinary text.
     const secret = (el) => el.matches('input, textarea') && (el.type === 'password'
-      || (el.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/).some((t) => t.startsWith('cc-') || t === 'one-time-code' || t.endsWith('-password')));
+      || (el.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/).some((t) => t.startsWith('cc-') || t === 'one-time-code' || t.endsWith('-password'))
+      || ['name', 'id'].some((a) => /passw|passcode|passphrase|pwd|cvv|cvc|card-?_?num|ccnum|one-?_?time/i.test(el.getAttribute(a) ?? '')));
+    // Would something draw it a second time, outside its own box?
+    const twice = (el) => {
+      for (let n = el; n; n = n.assignedSlot ?? n.parentElement ?? (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null)) {
+        const s = getComputedStyle(n);
+        if (/drop-shadow|url\(/.test(s.filter) || (s.webkitBoxReflect && s.webkitBoxReflect !== 'none')) return true;
+      }
+      return false;
+    };
+    let copied = false;
     const out = [];
     const walk = (root) => {
       for (const el of root.querySelectorAll('*')) {
         // Frames are other documents: payment forms use them, and we can't tell.
         const kind = secret(el) ? 'secret' : /^(iframe|frame|object|embed|fencedframe)$/.test(el.localName) ? 'frame' : null;
         if (kind) {
+          copied ||= twice(el);
           const r = el.getBoundingClientRect();
           if (r.width && r.height && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight) out.push({ kind, x: r.x, y: r.y, w: r.width, h: r.height });
         }
@@ -18,7 +31,10 @@ async (png, rects, maxWidth) => {
       }
     };
     walk(document);
-    return { rects: out, width: innerWidth };
+    const why = copied ? 'a shadow or reflection draws a secret field or frame a second time, so it can\'t be painted over. Remove that styling (filter: drop-shadow, -webkit-box-reflect) or the remix'
+      : visualViewport.scale !== 1 ? 'the window is pinch-zoomed; ask the person to zoom back out'
+      : document.activeViewTransition ? 'the page is in the middle of a transition; try again' : null;
+    return { rects: out, width: innerWidth, why };
   }
   const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
   const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));

@@ -41,6 +41,19 @@ fn is_user_page(t: &Value) -> bool {
             .is_some_and(|u| u.starts_with("chrome-extension://") || u.starts_with("devtools://"))
 }
 
+/// Does a field hold a password, card number or one-time code? All arguments
+/// in lower case. Keep in step with `secret` in screenshot.js.
+fn is_secret(ty: &str, autocomplete: &str, names: &[String]) -> bool {
+    const WORDS: [&str; 6] = ["passw", "passcode", "passphrase", "pwd", "cvv", "cvc"];
+    const JOINED: [&str; 3] = ["cardnum", "ccnum", "onetime"];
+    ty == "password"
+        || autocomplete.split_whitespace().any(|t| t.starts_with("cc-") || t == "one-time-code" || t.ends_with("-password"))
+        || names.iter().any(|n| {
+            let joined = n.replace(['-', '_'], "");
+            WORDS.iter().any(|w| n.contains(w)) || JOINED.iter().any(|w| joined.contains(w))
+        })
+}
+
 impl Browser {
     pub fn new(cdp: Cdp) -> Self {
         Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None), world: Mutex::new(None), lens: Mutex::new(None) }
@@ -202,10 +215,7 @@ impl Browser {
             let get = |k: &str| {
                 attrs.chunks(2).find(|c| c[0] == k).and_then(|c| c[1].as_str()).unwrap_or("").to_ascii_lowercase()
             };
-            let (ty, ac) = (get("type"), get("autocomplete"));
-            if ty == "password"
-                || ac.split_whitespace().any(|t| t.starts_with("cc-") || t == "one-time-code" || t.ends_with("-password"))
-            {
+            if is_secret(&get("type"), &get("autocomplete"), &[get("name"), get("id")]) {
                 out.insert(b);
             }
         }
@@ -350,5 +360,24 @@ impl Browser {
             },
             doc,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_secret;
+
+    #[test]
+    fn secret_fields_by_type_autocomplete_and_name() {
+        let named = |n: &str| is_secret("text", "", &[n.to_string()]);
+        assert!(is_secret("password", "", &[]));
+        assert!(is_secret("text", "section-a cc-number", &[]));
+        assert!(is_secret("text", "current-password", &[]));
+        for n in ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "one-time-code"] {
+            assert!(named(n), "{n}");
+        }
+        for n in ["note", "email", "passenger", "discard", "compass", "phone"] {
+            assert!(!named(n), "{n}");
+        }
     }
 }

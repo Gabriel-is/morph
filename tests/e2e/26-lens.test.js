@@ -216,6 +216,29 @@ test('text that became hard to read is reported, inside the fence', async (t) =>
   assert.equal(fixed.hard_to_read, undefined, JSON.stringify(fixed.hard_to_read));
 });
 
+test('what matched cannot be used to spell out a password, a token or unseen text', async (t) => {
+  const { mcp } = await setup(t);
+  const no = /can't test the (value|content) attribute|only the whole data-key attribute/;
+  for (const sel of [
+    'input[type=password][value^="h"]', '[value]', '[VALUE*="unt" i]', '[*|value^=h]', '[\\76 alue^="h"]', '[ value = "hunter2" ]',
+    'body:has(input[value^="h"])', ':is(p, [value$="2"])', '[title="]"][value^=h]', 'meta[content^="tok"]', '[data-key^="se"]',
+  ]) {
+    await assert.rejects(mcp.tool('apply_lens', { css: `${sel} { color: red }` }), no, `css ${sel}`);
+    await assert.rejects(mcp.tool('apply_lens', { css: `body { & ${sel} { color: red } }` }), no, `nested ${sel}`);
+    for (const change of [{ do: 'hide', selector: sel }, { do: 'hide', selector: 'h1', closest: sel }, { do: 'move', selector: 'h1', to: 'end', target: sel }]) {
+      await assert.rejects(mcp.tool('apply_lens', { changes: [change] }), no, JSON.stringify(change));
+    }
+  }
+  await assert.rejects(mcp.tool('apply_lens', { css: '@scope (input[value^="h"]) { p { color: red } }' }), no);
+  await assert.rejects(mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: 'p {} [value^=h]' }] }), /not a valid selector/);
+  // "contains" sees only the page's text, not scripts or what's typed.
+  const r = await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: 'script', contains: 'customElements' }, { do: 'hide', selector: 'textarea', contains: 'draft' }] });
+  assert.equal(r.unmatched.length, 2, JSON.stringify(r.unmatched));
+  // Ordinary attribute selectors still work.
+  const ok = await mcp.tool('apply_lens', { css: 'a[href^="#o"] { color: red } [data-key="secret-key"] { color: red } [data-key] { color: red } [class*="none"] { color: red }' });
+  assert.deepEqual(ok.unmatched, ['[class*="none"]']);
+});
+
 test('undo carries on past what the page rearranged, and keeps text the page edited in place', async (t) => {
   const { mcp, page } = await setup(t);
   await mcp.tool('apply_lens', { changes: [

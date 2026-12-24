@@ -43,6 +43,9 @@ impl Browser {
         if self.document_id().await? != document || before["width"] != after["width"] {
             bail!("the page changed while the picture was taken; try again");
         }
+        if let Some(why) = before["why"].as_str().or(after["why"].as_str()) {
+            bail!("no picture: {why}");
+        }
         let png = shot["data"].as_str().ok_or_else(|| anyhow!("no picture came back"))?;
         let rects: Vec<Value> = [&before, &after].iter().flat_map(|v| v["rects"].as_array().cloned().unwrap_or_default()).collect();
         let done = self.screenshot_js(vec![json!(png), json!(rects), json!(MAX_WIDTH)]).await?;
