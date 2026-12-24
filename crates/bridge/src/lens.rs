@@ -33,12 +33,12 @@ pub struct Removed {
 }
 
 impl Browser {
-    /// Is there a lens on this document?
-    pub async fn is_remixed(&self, document: &str) -> bool {
-        self.lens.lock().await.as_deref() == Some(document)
+    /// Is there a lens on the page?
+    pub async fn is_remixed(&self) -> bool {
+        self.run_lens(json!({ "active": true }), vec![]).await.is_ok_and(|v| v == true)
     }
 
-    /// Text nodes (by backend id) that are visible only because of the lens.
+    /// Text and elements (by backend id) that are visible only because of the lens.
     /// Invisible text is a common way to plant instructions, so snapshots keep
     /// treating these as hidden. None: too much to check.
     pub async fn revealed_by_lens(&self) -> Result<Option<HashSet<i64>>> {
@@ -99,15 +99,11 @@ impl Browser {
             checked.push(c);
         }
         let document = self.document_id().await?;
-        let mut slot = self.lens.lock().await;
         let v = self.run_lens(json!({ "css": css, "changes": checked }), refs).await?;
         // Navigated in between: it landed on a page nobody asked to remix.
         if self.document_id().await? != document {
             let _ = self.run_lens(json!({ "remove": true }), vec![]).await;
             bail!("the page changed while it was being remixed; try again");
-        }
-        if v["active"] == true {
-            *slot = Some(document);
         }
         Ok(Applied {
             rules: v["rules"].as_u64().unwrap_or(0),
@@ -126,7 +122,6 @@ impl Browser {
     /// Put the page back, in place: scroll position and typed text survive.
     pub async fn remove_lens(&self) -> Result<Removed> {
         let v = self.run_lens(json!({ "remove": true }), vec![]).await?;
-        *self.lens.lock().await = None;
         Ok(Removed { had_lens: v["had"] == true, lost: v["lost"].as_u64().unwrap_or(0) })
     }
 }

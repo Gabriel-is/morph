@@ -16,6 +16,9 @@
   // Would something put in here be drawn inside a control?
   const slotsIntoControl = (el) => [...(el.shadowRoot?.querySelectorAll('slot') ?? [])].some(inControl);
 
+  // Asked of the page, not remembered: Back can bring a remixed page back.
+  if (payload.active) return state.active;
+
   const undoTo = (mark) => {
     let lost = 0;
     while (state.undo.length > mark) {
@@ -76,6 +79,32 @@
     if (rect?.length === 4 && (Math.abs(rect[2] - rect[0]) <= 1 || Math.abs(rect[1] - rect[3]) <= 1)) return true;
     return /^inset\(.*\b(50|100)%/.test(s.clipPath) || /^(circle|ellipse)\(0(px|%)?[ )]/.test(s.clipPath);
   };
+  const elements = (root = document.body, out = []) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (out.length > LIMIT) break;
+      out.push(el);
+      if (el.shadowRoot) elements(el.shadowRoot, out);
+    }
+    return out;
+  };
+  // Is this element's box on the page? Ones that speak for themselves get the
+  // full check.
+  const shown = (el) => {
+    if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+    if (!el.matches('[alt], [aria-label], [title], [placeholder], img, svg, input, select, textarea, button')) return true;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0) return false;
+    return unclipped(el);
+  };
+  // Nothing around it makes it vanish.
+  const unclipped = (el) => {
+    for (let n = el; n; n = flatParent(n)) {
+      const s = getComputedStyle(n);
+      if (parseFloat(s.opacity) < 0.05 || clipped(s)) return false;
+      if (/hidden|clip/.test(s.overflow)) { const b = n.getBoundingClientRect(); if (b.width <= 1 || b.height <= 1) return false; }
+    }
+    return true;
+  };
   // Could a person see this text at all? The same rules as hidden.rs.
   const seen = (node) => {
     const el = node.parentElement ?? node.getRootNode().host;
@@ -83,11 +112,7 @@
     const range = document.createRange(); range.selectNodeContents(node);
     const r = range.getBoundingClientRect();
     if (r.width < 1 || r.height < 1 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0 || px(getComputedStyle(el).fontSize) < 1) return false;
-    for (let n = el; n; n = flatParent(n)) {
-      const s = getComputedStyle(n);
-      if (parseFloat(s.opacity) < 0.05 || clipped(s)) return false;
-      if (/hidden|clip/.test(s.overflow)) { const b = n.getBoundingClientRect(); if (b.width <= 1 || b.height <= 1) return false; }
-    }
+    if (!unclipped(el)) return false;
     if (rgba(getComputedStyle(el).color)[3] < 0.05) return false;
     const c = contrast(el);
     return c === null || c > 1.1;
@@ -113,12 +138,16 @@
     if (!state.active) return [];
     return settled(() => {
       const now = [...textNodes(), ...refs].filter((n) => (n.parentElement ?? n.getRootNode().host)?.checkVisibility({ visibilityProperty: true }));
-      if (now.length > LIMIT) return null;
+      // Elements too: a heading, a link or a picture's description says as
+      // much as text. (Those hidden by colour are found by their text.)
+      const boxes = elements().filter(shown);
+      if (now.length > LIMIT || boxes.length > LIMIT) return null;
       for (const s of state.sheets) s.disabled = true;
       const without = new Set(now.filter(seen));
+      const shownNow = boxes.filter((el) => !shown(el));
       for (const s of state.sheets) s.disabled = false;
       const on = now.filter((n) => (!without.has(n) && seen(n)) || state.planted.has(n)); // also puts styles back before transitions are
-      return on.length > 2000 ? null : on;
+      return on.length + shownNow.length > 2000 ? null : [...on, ...shownNow];
     });
   }
 
@@ -203,12 +232,13 @@
       const name = p.replace(/^-webkit-(?=text-emphasis)/, '');
       if (REFUSED.test(p)) fail(`CSS may not use ${p}`);
       if (Object.hasOwn(PLAIN, name) && !PLAIN[name].test(v) && !DEFAULTS.test(v)) fail(`CSS may not add text: ${p} can't be ${v || 'var()'}`);
-      // The parser resolves escapes, except where it keeps the original words.
-      if (v.includes('\\')) fail(`CSS may not use escapes in ${p}`);
       if (/["']/.test(v) && !STRINGS.test(p) && !(p === 'content' && v === '""')) fail(`CSS may not add text: ${p} can't hold a string`);
-      for (const [, f] of v.replace(/"[^"]*"|'[^']*'/g, '""').matchAll(/([^\s(),/*+"']*)\(/g)) {
-        if (f && !FUNCTIONS.has(f.toLowerCase())) fail(`CSS may not use ${f}() in ${p}`);
-      }
+    }
+    // Checked as written, so a shorthand with var() can't hide one.
+    const text = style.cssText;
+    if (text.includes('\\')) fail('CSS may not use escapes in values');
+    for (const [, f] of text.replace(/"[^"]*"|'[^']*'/g, '""').matchAll(/([^\s(),/*+"':;]*)\(/g)) {
+      if (f && !FUNCTIONS.has(f.toLowerCase())) fail(`CSS may not use ${f}()`);
     }
   };
   // Returns the selectors that match nothing on the page right now.

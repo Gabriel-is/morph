@@ -198,6 +198,73 @@ fn quote(t: &str) -> String {
     format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// What a name reads as when it was hidden before the page was remixed.
+const WITHHELD: &str = "(hidden on the original page)";
+
+/// Take the names of hidden things out of the tree, before anything is
+/// rendered: nodes that are hidden themselves, and nodes named by hidden text
+/// inside them or pointing at it. Returns what was taken out.
+pub fn withhold(nodes: &mut [Value], hidden: &std::collections::HashSet<i64>) -> Vec<String> {
+    let words = |v: &Value| s(v).split_whitespace().collect::<Vec<_>>().join(" ");
+    let is_hidden = |n: &Value| n["backendDOMNodeId"].as_i64().is_some_and(|b| hidden.contains(&b));
+    let is_text = |n: &Value| matches!(role(n), "StaticText" | "InlineTextBox" | "text");
+    // Ancestors of hidden text, with that text.
+    let parents: HashMap<String, String> = nodes.iter().filter_map(|n| Some((s(&n["nodeId"]).to_string(), n["parentId"].as_str()?.to_string()))).collect();
+    // What's inside something hidden is hidden too (a closed dropdown's
+    // options are never on the page by themselves).
+    let own: std::collections::HashSet<String> = nodes.iter().filter(|n| is_hidden(n)).map(|n| s(&n["nodeId"]).to_string()).collect();
+    let within_hidden = |n: &Value| {
+        let mut at = n["parentId"].as_str();
+        while let Some(p) = at {
+            if own.contains(p) {
+                return true;
+            }
+            at = parents.get(p).map(String::as_str);
+        }
+        false
+    };
+    let mut inside: HashMap<String, Vec<String>> = HashMap::new();
+    for n in nodes.iter().filter(|n| role(n) == "StaticText" && is_hidden(n)) {
+        let text = words(&n["name"]["value"]);
+        let mut at = s(&n["nodeId"]);
+        while let (Some(p), false) = (parents.get(at), text.is_empty()) {
+            inside.entry(p.clone()).or_default().push(text.clone());
+            at = p;
+        }
+    }
+    let mut out = Vec::new();
+    for n in nodes.iter_mut() {
+        if is_text(n) || n.get("parentId").is_none() {
+            continue; // text is dealt with where it's printed; the root is the page's title
+        }
+        let name = words(&n["name"]["value"]);
+        let hidden_itself = is_hidden(n) || within_hidden(n);
+        let within = inside.get(s(&n["nodeId"])).is_some_and(|t| t.iter().any(|t| name.contains(t.as_str())));
+        let points_at = n["name"]["sources"].as_array().into_iter().flatten().any(|src| {
+            [&src["nativeSourceValue"], &src["attributeValue"]]
+                .iter()
+                .flat_map(|v| v["relatedNodes"].as_array().into_iter().flatten())
+                .any(is_hidden)
+        });
+        if !hidden_itself && !within && !points_at {
+            continue;
+        }
+        if !name.is_empty() {
+            out.push(name);
+            n["name"]["value"] = Value::from(WITHHELD);
+        }
+        if hidden_itself {
+            for k in ["value", "description"] {
+                n[k] = Value::Null;
+            }
+            if let Some(p) = n["properties"].as_array_mut() {
+                p.retain(|p| !matches!(s(&p["name"]), "placeholder" | "roledescription" | "valuetext" | "url" | "errormessage"));
+            }
+        }
+    }
+    out
+}
+
 /// Render the compact snapshot from `Accessibility.getFullAXTree` nodes.
 pub fn render(
     nodes: &[Value],
@@ -206,6 +273,7 @@ pub fn render(
     secrets: &std::collections::HashSet<i64>,
     hidden: &std::collections::HashSet<i64>,
     show_hidden: bool,
+    withheld: Vec<String>,
 ) -> String {
     let mut label_for = HashMap::new();
     for n in nodes.iter().filter(|n| INTERACTIVE.contains(&role(n))) {
@@ -236,7 +304,13 @@ pub fn render(
     let mut w = Writer::default();
     walk(&ax, root, 0, "", refs, mode, &mut w);
     let mut out = w.finish();
-    let runs = ax.hidden_runs.into_inner();
+    let mut runs = ax.hidden_runs.into_inner();
+    // A withheld name often repeats text that's listed already.
+    for name in withheld {
+        if !runs.contains(&name) {
+            runs.push(name);
+        }
+    }
     if !runs.is_empty() {
         if show_hidden {
             push_line(&mut out, 0, "hidden-text (not visible on the page)");
@@ -409,8 +483,11 @@ fn option_names(ax: &Ax, n: &Value) -> Vec<String> {
 /// A cell's text, or its interactive content with refs.
 fn row_cell(ax: &Ax, cell: &Value, refs: &mut RefMap, mode: Mode) -> String {
     let mut parts = Vec::new();
+    let hidden_before = ax.hidden_runs.borrow().len();
     collect_cell(ax, cell, refs, mode, &mut parts);
-    if parts.is_empty() && mode == Mode::Full { name(cell) } else { parts.join(" ") }
+    // The cell's own name would repeat what was just left out.
+    let left_out = ax.hidden_runs.borrow().len() > hidden_before;
+    if parts.is_empty() && mode == Mode::Full && !left_out { name(cell) } else { parts.join(" ") }
 }
 
 fn collect_cell(ax: &Ax, n: &Value, refs: &mut RefMap, mode: Mode, parts: &mut Vec<String>) {
@@ -425,7 +502,11 @@ fn collect_cell(ax: &Ax, n: &Value, refs: &mut RefMap, mode: Mode, parts: &mut V
         } else if r == "StaticText" {
             let t = name(c);
             if !t.is_empty() && mode == Mode::Full {
-                parts.push(t);
+                if c["backendDOMNodeId"].as_i64().is_some_and(|b| ax.hidden.contains(&b)) {
+                    ax.hidden_runs.borrow_mut().push(t);
+                } else {
+                    parts.push(t);
+                }
             }
         } else {
             collect_cell(ax, c, refs, mode, parts);

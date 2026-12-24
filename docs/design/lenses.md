@@ -34,7 +34,7 @@ What it can't do: add new interactive things, such as a button or a live chart. 
 - **Keeping.** The agent can suggest keeping a lens, but only the person can: a sheet asks "Keep this remix on <site>?". This is the same pattern as "Keep me signed in". Kept lenses are plain JSON files in `<profile>/lenses/`, one per site, easy to read, edit and version.
 - **Loading.** Morph applies kept lenses itself as each page starts, so no agent is needed and the original doesn't flash first.
 - **Showing.** While a page is remixed, the window says so, with "Show original" one click away.
-- **Snapshots** say `remixed: <lens name>` so an agent knows it isn't looking at the original. Text that's visible only because of the lens stays reported as hidden: Morph checks each piece with the lens switched off, in one go so nothing flickers. Otherwise recolouring could surface planted instructions as ordinary text. If there's too much to check, all text counts as hidden.
+- **Snapshots** say `remixed: <lens name>` so an agent knows it isn't looking at the original. Text that's visible only because of the lens stays reported as hidden: Morph checks each piece with the lens switched off, in one go so nothing flickers. Otherwise recolouring could surface planted instructions as ordinary text. If there's too much to check, all text counts as hidden. That goes for headings, links, buttons and picture descriptions too: a control stays there to act on, but reads "(hidden on the original page)".
 
 ## Bites (each its own PR and tests)
 1. **L1, the tool:** `apply_lens` (CSS + operations), exact undo, warnings for rules that match nothing. No saving.

@@ -209,7 +209,11 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
         }
         "apply_lens" => {
             let css = args["css"].as_str().filter(|c| !c.trim().is_empty());
-            let changes = args["changes"].as_array().cloned().unwrap_or_default();
+            let changes = match &args["changes"] {
+                Value::Null => vec![],
+                Value::Array(a) => a.clone(),
+                _ => bail!("`changes` must be a list"),
+            };
             if css.is_none() && changes.is_empty() {
                 bail!("give `css`, `changes` or both");
             }

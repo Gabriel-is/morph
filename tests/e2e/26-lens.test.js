@@ -136,6 +136,9 @@ test('a lens cannot change what a control says or does, and a refusal changes no
       'input { width: calc(sibling-index() * 1px) }',
       'input { width: if(style(--x: 1): 1px; else: 2px) }',
       'input { width: --f(1px) }',
+      // var() in a shorthand hides the rest from the longhands.
+      'p { margin: var(--e,) calc(sibling-index() * 1px) }',
+      'p { background: var(--e) if(style(--x: 1): red; else: blue) }',
       // Layers could outrank Morph's own rules.
       '@layer x { script { display: block !important } }',
     ].map((css) => [{ changes: [first], css }, /CSS may not/]),
@@ -144,6 +147,7 @@ test('a lens cannot change what a control says or does, and a refusal changes no
     [{ changes: [first], css: '#del::before { content: attr(title) }' }, /read attributes/],
     [{ changes: [first], css: 'input[name=pw] { width: calc(\\61 ttr(value type(<number>)) * 1px) !important }' }, /read attributes/],
     [{ changes: [first], observe: 'bogus' }, /unknown observe value/],
+    [{ css: 'h1 { color: red }', changes: first }, /must be a list/],
   ]) {
     await assert.rejects(mcp.tool('apply_lens', args), why, JSON.stringify(args));
     assert.equal(await html(page), original, JSON.stringify(args));
@@ -269,6 +273,50 @@ test('planted text is caught in web components, behind clipping and in large num
   await mcp.tool('remove_lens');
 const now = (await mcp.tool('snapshot')).snapshot;
   await assert.rejects(mcp.tool('apply_lens', { changes: [{ do: 'hide', ref: ref(now, /button "Delete all"/) }] }), /parts of a web component can't be changed/);
+});
+
+test('headings, links, buttons, pictures and cells brought into view are not reported as ordinary either', async (t) => {
+  const { mcp, page } = await setup(t);
+  await page.evaluate(() => {
+    const d = document.createElement('div');
+    d.id = 'pl'; d.hidden = true;
+    d.innerHTML = '<h2>PLANT head</h2><a href="#x">PLANT link</a><button>PLANT btn</button><img alt="PLANT alt" width="20" height="20"><img title="PLANT title" width="20" height="20">'
+      + '<input placeholder="PLANT ph" aria-label="PLANT label" value="PLANT value"><select><option>PLANT opt</option></select><table><tr><td>PLANT cell</td><td>PLANT cell 2</td></tr></table><ul><li>PLANT item</li></ul><details><summary>PLANT sum</summary></details>';
+    const w = document.createElement('div');
+    w.id = 'white';
+    w.innerHTML = '<h2>PLANT white head</h2><a href="#y">PLANT white link</a><table><tr><td>PLANT white cell</td></tr></table>';
+    const seen = document.createElement('div');
+    seen.innerHTML = '<h2>Ordinary heading</h2><a href="#z">Ordinary link</a><img alt="Ordinary picture" width="20" height="20">';
+    document.body.append(d, w, seen);
+    const s = new CSSStyleSheet(); s.replaceSync('#white, #white * { color: rgb(255, 255, 255); }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];
+  });
+  await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 90, 0) !important } #pl { display: block !important }' });
+  for (const mode of ['full', 'interactive']) {
+    const { snapshot } = await mcp.tool('snapshot', { mode });
+    assert.doesNotMatch(snapshot, /PLANT/, mode);
+    assert.match(snapshot, /button "\(hidden on the original page\)" ref=/, `${mode}: still there to act on`);
+    assert.match(snapshot, /link "Ordinary link"/, mode);
+  }
+  const { snapshot } = await mcp.tool('snapshot');
+  assert.match(snapshot, /heading "Ordinary heading"/);
+  assert.match(snapshot, /Ordinary picture/);
+  const listed = (await mcp.tool('snapshot', { hidden: true })).snapshot.split('hidden-text')[1];
+  for (const w of ['head', 'link', 'btn', 'alt', 'white head', 'white cell']) assert.match(listed, new RegExp(`PLANT ${w}`), w);
+});
+
+test('a remixed page brought back by Back is still known to be remixed', async (t) => {
+  const { site, mcp, page } = await setup(t);
+  await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 0, 0) !important } #gone { display: block !important }' });
+  await mcp.tool('navigate', { url: site.url('hello.html') });
+  assert.equal((await mcp.tool('snapshot')).remixed, false);
+  await mcp.tool('apply_lens', { css: 'body { color: red }' });
+  await page.goBack({ waitUntil: 'commit' });
+  const back = await mcp.tool('snapshot');
+  const black = (await background(page)) === 'rgb(0, 0, 0)';
+  assert.equal(back.remixed, black, 'says what is on screen, whether or not Chromium kept the page');
+  assert.doesNotMatch(back.snapshot, /Planted/);
+  if (black) assert.match((await mcp.tool('remove_lens')).digest, /^remix removed/);
 });
 
 test('what matched cannot be used to spell out a password, a token or unseen text', async (t) => {

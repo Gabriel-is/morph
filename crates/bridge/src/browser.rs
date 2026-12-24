@@ -23,8 +23,6 @@ pub struct Browser {
     /// Our isolated world in the main frame (security design decision 3),
     /// keyed by the document's loaderId: (loader, executionContextId).
     world: Mutex<Option<(String, i64)>>,
-    /// The document (`document_id`) that has a lens on it, if any (lens.rs).
-    pub lens: Mutex<Option<String>>,
 }
 
 struct Baseline {
@@ -45,12 +43,14 @@ fn is_user_page(t: &Value) -> bool {
 /// in lower case. Used for snapshots and pictures alike.
 pub fn is_secret(ty: &str, autocomplete: &str, names: &[String]) -> bool {
     const WORDS: [&str; 6] = ["passw", "passcode", "passphrase", "pwd", "cvv", "cvc"];
-    const JOINED: [&str; 3] = ["cardnum", "ccnum", "onetime"];
+    const JOINED: [&str; 7] = ["cardnum", "ccnum", "onetime", "securitycode", "verificationcode", "socialsecurity", "otpcode"];
+    // Too short to look for inside other words.
+    const WHOLE: [&str; 4] = ["otp", "pin", "csc", "ssn"];
     ty == "password"
         || autocomplete.split_whitespace().any(|t| t.starts_with("cc-") || t == "one-time-code" || t.ends_with("-password"))
         || names.iter().any(|n| {
             let joined = n.replace(['-', '_'], "");
-            WORDS.iter().any(|w| n.contains(w)) || JOINED.iter().any(|w| joined.contains(w))
+            n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| WHOLE.contains(&w)) || WORDS.iter().any(|w| n.contains(w)) || JOINED.iter().any(|w| joined.contains(w))
         })
 }
 
@@ -105,7 +105,7 @@ impl Browser {
     }
 
     pub fn new(cdp: Cdp) -> Self {
-        Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None), world: Mutex::new(None), lens: Mutex::new(None) }
+        Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None), world: Mutex::new(None) }
     }
 
     /// The execution context of Morph's isolated world in the current main
@@ -385,22 +385,26 @@ impl Browser {
     async fn take(&self, mode: Mode, show_hidden: bool) -> Result<(Snapshot, String)> {
         let ready = self.wait_until_ready().await?;
         let doc = self.document_id().await?;
-        let nodes = self.raw_ax_tree().await?;
+        let mut nodes = self.raw_ax_tree().await?;
         let info = self.page_info().await?;
         let secrets = self.secret_fields(&nodes).await;
         // Only full mode shows free text, so only it needs the layout pass.
         let mut hidden = if mode == Mode::Full { self.hidden_text().await } else { Default::default() };
-        let remixed = self.is_remixed(&doc).await;
-        if remixed && mode == Mode::Full {
-            match self.revealed_by_lens().await {
-                Ok(Some(ids)) => hidden.extend(ids),
+        let remixed = self.is_remixed().await;
+        let mut withheld = Vec::new();
+        if remixed {
+            let revealed = match self.revealed_by_lens().await {
+                Ok(Some(ids)) => ids,
                 // Can't tell what the lens brought into view: call all of it hidden.
-                _ => hidden.extend(nodes.iter().filter_map(|n| n["backendDOMNodeId"].as_i64())),
-            }
+                _ => nodes.iter().filter_map(|n| n["backendDOMNodeId"].as_i64()).collect(),
+            };
+            // Only these: text the lens made faint is the readability report's.
+            withheld = snapshot::withhold(&mut nodes, &revealed);
+            hidden.extend(revealed);
         }
         let mut refs = self.refs.lock().await;
         refs.reset_for(&doc);
-        let text = snapshot::render(&nodes, &mut refs, mode, &secrets, &hidden, show_hidden);
+        let text = snapshot::render(&nodes, &mut refs, mode, &secrets, &hidden, show_hidden, withheld);
         let count = text.matches(" ref=").count();
         Ok((
             Snapshot {
@@ -426,10 +430,10 @@ mod tests {
         assert!(is_secret("password", "", &[]));
         assert!(is_secret("text", "section-a cc-number", &[]));
         assert!(is_secret("text", "current-password", &[]));
-        for n in ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "cc-number", "cc_num", "one-time-code"] {
+        for n in ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "cc-number", "cc_num", "one-time-code", "otp", "user[pin]", "card-csc", "ssn", "security-code"] {
             assert!(named(n), "{n}");
         }
-        for n in ["note", "email", "passenger", "discard", "compass", "phone"] {
+        for n in ["note", "email", "passenger", "discard", "compass", "phone", "shipping", "hotpink", "spinner"] {
             assert!(!named(n), "{n}");
         }
     }
