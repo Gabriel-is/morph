@@ -161,6 +161,7 @@ wrap_life_span_handler! {
             if let Some(b) = browser {
                 let first = BROWSERS.with(|v| v.borrow().is_empty());
                 BROWSERS.with(|v| v.borrow_mut().push(b.clone()));
+                crate::lenses::install(b, true);
                 if first {
                     crate::cookies::start();
                 }
@@ -196,10 +197,15 @@ wrap_task! {
     }
 }
 
+/// The open browsers. UI thread only.
+pub fn browsers() -> Vec<Browser> {
+    BROWSERS.with(|v| v.borrow().clone())
+}
+
 /// Orderly shutdown, UI thread only: close every browser; the last
 /// `on_before_close` quits the run loop. With none open, quit directly.
 pub fn close_all_browsers() {
-    let open: Vec<Browser> = BROWSERS.with(|v| v.borrow().clone());
+    let open = browsers();
     if open.is_empty() {
         quit_message_loop();
     }

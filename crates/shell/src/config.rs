@@ -48,7 +48,7 @@ pub struct Config {
     /// `--keep-sites=a.com,b.org`: sites whose cookies keep their lifetime.
     pub keep_sites: Vec<String>,
     /// `--test-only-keep-answer=keep|not-now`: answer "Keep me signed in?"
-    /// automatically (an off-screen Morph has no window to ask in).
+    /// and "Keep this remix?" automatically (an off-screen Morph has no window to ask in).
     pub test_keep_answer: Option<bool>,
 }
 

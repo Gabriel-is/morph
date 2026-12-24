@@ -7,10 +7,9 @@
 
 use crate::browser::Browser;
 use anyhow::{Result, bail};
-use morph_lens::{LENS_JS, MAX_CHANGES, check_change, check_css};
+use morph_lens::{Kept, LENS_JS, MAX_CHANGES, check_change, check_css};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-
 
 pub struct Applied {
     pub rules: u64,
@@ -21,6 +20,13 @@ pub struct Applied {
     /// as [text, contrast]. Page text: untrusted.
     pub faint: u64,
     pub faintest: Vec<(String, f64)>,
+}
+
+pub struct KeepAnswer {
+    pub site: String,
+    pub kept: bool,
+    /// Not answered yet: the question is still up.
+    pub waiting: bool,
 }
 
 pub struct Removed {
@@ -115,6 +121,19 @@ impl Browser {
                 .map(|f| (f["text"].as_str().unwrap_or_default().to_string(), f["contrast"].as_f64().unwrap_or(0.0)))
                 .collect(),
         })
+    }
+
+    /// Ask the person to keep what's on the page for every visit to its site.
+    /// Morph asks in its window; only their click keeps it.
+    pub async fn keep_lens(&self) -> Result<KeepAnswer> {
+        let v = self.run_lens(json!({ "calls": true }), vec![]).await?;
+        if v["calls"].as_array().is_none_or(Vec::is_empty) {
+            bail!("this page isn't remixed, so there's nothing to keep");
+        }
+        // Checked here too, for a plain answer before anyone is asked.
+        let lens = Kept::new(v["site"].as_str().unwrap_or_default(), &v["calls"])?;
+        let r = self.cdp.call("Morph.keepLens", json!({ "site": lens.site, "calls": lens.calls }), None).await?;
+        Ok(KeepAnswer { site: lens.site, kept: r["kept"] == true, waiting: r["waiting"] == true })
     }
 
     /// Put the page back, in place: scroll position and typed text survive.

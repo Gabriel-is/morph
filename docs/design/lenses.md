@@ -1,6 +1,6 @@
 # Design: page remixing ("lenses")
 
-Status: **approved by Gabe, 2026-12-23,** with all four recommendations (see Decisions). L1 and L2 are built. Based on the lab spike on branch `claude/lab-page-remix-67f9d5`; its findings are in `docs/design/lab-lenses.md` there. Gabe tried it: "very very cool in practice, lots to add".
+Status: **approved by Gabe, 2026-12-23,** with all four recommendations (see Decisions). L1, L2 and L3 are built. Based on the lab spike on branch `claude/lab-page-remix-67f9d5`; its findings are in `docs/design/lab-lenses.md` there. Gabe tried it: "very very cool in practice, lots to add".
 
 ## Problem, scope, success
 You ask, the page changes, and it can stay changed. A **lens** is a saved set of changes to one site: how it looks, what's hidden, what order things come in, what they say.
@@ -29,10 +29,10 @@ What it can't do: add new interactive things, such as a button or a live chart. 
 ## How it works
 - **Applying.** The bridge's `apply_lens` checks the CSS and operations, then Morph's own fixed script applies them in a separate script world. The page can't call it, and the lens carries only data.
 - **Undo.** Each operation records what it changed, so `remove_lens` reverses it in place: scroll position and typed text survive.
-- **Pages that keep changing.** A kept lens reapplies its operations when the page adds content (infinite scroll, single-page apps), at most once per frame.
+- **Pages that keep changing.** A kept lens follows the page as it adds content (infinite scroll, single-page apps), before the next frame is drawn, and at most a tenth of the time on a page that never stops changing. `hide` works like CSS: what matches now is hidden, and what no longer matches is shown. `text` and `move` happen once per element. While a page is still arriving, elements waiting for one of those aren't drawn, for up to 3 seconds, so the original doesn't show first.
 - **Seeing the result.** `screenshot` returns what's on screen, scaled to 1200 px. Passwords, card numbers, one-time codes and embedded frames (payment forms use them, and so do embedded videos) are made invisible on the page while it's taken, so they blink out for a moment; a field being typed in keeps its focus. Painting over them in the picture kept the screen still, but reviews got a card number past the paint twice, with a shadow and with an animation. `apply_lens` reports what matched nothing, and text whose contrast fell below 3 compared with the site's own colours; it stays on the list until it's fixed. If something can't be hidden, there's no picture. The spike's biggest failure was an unreadable page nobody noticed.
-- **Keeping.** The agent can suggest keeping a lens, but only the person can: a sheet asks "Keep this remix on <site>?". This is the same pattern as "Keep me signed in". Kept lenses are plain JSON files in `<profile>/lenses/`, one per site, easy to read, edit and version.
-- **Loading.** Morph applies kept lenses itself as each page starts, so no agent is needed and the original doesn't flash first. It uses the same script world as the agent's connection (measured 2026-12-24: connections share a world of the same name, and a script set for new documents runs before the page has a root element). So an agent sees a kept lens as a lens, and can undo it.
+- **Keeping.** The agent can suggest keeping a lens, but only the person can: a sheet asks "Keep this remix on <site>?". This is the same pattern as "Keep me signed in". The question says how much the lens restyles, hides, moves and rewrites. After "Not now", the same lens isn't asked about again until Morph restarts, and only one question is up at a time. An off-screen Morph has nobody to ask, so it keeps nothing. Kept lenses are plain JSON files in `<profile>/lenses/`, one per site, easy to read, edit and version.
+- **Loading.** Morph applies kept lenses itself as each page starts, so no agent is needed and the original doesn't flash first. It uses the same script world as the agent's connection (measured 2026-12-24: connections share a world of the same name, and a script set for new documents runs before the page has a root element). So an agent sees a kept lens as a lens, and can undo it for that visit; it's back on the next one. The site's `location.host` decides, port included, and frames inside a page are left alone. Each file is checked like a new lens when it's read, and its CSS again in the page; a bad one is left out and named in the log.
 - **Showing.** While a page is remixed, the window says so, with "Show original" one click away.
 - **Snapshots** say `remixed: <lens name>` so an agent knows it isn't looking at the original. Text that's visible only because of the lens stays reported as hidden: Morph checks each piece with the lens switched off, in one go so nothing flickers. Otherwise recolouring could surface planted instructions as ordinary text. If there's too much to check, all text counts as hidden. That goes for headings, links, buttons and picture descriptions too: a control stays there to act on, but reads "(hidden on the original page)".
 
@@ -50,12 +50,16 @@ L1 and L2 already make it nicer than the spike to play with; L3 is what makes it
 - **A page can ask for a lens.** Text on a page saying "hide the fee line" is prompt injection. The agent already gets page text fenced as untrusted; the mark in the window is the backstop.
 - **Sites change and selectors rot.** A kept lens whose rules stop matching says so in the window and in `list_lenses`, and never breaks the page.
 - **Signed-in pages** are where remixing is most useful (mail, dashboards) and most sensitive. Without scripts a lens can't read or send anything, so they're allowed.
-- **Speed.** Operations run on every kept page. Budget: under 5 ms on a large page, measured in L3.
+- **Speed.** Operations run on every kept page. Measured in L3: styling alone takes under 1 ms at page start. Following changes takes about 2 to 12 ms per pass with 5,000 elements and 6 to 31 ms with 20,000, over the 5 ms budget, so passes are spaced out as above. A pass that rewrites or moves something also looks for hidden text it revealed: 60 to 90 ms with 5,000 elements.
 
 ## Known limits
 - Changes work on whole web components, not on parts inside one.
 - Controls inside closed shadow roots can't be seen from the page, so text slotted into one isn't protected.
 - Text a site draws with `::before` or `::after` isn't checked for having been hidden before the lens. It's still fenced as untrusted.
+- In a window opened by a page, the lens arrives 2 to 13 ms into the page, about when it first paints, so one frame of the original is possible there.
+- A kept `hide` isn't checked for bringing something else into view; `text` and `move` are. That would take a full look at the page on every change.
+- A kept `move` can confuse a page that rebuilds its own parts (some React apps). Undoing it or a reload without the lens fixes that.
+- The kept lenses of every site go to every page's process, in Morph's own script world. A page can't read them there unless it breaks Chromium itself.
 - Contrast over pictures and gradients isn't judged: look at the screenshot.
 - CSS can still hide part of a button's label, lay other text over it, or draw shapes on it with gradients.
 

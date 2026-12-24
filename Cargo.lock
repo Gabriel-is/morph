@@ -933,6 +933,7 @@ dependencies = [
  "block2",
  "cef",
  "libc",
+ "morph-lens",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

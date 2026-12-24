@@ -21,6 +21,7 @@ helper_name = "morph_helper"
 adblock.workspace = true
 cef.workspace = true
 libc = "0.2"
+morph-lens = { path = "../lens" }
 psl = "2"
 serde_json = "1.0.157"
 signal-hook = "0.3"
