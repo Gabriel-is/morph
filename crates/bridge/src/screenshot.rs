@@ -49,11 +49,12 @@ impl Browser {
     async fn private_things(&self) -> Result<Private> {
         let ids = self.pierced().await?.fields_and_frames;
         let measured = self.screenshot_js(json!({ "step": "measure" }), self.resolve_all(&ids).await?).await?;
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_ascii_lowercase();
+        let raw = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let text = |v: &Value| raw(v).to_ascii_lowercase();
         let mut out = Private { ids: vec![], secrets: 0, frames: 0 };
         for (id, m) in ids.into_iter().zip(measured.as_array().into_iter().flatten()) {
             let field = m["field"] == true;
-            if field && !is_secret(&text(&m["type"]), &text(&m["autocomplete"]), &[text(&m["names"][0]), text(&m["names"][1])]) {
+            if field && !is_secret(&text(&m["type"]), &text(&m["autocomplete"]), &[raw(&m["names"][0]), raw(&m["names"][1])]) {
                 continue;
             }
             // Ones off screen count too: something might be about to move them.

@@ -39,8 +39,9 @@ fn is_user_page(t: &Value) -> bool {
             .is_some_and(|u| u.starts_with("chrome-extension://") || u.starts_with("devtools://"))
 }
 
-/// Does a field hold a password, card number or one-time code? All arguments
-/// in lower case. Used for snapshots and pictures alike.
+/// Does a field hold a password, card number or one-time code? `names` as
+/// written (userPin has two words), the rest in lower case. Used for
+/// snapshots and pictures alike.
 pub fn is_secret(ty: &str, autocomplete: &str, names: &[String]) -> bool {
     const WORDS: [&str; 6] = ["passw", "passcode", "passphrase", "pwd", "cvv", "cvc"];
     const JOINED: [&str; 7] = ["cardnum", "ccnum", "onetime", "securitycode", "verificationcode", "socialsecurity", "otpcode"];
@@ -49,8 +50,19 @@ pub fn is_secret(ty: &str, autocomplete: &str, names: &[String]) -> bool {
     ty == "password"
         || autocomplete.split_whitespace().any(|t| t.starts_with("cc-") || t == "one-time-code" || t.ends_with("-password"))
         || names.iter().any(|n| {
+            // userPin -> user pin, OTPCode -> OTP Code
+            let c: Vec<char> = n.chars().collect();
+            let words: String = c
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &x)| {
+                    let starts = x.is_ascii_uppercase() && i > 0 && (c[i - 1].is_ascii_lowercase() || c[i - 1].is_ascii_digit() || c.get(i + 1).is_some_and(char::is_ascii_lowercase));
+                    starts.then_some(' ').into_iter().chain([x.to_ascii_lowercase()])
+                })
+                .collect();
+            let n = n.to_ascii_lowercase();
             let joined = n.replace(['-', '_'], "");
-            n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| WHOLE.contains(&w)) || WORDS.iter().any(|w| n.contains(w)) || JOINED.iter().any(|w| joined.contains(w))
+            words.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| WHOLE.contains(&w)) || WORDS.iter().any(|w| n.contains(w)) || JOINED.iter().any(|w| joined.contains(w))
         })
 }
 
@@ -283,9 +295,9 @@ impl Browser {
             };
             let attrs = d["node"]["attributes"].as_array().cloned().unwrap_or_default();
             let get = |k: &str| {
-                attrs.chunks(2).find(|c| c[0] == k).and_then(|c| c[1].as_str()).unwrap_or("").to_ascii_lowercase()
+                attrs.chunks(2).find(|c| c[0] == k).and_then(|c| c[1].as_str()).unwrap_or("").to_string()
             };
-            if is_secret(&get("type"), &get("autocomplete"), &[get("name"), get("id")]) {
+            if is_secret(&get("type").to_ascii_lowercase(), &get("autocomplete").to_ascii_lowercase(), &[get("name"), get("id")]) {
                 out.insert(b);
             }
         }
@@ -451,10 +463,10 @@ mod tests {
         assert!(is_secret("password", "", &[]));
         assert!(is_secret("text", "section-a cc-number", &[]));
         assert!(is_secret("text", "current-password", &[]));
-        for n in ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "cc-number", "cc_num", "one-time-code", "otp", "user[pin]", "card-csc", "ssn", "security-code"] {
+        for n in ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "cc-number", "cc_num", "one-time-code", "otp", "user[pin]", "card-csc", "ssn", "security-code", "userPin", "otpInput", "cardCsc", "OTPCode", "newSSN", "PIN"] {
             assert!(named(n), "{n}");
         }
-        for n in ["note", "email", "passenger", "discard", "compass", "phone", "shipping", "hotpink", "spinner"] {
+        for n in ["note", "email", "passenger", "discard", "compass", "phone", "shipping", "hotpink", "spinner", "pinnedNote", "Pinterest", "stopTime"] {
             assert!(!named(n), "{n}");
         }
     }

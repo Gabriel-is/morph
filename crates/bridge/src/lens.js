@@ -367,6 +367,8 @@
       if (names.some((n) => n.contains(el) || el.contains(n))) fail(`text: ${describe(o)} names a link, button or form field`);
       if (inControl(el) || holdsControl(el)) fail(`text: ${describe(o)} would change what a link, button or form field says`);
       if (el.matches('script, style, noscript, template, iframe, svg, svg *')) fail(`text: ${el.localName} can't be rewritten`);
+      // Taking these off the page and back would start them over.
+      if (el.querySelector('iframe, video, audio, object, embed, canvas')) fail(`text: ${describe(o)} has a frame or player inside; pick a smaller part`);
     }
     for (const el of els) {
       const old = [...el.childNodes];
@@ -378,6 +380,13 @@
         return untouched && el.isConnected;
       });
     }
+  };
+
+  // Refused, or matched nothing: not even Morph's own rules stay behind.
+  const clearIfUnused = () => {
+    if (state.active) return;
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s));
+    state.sheets.length = 0; state.planted.clear(); state.flood = false;
   };
 
   const mark = state.undo.length;
@@ -410,6 +419,7 @@
     else if (hiddenBefore.length) unstyled(() => { for (const n of hiddenBefore) if (n.isConnected && (n.nodeType === Node.TEXT_NODE ? seen(n) : shown(n))) state.planted.add(n); });
     if (sheet) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; state.sheets.push(sheet); }
     state.active ||= !!(rules || changed);
+    clearIfUnused();
     // Text that was readable and now isn't. Under 3 is hard for anyone; text
     // that was already faint doesn't count unless it got clearly worse.
     const faint = [];
@@ -426,10 +436,7 @@
       state.sheets.splice(state.sheets.indexOf(sheet), 1);
       document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== sheet);
     }
-    if (!state.active) { // not even Morph's own rules stay behind
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s));
-      state.sheets.length = 0; state.planted.clear(); state.flood = false;
-    }
+    clearIfUnused();
     return { error: String(e?.message ?? e) };
   }
 }
