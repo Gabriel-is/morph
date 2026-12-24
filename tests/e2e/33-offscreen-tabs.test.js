@@ -16,6 +16,7 @@ test('tabs opened off-screen have no window, are blocked like the rest, and let 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, 'windows');
   execFileSync('cc', ['-o', bin, join(ROOT, 'tests/lib/windows.c'), '-framework', 'CoreGraphics', '-framework', 'CoreFoundation']);
+  assert.ok(Number(execFileSync(bin)) > 0, 'the counter sees the windows there are');
   const site = await serveFixtures();
   t.after(() => site.close());
   const morph = await launchMorph({ url: site.url('hello.html'), loopback: true });

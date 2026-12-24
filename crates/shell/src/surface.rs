@@ -4,7 +4,9 @@ use crate::app::MorphClient;
 use crate::config::{Config, Surface};
 use cef::*;
 
-pub fn create_browser(config: &Config, client: &mut Client) {
+/// False if CEF refused.
+#[must_use]
+pub fn create_browser(config: &Config, client: &mut Client) -> bool {
     let url = CefString::from(config.url.as_str());
     let settings = BrowserSettings {
         windowless_frame_rate: 30,
@@ -29,15 +31,14 @@ pub fn create_browser(config: &Config, client: &mut Client) {
         Some(&mut crate::adblock::WorkerRequestHandler::new()),
     )
     .expect("failed to create the request context");
-    let ok = browser_host_create_browser(
+    browser_host_create_browser(
         Some(&window_info),
         Some(client),
         Some(&url),
         Some(&settings),
         None,
         Some(&mut context),
-    );
-    assert_eq!(ok, 1, "failed to create browser");
+    ) != 0
 }
 
 thread_local! {

@@ -12,6 +12,25 @@ use std::sync::{Mutex, OnceLock};
 
 type Reply = Box<dyn FnOnce(Result<String, String>) + Send>;
 
+/// Answers even if the tab never comes: CEF then drops the client this is in.
+struct Answer(Option<Reply>);
+
+impl Answer {
+    fn send(mut self, made: Result<String, String>) {
+        if let Some(f) = self.0.take() {
+            f(made);
+        }
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f(Err("the tab could not be opened".into()));
+        }
+    }
+}
+
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static WANTED: Mutex<Vec<(String, Reply)>> = Mutex::new(Vec::new());
 
@@ -24,15 +43,24 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            for (url, reply) in std::mem::take(&mut *WANTED.lock().unwrap()) {
+            let wanted = std::mem::take(&mut *WANTED.lock().unwrap());
+            for (url, reply) in wanted {
+                let answer = Answer(Some(reply));
                 let Some(config) = CONFIG.get() else {
-                    reply(Err("not ready".into()));
+                    answer.send(Err("not ready".into()));
                     continue;
                 };
+                // Nothing would close it, so Morph couldn't quit.
+                if crate::app::closing() {
+                    answer.send(Err("Morph is quitting".into()));
+                    continue;
+                }
                 let mut client = crate::app::client(Some(Box::new(move |browser| {
-                    crate::marks::target_id(browser, move |id| reply(id.ok_or_else(|| "the tab closed at once".into())));
+                    crate::marks::target_id(browser, move |id| answer.send(id.ok_or_else(|| "the tab closed at once".into())));
                 })));
-                crate::surface::create_browser(&Config { url, ..config.clone() }, &mut client);
+                if !crate::surface::create_browser(&Config { url, ..config.clone() }, &mut client) {
+                    log!("morph: CEF would not open a tab");
+                }
             }
         }
     }

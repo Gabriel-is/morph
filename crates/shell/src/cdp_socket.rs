@@ -46,12 +46,21 @@ struct Client {
     tx: mpsc::Sender<String>,
 }
 
+struct Asker {
+    client: u64,
+    /// The client's own id for the message.
+    id: Value,
+    /// The target, if this is a browser-level `Target.attachToTarget`.
+    attaching: Option<String>,
+}
+
 #[derive(Default)]
 struct Hub {
     clients: HashMap<u64, Client>,
-    /// global id -> (client, the client's own id)
-    pending: HashMap<u64, (u64, Value)>,
-    /// CDP sessionId -> owning client
+    /// global id -> who asked
+    pending: HashMap<u64, Asker>,
+    /// CDP sessionId -> owning client. Kept until the session has ended, even
+    /// if its client left first: its last events are nobody else's.
     sessions: HashMap<String, u64>,
     /// The client that turned on browser-level `Target.setAutoAttach`.
     /// Chromium keeps one auto-attach state for our single DevTools channel,
@@ -83,6 +92,9 @@ struct Hub {
 /// to run before its first page may miss that page.
 #[derive(Default)]
 struct Auto {
+    /// Tells this from one the client switched off earlier. Asking again
+    /// while it's on carries it over.
+    generation: u64,
     /// The hub's browser session, on which it hears of new targets.
     watch: Option<String>,
     filter: Option<Value>,
@@ -106,7 +118,9 @@ enum Asked {
     Watch(u64),
     /// The targets that already exist.
     List(u64),
-    Attach { client: u64, target: String },
+    Attach { client: u64, generation: u64, target: String },
+    /// The end of a session.
+    Detach(String),
     /// Nothing: by its answer, news of the new target has come down the pipe.
     Created { client: u64, id: Value, target: String },
 }
@@ -127,6 +141,11 @@ impl Hub {
         msg
     }
 
+    fn detach(&mut self, session: String) -> Value {
+        let msg = json!({ "method": "Target.detachFromTarget", "params": { "sessionId": session } });
+        self.ask(Asked::Detach(session), msg)
+    }
+
     fn tell(&self, client: u64, msg: &Value) {
         if let Some(c) = self.clients.get(&client) {
             let _ = c.tx.send(msg.to_string());
@@ -145,12 +164,13 @@ impl Hub {
             return out;
         }
         let mut out = Vec::new();
-        let old = self.autos.remove(&client).unwrap_or_default();
-        out.extend(old.watch.map(detach));
+        let old = self.autos.remove(&client).unwrap_or_else(|| Auto { generation: next_id(), ..Default::default() });
+        out.extend(old.watch.map(|s| self.detach(s)));
         if let Some(id) = old.reply {
             self.tell(client, &json!({ "id": id, "result": {} }));
         }
         self.autos.insert(client, Auto {
+            generation: old.generation,
             filter: params.get("filter").cloned(),
             targets: old.targets,
             sessions: old.sessions,
@@ -172,7 +192,9 @@ impl Hub {
         for (_, reply) in &auto.held {
             self.tell(client, reply);
         }
-        auto.watch.into_iter().chain(auto.sessions.into_iter().filter(|s| self.sessions.contains_key(s))).map(detach).collect()
+        let made = auto.sessions.into_iter().filter(|s| self.sessions.contains_key(s));
+        let ending: Vec<String> = auto.watch.into_iter().chain(made).collect();
+        ending.into_iter().map(|s| self.detach(s)).collect()
     }
 
     /// Chromium answered a message of the hub's own.
@@ -188,7 +210,7 @@ impl Hub {
                 };
                 self.own.insert(session.clone());
                 // Replaced or switched off meanwhile: this session isn't needed.
-                let Some(auto) = self.autos.get_mut(&client).filter(|a| a.watch.is_none()) else { return vec![detach(session)] };
+                let Some(auto) = self.autos.get_mut(&client).filter(|a| a.watch.is_none()) else { return vec![self.detach(session)] };
                 auto.watch = Some(session.clone());
                 let mut params = json!({ "discover": true });
                 if let Some(f) = &auto.filter {
@@ -207,7 +229,7 @@ impl Hub {
                     if let Some(id) = reply {
                         self.tell(client, &json!({ "id": id, "error": error }));
                     }
-                    return watch.map(detach).into_iter().collect();
+                    return watch.map(|s| self.detach(s)).into_iter().collect();
                 }
                 auto.listed = true;
                 client
@@ -216,16 +238,22 @@ impl Hub {
                 self.deliver(client, json!({ "id": id, "result": { "targetId": target } }));
                 return vec![];
             }
-            Asked::Attach { client, target } => {
-                if session.is_none() {
-                    self.not_attaching(client, &target); // its event will never come
-                }
-                let Some(auto) = self.autos.get_mut(&client) else {
-                    // Switched off, or the client left, while this was on its way.
-                    if let Some(s) = &session {
-                        self.sessions.remove(s);
+            Asked::Detach(session) => {
+                // Its event, if it had one, came first.
+                self.sessions.remove(&session);
+                self.own.remove(&session);
+                return vec![];
+            }
+            Asked::Attach { client, generation, target } => {
+                match &session {
+                    Some(s) => {
+                        self.sessions.insert(s.clone(), client);
                     }
-                    return session.map(detach).into_iter().collect();
+                    None => self.not_attaching(client, &target), // its event will never come
+                }
+                let Some(auto) = self.autos.get_mut(&client).filter(|a| a.generation == generation) else {
+                    // Switched off, or the client left, while this was on its way.
+                    return session.map(|s| self.detach(s)).into_iter().collect();
                 };
                 auto.flying.remove(&target);
                 match session {
@@ -288,16 +316,12 @@ impl Hub {
         if msg["method"] != "Target.targetCreated" || !ours || !auto.targets.insert(target.to_string()) {
             return Some(vec![]);
         }
-        let target = target.to_string();
+        let (target, generation) = (target.to_string(), auto.generation);
         auto.flying.insert(target.clone());
         self.attaching.entry(target.clone()).or_default().push_back(client);
         let attach = json!({ "method": "Target.attachToTarget", "params": { "targetId": target, "flatten": true } });
-        Some(vec![self.ask(Asked::Attach { client, target }, attach)])
+        Some(vec![self.ask(Asked::Attach { client, generation, target }, attach)])
     }
-}
-
-fn detach(session: String) -> Value {
-    json!({ "id": next_id(), "method": "Target.detachFromTarget", "params": { "sessionId": session } })
 }
 
 /// Write one message to Chromium (any thread). Blocks only if Chromium
@@ -348,32 +372,30 @@ pub fn register() -> (u64, mpsc::Receiver<String>) {
 /// every client, and a leftover `waitForDebuggerOnStart` would leave each new
 /// tab paused forever.
 pub fn unregister(client: u64) {
-    let (empty, orphaned, auto, mut ending) = with_hub(|h| {
-        let ending = h.end_auto(client);
+    let (empty, auto, ending) = with_hub(|h| {
+        let mut ending = h.end_auto(client);
         h.clients.remove(&client);
-        h.pending.retain(|_, (c, _)| *c != client);
-        for waiting in h.attaching.values_mut() {
-            waiting.retain(|c| *c != client);
+        // An attach on its way still makes a session, which then has to end.
+        h.pending.retain(|_, a| a.client != client || a.attaching.is_some());
+        let sessions: Vec<String> = h.sessions.iter().filter(|(_, c)| **c == client).map(|(s, _)| s.clone()).collect();
+        for s in sessions {
+            if !ending.iter().any(|m| m["params"]["sessionId"] == s.as_str()) {
+                ending.push(h.detach(s));
+            }
         }
-        let orphaned: Vec<String> = h.sessions.iter().filter(|(_, c)| **c == client).map(|(s, _)| s.clone()).collect();
-        h.sessions.retain(|_, c| *c != client);
         let auto = h.auto_attach == Some(client);
         if auto {
             h.auto_attach = None;
         }
-        (h.clients.is_empty(), orphaned, auto, ending)
+        (h.clients.is_empty(), auto, ending)
     });
-    ending.retain(|m| !orphaned.iter().any(|s| m["params"]["sessionId"] == s.as_str()));
-    ending.iter().for_each(post);
     if auto {
         to_browser(serde_json::json!({
             "method": "Target.setAutoAttach",
             "params": { "autoAttach": false, "waitForDebuggerOnStart": false, "flatten": true },
         }));
     }
-    for sid in orphaned {
-        to_browser(serde_json::json!({ "method": "Target.detachFromTarget", "params": { "sessionId": sid } }));
-    }
+    ending.iter().for_each(post);
     if empty {
         *IDLE_SINCE.lock().unwrap() = Some(std::time::Instant::now());
     }
@@ -440,13 +462,14 @@ pub fn from_client(client: u64, line: &str) {
         msg["id"] = Value::from(next_id());
     }
     with_hub(|h| {
-        if let Some(own_id) = own_id {
-            h.pending.insert(msg["id"].as_u64().unwrap_or_default(), (client, own_id));
-        }
-        if msg["method"] == "Target.attachToTarget" && msg.get("sessionId").is_none() {
-            if let Some(target) = msg["params"]["targetId"].as_str() {
-                h.attaching.entry(target.to_string()).or_default().push_back(client);
+        // Without an id its reply can't be matched, so neither can its session.
+        if let Some(id) = own_id {
+            let attach = msg["method"] == "Target.attachToTarget" && msg.get("sessionId").is_none();
+            let attaching = msg["params"]["targetId"].as_str().filter(|_| attach).map(str::to_string);
+            if let Some(target) = &attaching {
+                h.attaching.entry(target.clone()).or_default().push_back(client);
             }
+            h.pending.insert(msg["id"].as_u64().unwrap_or_default(), Asker { client, id, attaching });
         }
         if msg["method"] == "Target.setAutoAttach" && msg.get("sessionId").is_none() {
             if msg["params"]["autoAttach"].as_bool() == Some(true) {
@@ -479,24 +502,22 @@ fn to_clients(raw: &[u8]) {
         out.iter().for_each(post);
         return;
     }
+    let mut late = None;
     with_hub(|h| {
         let id = msg.get("id").and_then(Value::as_u64);
         if let Some(global) = id {
             // A reply: back to the client that asked, under its own id.
-            let Some((client, own_id)) = h.pending.remove(&global) else { return };
+            let Some(Asker { client, id, attaching }) = h.pending.remove(&global) else { return };
+            if let Some(target) = attaching.filter(|_| msg.get("error").is_some()) {
+                h.not_attaching(client, &target); // its event will never come
+            }
             if let Some(sid) = msg["result"]["sessionId"].as_str() {
                 h.sessions.insert(sid.to_string(), client); // attachToTarget
-            }
-            // Its event never came (an error, say): stop waiting for it.
-            h.attaching.retain(|_, waiting| {
-                if msg.get("error").is_some() {
-                    if let Some(i) = waiting.iter().position(|c| *c == client) {
-                        waiting.remove(i);
-                    }
+                if !h.clients.contains_key(&client) {
+                    late = Some(h.detach(sid.to_string()));
                 }
-                !waiting.is_empty()
-            });
-            msg["id"] = own_id;
+            }
+            msg["id"] = id;
             h.deliver(client, msg);
             return;
         }
@@ -561,6 +582,7 @@ fn to_clients(raw: &[u8]) {
             }
         }
     });
+    late.iter().for_each(post);
 }
 
 // ------------------------------------------------------------- the pipe ---
@@ -845,4 +867,48 @@ pub fn cleanup() {
         }
     }
     crate::runtime::cleanup();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Auto-attach switched off and on again while a tab is being attached:
+    /// the late session isn't the new auto-attach's, and ends.
+    #[test]
+    fn a_late_attach_is_not_taken_for_a_new_one() {
+        let mut h = Hub::default();
+        let (tx, _rx) = mpsc::channel();
+        h.clients.insert(1, Client { tx });
+        let start = |h: &mut Hub, watch: &str| {
+            h.auto(1, json!(1), &json!({ "autoAttach": true, "flatten": true }));
+            h.answered(Asked::Watch(1), &json!({ "result": { "sessionId": watch } }));
+            let made = json!({ "method": "Target.targetCreated", "params": { "targetInfo": { "targetId": "T", "type": "page" } } });
+            h.watched(watch, &made).unwrap()[0]["id"].as_u64().unwrap()
+        };
+        let first = start(&mut h, "W1");
+        h.end_auto(1);
+        let second = start(&mut h, "W2");
+        let mut reply = |id: u64, session: &str| {
+            let why = h.asked.remove(&id).unwrap();
+            h.answered(why, &json!({ "result": { "sessionId": session } }))
+        };
+        let out = reply(first, "S1");
+        assert_eq!((out.len(), &out[0]["params"]["sessionId"]), (1, &json!("S1")), "the late one is detached");
+        assert!(reply(second, "S2").is_empty());
+        assert_eq!(h.autos[&1].sessions, ["S2"]);
+    }
+
+    /// A client that left still owns its sessions until they've ended, so
+    /// what they say last goes to nobody else.
+    #[test]
+    fn a_session_keeps_its_owner_until_it_ends() {
+        let mut h = Hub::default();
+        h.sessions.insert("S".into(), 1);
+        let id = h.detach("S".into())["id"].as_u64().unwrap();
+        assert_eq!(h.sessions.get("S"), Some(&1));
+        let why = h.asked.remove(&id).unwrap();
+        h.answered(why, &json!({ "result": {} }));
+        assert!(h.sessions.is_empty());
+    }
 }

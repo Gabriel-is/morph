@@ -140,8 +140,36 @@ test('auto-attach belongs to each client: on, off, and gone with it', async (t) 
     assert.notEqual(e.method, 'Target.targetCreated', 'nobody asked for discovery');
     if (e.method === 'Target.attachedToTarget') assert.notEqual(e.params.targetInfo.type, 'browser');
   }
-  const known = new Set([...a.events, ...b.events].filter((e) => e.method === 'Target.attachedToTarget').map((e) => e.params.sessionId));
-  for (const e of [...a.events, ...b.events]) {
-    if (e.method === 'Target.detachedFromTarget') assert.ok(known.has(e.params.sessionId), 'a session no client had');
+  onlyItsOwn(a, 'the first client');
+  onlyItsOwn(b, 'the second client');
+});
+
+/** Every session a client hears the end of is one it was given. */
+function onlyItsOwn(c, who) {
+  const known = new Set(c.events.filter((e) => e.method === 'Target.attachedToTarget').map((e) => e.params.sessionId));
+  for (const e of c.events) {
+    if (e.method === 'Target.detachedFromTarget') assert.ok(known.has(e.params.sessionId), `${who} heard of a session it never had`);
   }
+}
+
+test('a client that leaves takes its sessions with it, unheard by the others', async (t) => {
+  const { morph } = await open(t);
+  const stays = await client(t, morph);
+  const { targetInfos } = (await stays.send('Target.getTargets')).result;
+  const { targetId } = targetInfos.find((i) => i.type === 'page');
+  const on = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
+  await stays.send('Target.setAutoAttach', on);
+  for (let i = 0; i < 5; i++) {
+    const leaves = await client(t, morph);
+    await leaves.send('Target.setAutoAttach', on);
+    await leaves.send('Target.attachToTarget', { targetId, flatten: true });
+    // And one still on its way when it goes.
+    leaves.send('Target.attachToTarget', { targetId, flatten: true }).catch(() => {});
+    leaves.end();
+  }
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(stays.attached().length, 1, 'only its own session');
+  onlyItsOwn(stays, 'the client that stayed');
+  const mine = await stays.send('Runtime.evaluate', { expression: '1 + 1' }, stays.attached()[0].sessionId);
+  assert.equal(mine.result.result.value, 2);
 });
