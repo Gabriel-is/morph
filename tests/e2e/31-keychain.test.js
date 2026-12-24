@@ -22,7 +22,8 @@ const PUBLIC_KEYS = Object.fromEntries([['v10', 'saltysalt'], ['v11', 'pepper']]
 
 function tempDir(t, name) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), name)));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  // Not t.after: that would run before Morph is closed, which then writes it again.
+  process.on('exit', () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   return dir;
 }
 

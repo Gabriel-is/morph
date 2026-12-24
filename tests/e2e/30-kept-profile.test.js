@@ -12,7 +12,8 @@ const HEADED = ['--headed', '--test-only-background', '--test-only-approval=allo
 
 function tempDir(t, name) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), name)));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  // Not t.after: that would run before Morph is closed, which then writes it again.
+  process.on('exit', () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   return dir;
 }
 const profileOf = (morph) => JSON.parse(readFileSync(join(RUNTIME_DIR, `${morph.proc.pid}.json`), 'utf8')).profile;
@@ -127,4 +128,20 @@ test('opening Morph again opens the page in the Morph that is running', async (t
   assert.equal(bare.code, 0, bare.log);
   await new Promise((r) => setTimeout(r, 1000));
   assert.equal((await tabAt(cdp, site.url('hello.html'))).length, 2, 'no page given: no extra tab');
+});
+
+test('several pages opened at once each get a tab', async (t) => {
+  const site = await serveFixtures();
+  t.after(() => site.close());
+  const config = tempDir(t, 'morph-daily-');
+  // An empty window: the first page uses its tab, the others must not.
+  const morph = await open(t, config, 'about:blank');
+  const browser = await morph.connectPlaywright();
+  t.after(() => browser.close());
+  const cdp = await browser.newBrowserCDPSession();
+  const urls = ['hello.html', 'second.html', 'article.html', 'form.html'].map((p) => site.url(p));
+  const runs = await Promise.all(urls.map((u) => run([...HEADED, `--url=${u}`], { MORPH_CONFIG_DIR: config })));
+  for (const r of runs) assert.equal(r.code, 0, r.log);
+  for (const u of urls) await tabAt(cdp, u);
+  assert.deepEqual((await tabAt(cdp, urls[0])).sort(), [...urls].sort(), 'no page lost, no empty tab left');
 });

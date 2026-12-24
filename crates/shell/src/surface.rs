@@ -4,15 +4,22 @@ use crate::app::MorphClient;
 use crate::config::{Config, Surface};
 use cef::*;
 
+/// Morph's first tab, on the surface it was asked for.
+#[must_use]
+pub fn start(config: &Config, client: &mut Client) -> bool {
+    SPARE.set(config.url == "about:blank");
+    create_browser(config.surface, &config.url, client)
+}
+
 /// False if CEF refused.
 #[must_use]
-pub fn create_browser(config: &Config, client: &mut Client) -> bool {
-    let url = CefString::from(config.url.as_str());
+pub fn create_browser(surface: Surface, url: &str, client: &mut Client) -> bool {
+    let url = CefString::from(url);
     let settings = BrowserSettings {
         windowless_frame_rate: 30,
         ..Default::default()
     };
-    let window_info = match config.surface {
+    let window_info = match surface {
         Surface::Offscreen => WindowInfo {
             windowless_rendering_enabled: true as _,
             ..Default::default()
@@ -20,7 +27,7 @@ pub fn create_browser(config: &Config, client: &mut Client) -> bool {
         Surface::Native => WindowInfo::default(),
     };
     debug_assert_eq!(
-        MorphClient::uses_render_handler(config.surface),
+        MorphClient::uses_render_handler(surface),
         window_info.windowless_rendering_enabled != 0
     );
     // The global context (same profile, cookies and cache) with our handler
@@ -44,6 +51,11 @@ pub fn create_browser(config: &Config, client: &mut Client) -> bool {
 }
 
 thread_local! {
+    /// Morph started on an empty tab, and nothing has been put in it yet. (Its
+    /// address alone doesn't tell: that changes only once a page has loaded.)
+    static SPARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A window was asked for, because only private ones were open.
+    static OPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Pages waiting for the tab we asked Chromium to open. UI thread only.
     static WAITING: std::cell::RefCell<std::collections::VecDeque<(String, std::time::Instant)>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
@@ -53,31 +65,84 @@ thread_local! {
 pub fn open_again(url: Option<String>) {
     let open = crate::app::browsers();
     if open.is_empty() {
-        // Still starting: the first tab takes it.
-        WAITING.with(|w| w.borrow_mut().extend(url.map(|u| (u, std::time::Instant::now()))));
+        // Still starting: open_tab waits for the window.
+        url.into_iter().for_each(open_tab);
         return;
     }
     let windows = open.iter().filter_map(|b| b.host()).filter(|h| h.is_window_rendering_disabled() == 0);
-    let Some(host) = windows.last() else {
+    if windows.count() == 0 {
         log!("morph: opened again on this profile, but this Morph has no window; ignored");
         return;
-    };
+    }
     log!("morph: opened again on this profile; using this window");
     crate::platform::come_forward();
     let Some(url) = url else { return };
-    // Opened by a link: use the empty tab Morph started with, don't leave it.
-    if let [only] = open.as_slice()
+    open_tab(url);
+}
+
+/// Open `url` in a new tab of the window, once there is one; never in a private
+/// window. UI thread.
+pub fn open_tab(url: String) {
+    try_open_tab(url, 100);
+}
+
+/// A window that's still being built ignores commands, so try again shortly.
+fn try_open_tab(url: String, tries: u32) {
+    let open = crate::app::normal_browsers();
+    if open.is_empty() {
+        if tries == 0 {
+            log!("morph: no window came up for a page; it wasn't opened");
+        } else if !crate::app::browsers().is_empty() && !OPENING.replace(true) {
+            let page = url.clone();
+            let mut client = crate::app::client(Some(Box::new(move |browser| {
+                OPENING.set(false);
+                crate::session::placed(browser.identifier(), &page);
+            })));
+            if !create_browser(Surface::Native, &url, &mut client) {
+                OPENING.set(false);
+                log!("morph: CEF would not open a window");
+            }
+        } else {
+            post_delayed_task(ThreadId::UI, Some(&mut OpenTab::new(url, tries - 1)), 100);
+        }
+        return;
+    }
+    let Some(host) = open.iter().filter_map(|b| b.host()).filter(|h| h.is_window_rendering_disabled() == 0).last() else { return };
+    // Use the empty tab Morph started with, don't leave it.
+    if SPARE.replace(false)
+        && let [only] = open.as_slice()
         && let Some(frame) = only.main_frame()
         && ["", "about:blank"].contains(&CefString::from(&frame.url()).to_string().as_str())
     {
         frame.load_url(Some(&CefString::from(url.as_str())));
+        crate::session::placed(only.identifier(), &url);
         return;
     }
-    WAITING.with(|w| w.borrow_mut().push_back((url, std::time::Instant::now())));
     // Command numbers change between Chromium versions; names don't.
     // SAFETY: the name is a valid C string.
     let new_tab = unsafe { sys::cef_id_for_command_id_name(c"IDC_NEW_TAB".as_ptr()) };
+    if host.can_execute_chrome_command(new_tab) == 0 {
+        if tries > 0 {
+            post_delayed_task(ThreadId::UI, Some(&mut OpenTab::new(url, tries - 1)), 100);
+        } else {
+            log!("morph: the window never became ready for a new tab");
+        }
+        return;
+    }
+    WAITING.with(|w| w.borrow_mut().push_back((url, std::time::Instant::now())));
     host.execute_chrome_command(new_tab, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+}
+
+wrap_task! {
+    struct OpenTab {
+        url: String,
+        tries: u32,
+    }
+    impl Task {
+        fn execute(&self) {
+            try_open_tab(self.url.clone(), self.tries);
+        }
+    }
 }
 
 /// macOS asks Morph to open a link. Only web pages: any app or page can send
@@ -117,9 +182,9 @@ mod tests {
 
 /// A browser (tab) was created: give it the page it was opened for, if any.
 pub fn opened(browser: &Browser) {
-    // A page's popup isn't the tab we asked for. And if ours never came, don't
-    // take over some later tab.
-    if browser.is_popup() != 0 {
+    // A page's popup or a private window isn't the tab we asked for. And if
+    // ours never came, don't take over some later tab.
+    if browser.is_popup() != 0 || crate::app::private(browser) {
         return;
     }
     let url = WAITING.with(|w| {
@@ -130,5 +195,6 @@ pub fn opened(browser: &Browser) {
     let Some((url, _)) = url else { return };
     if let Some(frame) = browser.main_frame() {
         frame.load_url(Some(&CefString::from(url.as_str())));
+        crate::session::placed(browser.identifier(), &url);
     }
 }

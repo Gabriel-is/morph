@@ -99,7 +99,7 @@ wrap_app! {
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(MorphBrowserProcessHandler::new(self.config.clone(), RefCell::new(None)))
+            Some(MorphBrowserProcessHandler::new(self.config.clone()))
         }
     }
 }
@@ -107,16 +107,14 @@ wrap_app! {
 wrap_browser_process_handler! {
     struct MorphBrowserProcessHandler {
         config: Config,
-        client: RefCell<Option<Client>>,
     }
 
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             allow_printing(self.config.surface != Surface::Offscreen);
-            let mut client = client(None);
             crate::tabs::configure(&self.config);
-            assert!(crate::surface::create_browser(&self.config, &mut client), "failed to create browser");
-            *self.client.borrow_mut() = Some(client);
+            crate::session::configure(&self.config);
+            assert!(crate::surface::start(&self.config, &mut client(None)), "failed to create browser");
         }
 
         /// Morph was opened again on this profile: show the page here.
@@ -128,6 +126,13 @@ wrap_browser_process_handler! {
             let url = command_line.and_then(|c| crate::config::switch(c, "url")).filter(|u| !u.is_empty());
             crate::surface::open_again(url);
             1
+        }
+
+        /// A window opened from Chromium's own menu (New Window, New Incognito
+        /// Window) gets our handlers as well. Without them it has no tracker
+        /// blocking, and Morph can't close it when quitting.
+        fn default_client(&self) -> Option<Client> {
+            (self.config.surface == Surface::Native).then(|| client(None))
         }
 
         /// Profiles opened from Chromium's own UI get the worker handler too
@@ -277,10 +282,12 @@ wrap_life_span_handler! {
                 }
                 if first {
                     crate::cookies::start();
+                    crate::session::start(b);
                 }
                 if first && crate::cdp_socket::enabled() {
                     crate::cdp_socket::start();
                 }
+                OPEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
 
@@ -294,6 +301,7 @@ wrap_life_span_handler! {
                 v.retain(|b| Some(b.identifier()) != id);
                 v.is_empty()
             });
+            OPEN.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             // Last browser gone: the app is done.
             if empty {
                 quit_message_loop();
@@ -318,6 +326,8 @@ pub fn browsers() -> Vec<Browser> {
     BROWSERS.with(|v| v.borrow().clone())
 }
 
+/// How many browsers are open, for any thread.
+static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `close_all_browsers` has run.
@@ -325,11 +335,23 @@ pub fn closing() -> bool {
     CLOSING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The ones that keep what they do: not in a private window. UI thread only.
+pub fn normal_browsers() -> Vec<Browser> {
+    browsers().into_iter().filter(|b| !private(b)).collect()
+}
+
+/// A private window keeps nothing on disk, so neither does Morph.
+pub fn private(b: &Browser) -> bool {
+    let context = b.host().and_then(|h| h.request_context());
+    context.is_none_or(|c| CefString::from(&c.cache_path()).to_string().is_empty())
+}
+
 /// Orderly shutdown, UI thread only: close every browser; the last
 /// `on_before_close` quits the run loop. With none open, quit directly.
 pub fn close_all_browsers() {
     CLOSING.store(true, std::sync::atomic::Ordering::Relaxed);
     let open = browsers();
+    crate::session::finish();
     if open.is_empty() {
         quit_message_loop();
     }
@@ -389,7 +411,7 @@ pub fn begin_shutdown(reason: &str) {
     let deadline = policy.deadline;
     std::thread::spawn(move || {
         std::thread::sleep(deadline);
-        log!("morph: shutdown did not finish in {} ms; exiting", deadline.as_millis());
+        log!("morph: shutdown did not finish in {} ms; exiting with {} still open", deadline.as_millis(), OPEN.load(std::sync::atomic::Ordering::Relaxed));
         hard_exit(1, &scratch);
     });
     if !policy.stall {
