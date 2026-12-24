@@ -82,9 +82,31 @@ test('off-screen, dialogs are answered for an agent, and it is told', async (t) 
   const call = (name, args) => within(name, mcp.client.callTool({ name, arguments: args }));
   const ref = async () => /ref=(e\d+)/.exec(JSON.stringify(await call('snapshot', {})))[1];
   const clicked = await call('click', { ref: await ref() });
-  assert.match(JSON.stringify(clicked), /asked for confirmation; Morph answered no/);
+  assert.match(JSON.stringify(clicked), /asked for confirmation; the answer was no/);
   assert.match(JSON.stringify(await call('get_url', {})), /said false/);
   const left = JSON.stringify(await call('navigate', { url: site.url('hello.html') }));
-  assert.match(left, /asked whether to leave it; Morph answered yes/);
+  assert.match(left, /asked whether to leave it; the answer was yes/);
   assert.match(left, /Morph Fixture: Hello/);
+});
+
+test('off-screen, a client that handles dialogs outranks the agent, until it leaves', async (t) => {
+  const morph = await launchMorph({ url: data(BUTTONS), loopback: true });
+  t.after(() => morph.close());
+  const mcp = await connectBridge(morph);
+  t.after(() => mcp.close());
+  await within('snapshot', mcp.tool('snapshot'));
+  const pw = await morph.connectPlaywright();
+  const page = pw.contexts()[0].pages()[0];
+  let opened;
+  page.on('dialog', async (d) => { opened?.(); if (!opened) { await new Promise((r) => setTimeout(r, 300)); await d.accept(); } });
+  await within('the click', page.click('button'));
+  assert.equal(await page.title(), 'said true', "Playwright's answer, not Morph's");
+  const told = await within('get_url', mcp.client.callTool({ name: 'get_url', arguments: {} }));
+  assert.match(JSON.stringify(told), /asked for confirmation; the answer was yes/);
+  // It leaves with a dialog open: the page mustn't wait for it.
+  const open = new Promise((r) => { opened = r; });
+  page.click('button').catch(() => {});
+  await within('the dialog', open);
+  await pw.close();
+  assert.match(JSON.stringify(await within('snapshot', mcp.tool('snapshot'))), /said false/);
 });

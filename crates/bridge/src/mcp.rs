@@ -70,7 +70,7 @@ async fn handle(browser: &Browser, line: &str) -> Option<Value> {
             match called {
                 Ok(mut out) => {
                     if !dialogs.is_empty() {
-                        out.text = format!("{}\n{}", dialogs.join("\n"), out.text);
+                        out.text = told(&dialogs, &out.text);
                         out.structured["dialogs"] = json!(dialogs);
                     }
                     let mut content = vec![json!({ "type": "text", "text": out.text })];
@@ -78,7 +78,7 @@ async fn handle(browser: &Browser, line: &str) -> Option<Value> {
                     json!({ "content": content, "structuredContent": out.structured, "isError": false })
                 }
                 Err(e) => json!({
-                    "content": [{ "type": "text", "text": format!("{e:#}") }],
+                    "content": [{ "type": "text", "text": told(&dialogs, &format!("{e:#}")) }],
                     "isError": true
                 }),
             }
@@ -86,4 +86,9 @@ async fn handle(browser: &Browser, line: &str) -> Option<Value> {
         _ => return Some(error(id, -32601, format!("method not found: {method}"))),
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+/// A tool's text, after what became of the page's dialogs meanwhile.
+fn told(dialogs: &[String], text: &str) -> String {
+    dialogs.iter().map(String::as_str).chain([text]).collect::<Vec<_>>().join("\n")
 }

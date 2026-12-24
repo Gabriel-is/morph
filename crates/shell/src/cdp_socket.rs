@@ -52,6 +52,8 @@ struct Asker {
     id: Value,
     /// The target, if this is a browser-level `Target.attachToTarget`.
     attaching: Option<String>,
+    /// The session, if this turns its `Page` events on or off, and which.
+    listening: Option<(String, bool)>,
 }
 
 #[derive(Default)]
@@ -66,6 +68,8 @@ struct Hub {
     targets: HashMap<String, String>,
     /// Sessions with `Page` events on: their clients hear of dialogs.
     listening: std::collections::HashSet<String>,
+    /// Sessions whose client wants to hear of dialogs but not answer them.
+    leaving: std::collections::HashSet<String>,
     /// The client that turned on browser-level `Target.setAutoAttach`.
     /// Chromium keeps one auto-attach state for our single DevTools channel,
     /// so it is shared; sessions it creates belong to this client.
@@ -147,7 +151,7 @@ pub fn answers_dialogs(target: &str) -> bool {
 
 impl Hub {
     fn answers_dialogs(&self, target: &str) -> bool {
-        self.listening.iter().any(|s| {
+        self.listening.iter().filter(|s| !self.leaving.contains(*s)).any(|s| {
             self.targets.get(s).is_some_and(|t| t == target) && self.sessions.get(s).is_some_and(|c| self.clients.contains_key(c))
         })
     }
@@ -156,6 +160,7 @@ impl Hub {
         self.sessions.remove(session);
         self.targets.remove(session);
         self.listening.remove(session);
+        self.leaving.remove(session);
     }
 
     /// A message of the hub's own, whose reply comes to `answered`.
@@ -439,7 +444,18 @@ pub fn from_client(client: u64, line: &str) {
         return;
     }
     let own_id = msg.get("id").cloned();
-    // Morph's own methods (kept page remixes), never sent to Chromium.
+    // Morph's own methods, never sent to Chromium.
+    if msg["method"] == "Morph.leaveDialogs" {
+        let session = msg["sessionId"].as_str().unwrap_or_default().to_string();
+        with_hub(|h| {
+            if h.sessions.get(&session) == Some(&client) {
+                h.leaving.insert(session.clone());
+            }
+            h.tell(client, &json!({ "id": own_id, "result": {}, "sessionId": session }));
+        });
+        return;
+    }
+    // The rest are about kept page remixes.
     if let Some(method) = msg["method"].as_str().filter(|m| m.starts_with("Morph.")) {
         let own_id = own_id.unwrap_or_default();
         let session = msg.get("sessionId").cloned();
@@ -487,18 +503,6 @@ pub fn from_client(client: u64, line: &str) {
         msg["id"] = Value::from(next_id());
     }
     with_hub(|h| {
-        if let Some(s) = msg["sessionId"].as_str().filter(|s| h.sessions.get(*s) == Some(&client)) {
-            match msg["method"].as_str() {
-                Some("Page.enable") => {
-                    h.listening.insert(s.to_string());
-                }
-                Some("Page.disable") => {
-                    h.listening.remove(s);
-                }
-                _ => {}
-            }
-            h.pending.insert(msg["id"].as_u64().unwrap_or_default(), Asker { client, id, attaching });
-        }
         // Without an id its reply can't be matched, so neither can its session.
         if let Some(id) = own_id {
             let attach = msg["method"] == "Target.attachToTarget" && msg.get("sessionId").is_none();
@@ -506,7 +510,13 @@ pub fn from_client(client: u64, line: &str) {
             if let Some(target) = &attaching {
                 h.attaching.entry(target.clone()).or_default().push_back(client);
             }
-            h.pending.insert(msg["id"].as_u64().unwrap_or_default(), Asker { client, id, attaching });
+            let session = msg["sessionId"].as_str().map(str::to_string);
+            let listening = match msg["method"].as_str() {
+                Some("Page.enable") => session.zip(Some(true)),
+                Some("Page.disable") => session.zip(Some(false)),
+                _ => None,
+            };
+            h.pending.insert(msg["id"].as_u64().unwrap_or_default(), Asker { client, id, attaching, listening });
         }
         if msg["method"] == "Target.setAutoAttach" && msg.get("sessionId").is_none() {
             if msg["params"]["autoAttach"].as_bool() == Some(true) {
@@ -544,7 +554,17 @@ fn to_clients(raw: &[u8]) {
         let id = msg.get("id").and_then(Value::as_u64);
         if let Some(global) = id {
             // A reply: back to the client that asked, under its own id.
-            let Some(Asker { client, id, attaching }) = h.pending.remove(&global) else { return };
+            let Some(Asker { client, id, attaching, listening }) = h.pending.remove(&global) else { return };
+            // Once Chromium has done it: before that the client hears nothing.
+            match listening.filter(|(s, _)| msg.get("error").is_none() && h.sessions.get(s) == Some(&client)) {
+                Some((s, true)) => {
+                    h.listening.insert(s);
+                }
+                Some((s, false)) => {
+                    h.listening.remove(&s);
+                }
+                None => {}
+            }
             if let Some(target) = attaching.filter(|_| msg.get("error").is_some()) {
                 h.not_attaching(client, &target); // its event will never come
             }

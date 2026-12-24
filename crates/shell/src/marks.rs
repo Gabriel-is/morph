@@ -243,16 +243,30 @@ fn dialog(browser: &Browser, kind: &str) {
     if !crate::cdp_socket::offscreen() {
         return; // the person answers
     }
-    let accept = matches!(kind, "alert" | "beforeunload");
-    let b = browser.clone();
-    target_id(browser, move |id| {
-        if id.is_some_and(|id| crate::cdp_socket::answers_dialogs(&id)) {
-            return;
+    // Not from in here: Chromium is still telling the other listeners, and
+    // answered now, the dialog would be over before they'd heard of it.
+    post_task(ThreadId::UI, Some(&mut AnswerTask::new(browser.clone(), matches!(kind, "alert" | "beforeunload"))));
+}
+
+wrap_task! {
+    struct AnswerTask {
+        browser: Browser,
+        accept: bool,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let (browser, accept) = (self.browser.clone(), self.accept);
+            target_id(&self.browser, move |id| {
+                if id.is_some_and(|id| crate::cdp_socket::answers_dialogs(&id)) {
+                    return;
+                }
+                if let Some(host) = browser.host() {
+                    send(&host, "Page.handleJavaScriptDialog", json!({ "accept": accept }));
+                }
+            });
         }
-        if let Some(host) = b.host() {
-            send(&host, "Page.handleJavaScriptDialog", json!({ "accept": accept }));
-        }
-    });
+    }
 }
 
 fn read(v: &Value, context: i64, current: impl Fn(&str) -> bool) -> Mark {
