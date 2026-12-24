@@ -24,7 +24,7 @@ A remix needs an idea and an agent. A theme is a finished remix you put on with 
 
 **2. What can be asked for.** Only a name from a fixed list. `apply_theme {theme}` takes nothing else, and a kept file holds `{"theme": "sweater"}`; other fields in that entry are dropped, and an unknown name is refused. This doesn't reopen "no scripts in lenses": agents, pages and files still can't supply one.
 
-**3. How it goes on.** As part of the lens state in Morph's script world, so undo, the "Remixed" mark, "Show original", keeping and `snapshot`'s `remixed` all work as they do for a lens. (*Alternative:* its own state and mark: twice the code, and two things to undo.)
+**3. How it goes on.** As part of the lens state in Morph's script world, so undo, the "Remixed" mark, "Show original", keeping and `snapshot`'s `remixed` all work as they do for a lens. (*Alternative:* its own state and mark: twice the code, and two things to undo.) One wording changes: the keep question says "A remix can't run scripts", which isn't true of a theme, so for one it says that the theme is part of Morph and sends nothing.
 
 **4. Strict sites.** A site's security policy can refuse our tiles, as Hacker News's does; the font isn't affected. The theme falls back to gradient wool. (*Alternatives:* switching the page's policy off, which weakens the site's own protection, so no; or serving tiles from a Morph address that policies don't cover, which is a later improvement and must not let pages detect Morph.)
 
@@ -42,11 +42,13 @@ A remix needs an idea and an agent. A theme is a finished remix you put on with 
 - **It beats an agent's CSS** on the same page. Fine for now; the tool's reply should say so.
 
 ## Bites (each its own PR and tests)
-Until T3 is in, `apply_theme` is offered only when Morph is started with `--themes`, and kept files that name a theme are skipped without it. So nobody gets a theme that's hard to read or slow by accident.
+Until T3 is in, themes need Morph to be started with `--themes`, so nobody gets one that's hard to read or slow by accident. Morph holds the switch, since a bridge can join one that's already running: the bridge asks Morph over their private socket which themes are on, offers `apply_theme` only if there are any, and Morph itself refuses to keep a theme without the switch. In a kept file, only the theme entry is passed over; the person's other changes still apply, and the file isn't touched.
 
-1. **T1, the path:** the fixed list, `apply_theme`, kept files that name a theme, and sweater mode without the font and photo buttons. Tests: refused names, exact undo, keep and reload, "Show original", untouched private fields, gradients rebuilt from colours.
-2. **T2, readable:** the pixel contrast check as a test on light, dark and strict fixtures; focus and forms.
-3. **T3, fast:** dress what's on screen first and the rest while idle. Test: with 20,000 elements, no slice of the theme's work over 50 ms, timed by the theme itself, since such a page can stall that long without it.
+The switch comes off after T3 and a run over ten varied public pages, by hand, that meets the success list. The shop's three low pieces of text must be explained or fixed by then.
+
+1. **T1, the path:** the fixed list, `apply_theme`, kept files that name a theme, and sweater mode without the font and photo buttons. Tests: refused names, exact undo, keep and reload, "Show original", untouched private fields, gradients rebuilt from colours, the keep question's words, and the switch off (no tool, no keeping, kept file unchanged and its other entries applied).
+2. **T2, readable:** the pixel contrast check as a test on light, dark and strict fixtures; focus and forms. A fixture that reproduces the shop's low text.
+3. **T3, fast:** dress what's on screen first and the rest while idle. Test: with 20,000 elements, no slice of the theme's work over 50 ms, timed by the theme itself, since such a page can stall that long without it. Also: in the lab, one kept theme puts its tiles and font (about 180 KB as text) into the script every site's pages start with. Only pages that wear the theme should pay for it; test that other sites' script doesn't hold them.
 4. **T4, charming:** the stitched font with its licence file, photo buttons, Fair Isle bands, and heading fit.
 5. **T5, the button:** where Gabe chooses, with sweater and newsprint in it. The person can put a theme on with no agent.
 
