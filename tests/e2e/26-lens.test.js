@@ -305,6 +305,34 @@ test('headings, links, buttons, pictures and cells brought into view are not rep
   for (const w of ['head', 'link', 'btn', 'alt', 'white head', 'white cell']) assert.match(listed, new RegExp(`PLANT ${w}`), w);
 });
 
+test('no kind of change launders what was hidden', async (t) => {
+  const { mcp, page } = await setup(t);
+  await page.evaluate(() => {
+    const d = document.createElement('div');
+    d.innerHTML = '<div id="attic" hidden><img alt="PLANT alt" width="20" height="20"><a href="#x" aria-label="PLANT link">x</a><h2 aria-label="PLANT head">x</h2><p id="deep">PLANT text</p><span id="closed"></span></div>'
+      + '<p id="gate">Gate</p><p id="behind">PLANT behind a gate</p><p id="empty">Full</p><p id="after">PLANT after empty</p>';
+    document.body.append(d);
+    document.getElementById('closed').attachShadow({ mode: 'closed' }).innerHTML = '<p>PLANT closed</p>';
+    const s = new CSSStyleSheet();
+    s.replaceSync('#gate + #behind { display: none } #empty:not(:empty) + #after { visibility: hidden }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];
+  });
+  const clean = async (why) => assert.doesNotMatch((await mcp.tool('snapshot')).snapshot, /PLANT/, why);
+  await mcp.tool('apply_lens', { changes: [{ do: 'move', selector: '#attic > *', to: 'start', target: 'body' }] });
+  await clean('moved out, names and all');
+  await mcp.tool('remove_lens');
+  await mcp.tool('apply_lens', { css: '#attic { display: block !important }' });
+  await clean('shown first');
+  await mcp.tool('apply_lens', { changes: [{ do: 'move', selector: '#attic > *', to: 'end', target: 'body' }] });
+  await clean('then moved');
+  await mcp.tool('remove_lens');
+  // The site's own rules let go of it when something else changes.
+  await mcp.tool('apply_lens', { changes: [{ do: 'move', selector: '#gate', to: 'start', target: 'body' }, { do: 'text', selector: '#empty', text: '' }] });
+  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('behind')).display), 'block');
+  await clean('a neighbour moved, another emptied');
+  assert.match((await mcp.tool('snapshot')).snapshot, /First story/);
+});
+
 test('a remixed page brought back by Back is still known to be remixed', async (t) => {
   const { site, mcp, page } = await setup(t);
   await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 0, 0) !important } #gone { display: block !important }' });
@@ -324,7 +352,7 @@ test('what matched cannot be used to spell out a password, a token or unseen tex
   const no = /can't test the (value|content) attribute|only the whole (data-key|href|src) attribute/;
   for (const sel of [
     'input[type=password][value^="h"]', '[value]', '[VALUE*="unt" i]', '[*|value^=h]', '[\\76 alue^="h"]', '[ value = "hunter2" ]',
-    'body:has(input[value^="h"])', ':is(p, [value$="2"])', '[title="]"][value^=h]', 'meta[content^="tok"]', '[data-key^="se"]', 'a[href*="o"]', 'img[src^="h"]',
+    'body:has(input[value^="h"])', ':is(p, [value$="2"])', '[title="]"][value^=h]', 'meta[content^="tok"]', '[data-key^="se"]', ':not(.a\\"b)[value^="h"]', '.\\\\\\"[value^="h"]', ':not(#\\22 x)[value^="h"]', ':not([title="\\""])[value^="h"]', 'a[href*="o"]', 'img[src^="h"]',
   ]) {
     await assert.rejects(mcp.tool('apply_lens', { css: `${sel} { color: red }` }), no, `css ${sel}`);
     await assert.rejects(mcp.tool('apply_lens', { css: `body { & ${sel} { color: red } }` }), no, `nested ${sel}`);
@@ -340,8 +368,8 @@ test('what matched cannot be used to spell out a password, a token or unseen tex
   const r = await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: 'script', contains: 'customElements' }, { do: 'hide', selector: 'textarea', contains: 'draft' }] });
   assert.equal(r.unmatched.length, 2, JSON.stringify(r.unmatched));
   // Ordinary attribute selectors still work.
-  const ok = await mcp.tool('apply_lens', { css: 'a[href="#one"] { color: red } [data-key="secret-key"] { color: red } [data-key] { color: red } [class*="none"] { color: red }' });
-  assert.deepEqual(ok.unmatched, ['[class*="none"]']);
+  const ok = await mcp.tool('apply_lens', { css: 'a[href="#one"] { color: red } [data-key="secret-key"] { color: red } [data-key] { color: red } [class*="none"] { color: red } .md\\:flex { color: red }' });
+  assert.deepEqual(ok.unmatched, ['[class*="none"]', '.md\\:flex']);
 });
 
 test('undo carries on past what the page rearranged, and keeps text the page edited in place', async (t) => {

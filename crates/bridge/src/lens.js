@@ -129,26 +129,46 @@
     }
   };
 
+  // Measure the page without the lens's styling (what it moved stays moved),
+  // in one go, so nothing is drawn in between.
+  const unstyled = (measure) => settled(() => {
+    for (const s of state.sheets) s.disabled = true;
+    try { return measure(); } finally {
+      for (const s of state.sheets) s.disabled = false;
+      // Put styles back while transitions are still off.
+      for (const el of elements()) getComputedStyle(el).color;
+    }
+  });
+  // Text and elements a person can't see right now, or null if there are too
+  // many to check. Closed web components count by the element they're in.
+  const unseen = () => {
+    const [texts, els] = [textNodes(), elements()];
+    if (texts.length > LIMIT || els.length > LIMIT) return null;
+    return [...texts.filter((n) => !seen(n)), ...els.filter((el) => !shown(el))];
+  };
+  // Brought into view by a change, itself or something it's in.
+  const planted = (n) => {
+    if (!state.planted.size) return false;
+    for (let p = n; p; p = p.nodeType === Node.TEXT_NODE ? p.parentElement ?? p.getRootNode().host : flatParent(p)) if (state.planted.has(p)) return true;
+    return false;
+  };
+
   // Text that's on the page only because of the lens: invisible text is a
-  // common way to plant instructions. Switches the lens off and on in one go,
-  // so nothing is drawn in between. `refs` is text in closed web components,
+  // common way to plant instructions. `refs` is text in closed web components,
   // which only Chromium can find. Returns null if there's too much to check;
   // the snapshot then treats all text as hidden.
   if (payload.revealed) {
     if (!state.active) return [];
-    return settled(() => {
-      const now = [...textNodes(), ...refs].filter((n) => (n.parentElement ?? n.getRootNode().host)?.checkVisibility({ visibilityProperty: true }));
-      // Elements too: a heading, a link or a picture's description says as
-      // much as text. (Those hidden by colour are found by their text.)
-      const boxes = elements().filter(shown);
-      if (now.length > LIMIT || boxes.length > LIMIT) return null;
-      for (const s of state.sheets) s.disabled = true;
-      const without = new Set(now.filter(seen));
-      const shownNow = boxes.filter((el) => !shown(el));
-      for (const s of state.sheets) s.disabled = false;
-      const on = now.filter((n) => (!without.has(n) && seen(n)) || state.planted.has(n)); // also puts styles back before transitions are
-      return on.length + shownNow.length > 2000 ? null : [...on, ...shownNow];
-    });
+    if (state.flood) return null;
+    const host = (n) => n.parentElement ?? n.getRootNode().host;
+    const now = settled(() => [...textNodes(), ...refs].filter((n) => host(n)?.checkVisibility({ visibilityProperty: true })));
+    // Elements too: a heading, a link or a picture's description says as much
+    // as text. (Those hidden by colour are found by their text.)
+    const boxes = settled(() => elements().filter(shown));
+    if (now.length > LIMIT || boxes.length > LIMIT) return null;
+    const off = unstyled(() => new Set([...now.filter((n) => !seen(n)), ...boxes.filter((el) => !shown(el))]));
+    const on = settled(() => [...now.filter((n) => planted(n) || (off.has(n) && seen(n))), ...boxes.filter((el) => off.has(el) || planted(el))]);
+    return on.length > 2000 ? null : on;
   }
 
   if (payload.remove) {
@@ -157,6 +177,7 @@
     document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s));
     state.sheets.length = 0;
     state.planted.clear();
+    state.flood = false;
     return { had, lost: undoTo(0) };
   }
 
@@ -170,7 +191,8 @@
   const PUBLIC = /^(class|id|role|type|name|for|rel|lang|dir|alt|title|media|scope|headers|aria-.*)$/;
   const checkSelector = (text) => {
     // `text` comes from the CSS parser, so escapes are resolved and strings quoted.
-    const bare = text.replace(/"(\\.|[^"\\])*"/g, '""');
+    // In one pass, so an escaped quote in a name can't pass for a string.
+    const bare = text.replace(/\\.|"(?:\\.|[^"\\])*"/gs, (m) => (m[0] === '"' ? '""' : '_'));
     for (const [, name, op] of bare.matchAll(/\[\s*(?:[\w*-]*\|(?!=))?([^\]~|^$*=\s]+)\s*([~|^$*]?=)?/g)) {
       const n = name.toLowerCase();
       if (PRIVATE.test(n)) fail(`selectors can't test the ${n} attribute: it can hold passwords and tokens`);
@@ -314,8 +336,6 @@
     }
     let before = o.to === 'before' ? target : o.to === 'after' ? target.nextSibling : o.to === 'start' ? target.firstChild : null;
     while (before && all.includes(before)) before = before.nextSibling;
-    // Moving text out of an unseen place would show it: remember which.
-    for (const el of all) for (const n of textNodes(el)) if (!seen(n)) state.planted.add(n);
     for (const el of all) {
       const [from, next] = [el.parentNode, el.nextSibling];
       place(parent, el, before);
@@ -361,19 +381,19 @@
     const work = payload.changes.map((o) => [o, matches(o)]);
     // How the site's own colours read, without what earlier calls did: a
     // problem stays on the list until it's fixed.
-    const readable = settled(() => {
-      for (const s of state.sheets) s.disabled = true;
-      const own = new Map(textNodes().filter(seen).map((n) => [n, contrast(n.parentElement ?? n.getRootNode().host)]));
-      for (const s of state.sheets) s.disabled = false;
-      for (const n of own.keys()) getComputedStyle(n.parentElement ?? n.getRootNode().host).color;
-      return own;
-    });
+    const readable = unstyled(() => new Map(textNodes().filter(seen).map((n) => [n, contrast(n.parentElement ?? n.getRootNode().host)])));
+    // Any change can bring hidden things into view: moving them out, or moving
+    // something else that the site's own rules depend on. So look at the whole
+    // page before and after, not at what was moved.
+    const hiddenBefore = work.some(([, els]) => els.length) ? unstyled(unseen) : [];
     let changed = 0;
     for (const [o, els] of work) {
       if (!els.length) { unmatched.push(describe(o)); continue; }
       if (o.do === 'hide') hide(els, o); else if (o.do === 'move') move(els, o); else text(els, o);
       changed += els.length;
     }
+    if (!hiddenBefore) state.flood = true; // too much to check: all text counts as hidden
+    else if (hiddenBefore.length) unstyled(() => { for (const n of hiddenBefore) if (n.isConnected && (n.nodeType === Node.TEXT_NODE ? seen(n) : shown(n))) state.planted.add(n); });
     if (sheet) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; state.sheets.push(sheet); }
     state.active ||= !!(rules || changed);
     // Text that was readable and now isn't. Under 3 is hard for anyone; text
@@ -388,6 +408,10 @@
     return { rules, changed, active: state.active, unmatched: unmatched.slice(0, 20), faint: faint.length, faintest: faint.sort((a, b) => a.contrast - b.contrast).slice(0, 8) };
   } catch (e) {
     undoTo(mark); // all or nothing
+    if (state.sheets.includes(sheet)) {
+      state.sheets.splice(state.sheets.indexOf(sheet), 1);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== sheet);
+    }
     return { error: String(e?.message ?? e) };
   }
 }
