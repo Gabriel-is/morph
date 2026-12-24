@@ -2,7 +2,7 @@
 // call or patch it; a lens itself is only data (docs/design/lenses.md).
 // `refs` are the elements for changes that named a snapshot ref.
 (payload, ...refs) => {
-  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false, planted: new Set() });
+  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false, planted: new Set(), calls: [], kept: null });
   const MAX = 1000;
   // Things a person acts on. A lens must not change what one says it does.
   const CONTROL = 'a, area, button, input, select, textarea, option, optgroup, label, legend, summary, output, meter, progress, [contenteditable]:not([contenteditable="false"]), '
@@ -18,6 +18,8 @@
 
   // Asked of the page, not remembered: Back can bring a remixed page back.
   if (payload.active) return state.active;
+  // What made this page look like this, for keeping it.
+  if (payload.calls) return { site: /^https?:$/.test(location.protocol) ? location.host : '', calls: state.calls };
 
   const undoTo = (mark) => {
     let lost = 0;
@@ -31,10 +33,11 @@
   // ---- What a person can see ----
 
   // Any CSS colour as [r, g, b, a], by painting it.
-  const paint = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+  let canvas;
   const seenColors = new Map();
   const rgba = (c) => {
     if (!seenColors.has(c)) {
+      const paint = canvas ??= new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
       paint.clearRect(0, 0, 1, 1); paint.fillStyle = '#000'; paint.fillStyle = c; paint.fillRect(0, 0, 1, 1);
       const [r, g, b, a] = paint.getImageData(0, 0, 1, 1).data;
       seenColors.set(c, [r, g, b, a / 255]);
@@ -188,6 +191,9 @@
   if (payload.remove) {
     const had = state.active;
     state.active = false;
+    state.kept?.stop();
+    state.kept = null;
+    state.calls = [];
     document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s));
     state.sheets.length = 0;
     state.planted.clear();
@@ -222,13 +228,15 @@
   };
   const find = (selector) => [...document.querySelectorAll(parsed(selector))];
   const movable = (el) => el !== document.documentElement && el !== document.body && el !== document.head && !document.head?.contains(el);
-  const matches = (o) => {
+  // `fresh` and `limit` are for kept lenses, which are matched over and over.
+  const matches = (o, { fresh = null, limit = MAX } = {}) => {
     let els = o.ref ? [refs[o.refIndex]] : find(o.selector);
+    if (fresh) els = els.filter(fresh);
     if (o.contains) { const c = o.contains.toLowerCase(); els = els.filter((e) => textNodes(e).filter((n) => !n.parentElement?.closest('textarea')).map((n) => n.data).join('').toLowerCase().includes(c)); }
     if (o.closest) { const c = parsed(o.closest); els = els.map((e) => e.closest(c)).filter(Boolean); }
     els = [...new Set(els)].filter((e) => e.isConnected && movable(e));
     if (els.some((e) => e.getRootNode() !== document)) fail(`${describe(o)}: parts of a web component can't be changed, only the whole of it`);
-    if (els.length > MAX) fail(`${describe(o)} matches ${els.length} elements; the limit is ${MAX}`);
+    if (els.length > limit) fail(`${describe(o)} matches ${els.length} elements; the limit is ${limit}`);
     return els;
   };
 
@@ -307,10 +315,12 @@
   // Hiding is a marker and a rule, not inline style: under a strict CSP,
   // touching el.style wipes what the attribute held.
   const HIDE = 'data-morph-hide';
+  // Not drawn until a kept lens has rewritten or moved it (see `keep`).
+  const WAIT = 'data-morph-wait';
   const guard = () => {
     if (!state.guard) {
       state.guard = new CSSStyleSheet();
-      state.guard.replaceSync(`@layer morph-guard { head, script, style, template, noscript, datalist, param, input[type="hidden" i], [${HIDE}] { display: none !important } }`);
+      state.guard.replaceSync(`@layer morph-guard { head, script, style, template, noscript, datalist, param, input[type="hidden" i], [${HIDE}] { display: none !important } [${WAIT}] { visibility: hidden !important } }`);
     }
     if (!document.adoptedStyleSheets.includes(state.guard)) {
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, state.guard];
@@ -389,6 +399,144 @@
     state.sheets.length = 0; state.planted.clear(); state.flood = false;
   };
 
+  // Any change can bring hidden things into view: moving them out, or moving
+  // something else that the site's own rules depend on. So look at the whole
+  // page before and after, not at what was moved.
+  const watching = (change) => {
+    const hiddenBefore = unstyled(unseen);
+    change();
+    if (!hiddenBefore) state.flood = true; // too much to check: all text counts as hidden
+    else if (hiddenBefore.length) unstyled(() => { for (const n of hiddenBefore) if (n.isConnected && (n.nodeType === Node.TEXT_NODE ? seen(n) : shown(n))) state.planted.add(n); });
+  };
+
+  // ---- A lens the person keeps, applied by the shell as a page starts ----
+  // The page has no elements yet. Styling goes on now, so the original is
+  // never drawn. Changes follow the page as it's read and as it changes, at
+  // most once per frame:
+  // - `hide` works like CSS: what matches now is hidden, what no longer does
+  //   isn't. (While a list is being read, every row is the last one once.)
+  // - `text` and `move` happen once per element, when the page has been read;
+  //   until then the element isn't drawn. Later only new content counts, or
+  //   moving `li:first-child` away would make the next one first, and so on.
+  const keep = (calls) => {
+    try {
+      guard();
+      for (const { css } of calls) {
+        if (!css) continue;
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(css);
+        checkSheet(sheet.cssRules);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        state.sheets.push(sheet);
+      }
+    } catch { clearIfUnused(); return; } // edited into something a lens may not do
+    state.active = true;
+    state.calls = structuredClone(calls);
+
+    // A page that sets its own adopted sheets drops ours, or puts its own on top.
+    const onTop = () => {
+      const now = [...document.adoptedStyleSheets], tail = now.slice(-state.sheets.length);
+      if (tail.length < state.sheets.length || tail.some((s, i) => s !== state.sheets[i])) document.adoptedStyleSheets = [...now.filter((s) => !state.sheets.includes(s)), ...state.sheets];
+    };
+
+    // Each change can touch this many elements in all, so a page that undoes
+    // one by making new elements can't keep Morph busy forever.
+    const steps = calls.map((c) => (c.changes ?? []).map((o) => ({ o, done: new WeakSet(), marked: new Set(), left: 5000 })));
+    const all = steps.flat();
+    const contains = all.some((c) => c.o.contains);
+    let ready = false, stopped = false, queued = false, blank = new Set(), unblank = false, added = new Set();
+    const attempt = (f) => { try { return f(); } catch { return []; } }; // one change that doesn't fit this page mustn't stop the rest
+
+    const hideNow = (c, names) => {
+      const want = new Set(matches(c.o, { limit: Infinity }).filter((el) => !inControl(flatParent(el)) && !names.some((n) => n.contains(el))));
+      for (const el of c.marked) if (!want.has(el)) { el.removeAttribute(HIDE); c.marked.delete(el); }
+      for (const el of want) { if (!el.hasAttribute(HIDE)) el.setAttribute(HIDE, ''); c.marked.add(el); }
+    };
+    const pass = (fresh) => {
+      for (const changes of steps) {
+        const names = changes.some((c) => c.o.do === 'hide') ? labels() : [];
+        // Resolve first, as when it was made: hiding waits for the same reason.
+        const work = !ready ? [] : changes.filter((c) => c.o.do !== 'hide' && c.left > 0)
+          .map((c) => [c, attempt(() => matches(c.o, { fresh: fresh?.(c.o) }).filter((el) => !c.done.has(el)))]).filter(([, els]) => els.length);
+        for (const c of changes) if (c.o.do === 'hide') attempt(() => hideNow(c, names));
+        if (work.length) attempt(() => watching(() => {
+          for (const [c, els] of work) {
+            for (const el of els) c.done.add(el);
+            c.left -= els.length;
+            const mark = state.undo.length;
+            try { (c.o.do === 'move' ? move : text)(els, c.o); } catch { undoTo(mark); }
+          }
+        }));
+      }
+    };
+    // A pass costs up to about 10 ms per 5,000 elements, and more when it has
+    // to look for revealed text. A page that never stops changing gets one at
+    // most a tenth of the time; one that was quiet gets it in the next frame.
+    let restUntil = 0;
+    const run = () => {
+      queued = false;
+      if (stopped) return;
+      const began = performance.now();
+      onTop();
+      // New elements and everything around them; `contains` can also start to
+      // match an older element when text arrives inside it.
+      const inside = added, around = new Set();
+      for (const n of inside) for (let p = n.parentNode; p && !around.has(p); p = p.parentNode) around.add(p);
+      const isNew = (el) => { for (let p = el; p; p = p.parentNode) if (inside.has(p)) return true; return false; };
+      added = new Set();
+      pass((o) => (el) => isNew(el) || (!!o.contains && around.has(el)));
+      if (!ready) {
+        const want = new Set(unblank ? [] : all.filter((c) => c.o.do !== 'hide').flatMap((c) => attempt(() => matches(c.o))));
+        for (const el of blank) if (!want.has(el)) el.removeAttribute(WAIT);
+        for (const el of want) if (!blank.has(el)) el.setAttribute(WAIT, '');
+        blank = want;
+      }
+      watch.takeRecords(); // our own changes aren't news
+      const now = performance.now();
+      restUntil = now + Math.min(1000, 9 * (now - began));
+    };
+    const queue = () => {
+      if (queued || stopped) return;
+      queued = true;
+      // Before the next frame is drawn; the timer is for windows that aren't drawn.
+      const go = () => { if (queued) run(); };
+      const rest = Math.max(0, restUntil - performance.now());
+      if (rest > 8) setTimeout(() => requestAnimationFrame(go), rest); else requestAnimationFrame(go);
+      setTimeout(go, rest + 250);
+    };
+    const watch = new MutationObserver((records) => {
+      for (const r of records) { if (r.type === 'characterData') added.add(r.target); else for (const n of r.addedNodes) added.add(n); }
+      if (added.size) queue();
+    });
+    const showBlank = () => { for (const el of blank) el.removeAttribute(WAIT); blank = new Set(); };
+    const finish = () => {
+      if (stopped || ready) return;
+      ready = true;
+      onTop();
+      showBlank();
+      pass(null);
+      added = new Set();
+      watch.takeRecords();
+    };
+    if (all.length) watch.observe(document, { childList: true, subtree: true, characterData: contains });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', finish, { once: true }); else finish();
+    addEventListener('load', onTop, { once: true });
+    // A page that takes this long to arrive shows its own words meanwhile.
+    setTimeout(() => { if (!ready) { unblank = true; showBlank(); } }, 3000);
+    state.kept = {
+      stop: () => {
+        stopped = true;
+        watch.disconnect();
+        showBlank();
+        for (const c of all) for (const el of c.marked) el.removeAttribute(HIDE);
+      },
+    };
+  };
+  if (payload.kept) {
+    if (!state.active && document instanceof HTMLDocument && /html/.test(document.contentType)) keep(payload.kept);
+    return;
+  }
+
   const mark = state.undo.length;
   let sheet, rules = 0, unmatched = [];
   try {
@@ -405,20 +553,18 @@
     // How the site's own colours read, without what earlier calls did: a
     // problem stays on the list until it's fixed.
     const readable = unstyled(() => new Map(textNodes().filter(seen).map((n) => [n, contrast(n.parentElement ?? n.getRootNode().host)])));
-    // Any change can bring hidden things into view: moving them out, or moving
-    // something else that the site's own rules depend on. So look at the whole
-    // page before and after, not at what was moved.
-    const hiddenBefore = work.some(([, els]) => els.length) ? unstyled(unseen) : [];
     let changed = 0;
-    for (const [o, els] of work) {
-      if (!els.length) { unmatched.push(describe(o)); continue; }
-      if (o.do === 'hide') hide(els, o); else if (o.do === 'move') move(els, o); else text(els, o);
-      changed += els.length;
-    }
-    if (!hiddenBefore) state.flood = true; // too much to check: all text counts as hidden
-    else if (hiddenBefore.length) unstyled(() => { for (const n of hiddenBefore) if (n.isConnected && (n.nodeType === Node.TEXT_NODE ? seen(n) : shown(n))) state.planted.add(n); });
+    const change = () => {
+      for (const [o, els] of work) {
+        if (!els.length) { unmatched.push(describe(o)); continue; }
+        if (o.do === 'hide') hide(els, o); else if (o.do === 'move') move(els, o); else text(els, o);
+        changed += els.length;
+      }
+    };
+    if (work.some(([, els]) => els.length)) watching(change); else change();
     if (sheet) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; state.sheets.push(sheet); }
     state.active ||= !!(rules || changed);
+    if (rules || changed) state.calls.push({ css: payload.css ?? null, changes: payload.changes.map(({ refIndex, ...o }) => o) });
     clearIfUnused();
     // Text that was readable and now isn't. Under 3 is hard for anyone; text
     // that was already faint doesn't count unless it got clearly worse.

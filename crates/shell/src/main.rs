@@ -16,6 +16,7 @@ mod app;
 mod approval;
 mod cdp_socket;
 mod config;
+mod lenses;
 mod linkparams;
 mod cookies;
 mod loopback;
@@ -60,6 +61,7 @@ fn main() {
         (None, config::Surface::Offscreen) => cookies::Ask::Nobody,
     };
     cookies::configure(config.cookie_cap_days, config.keep_sites.clone(), &config.profile_dir, keep_answer);
+    lenses::configure(config.profile_dir.clone(), keep_answer);
 
     // CDP on a private unix socket, always on (docs/design/security.md, S2 +
     // bite 3). Default path <runtime dir>/<pid>.sock; --cdp-socket overrides.

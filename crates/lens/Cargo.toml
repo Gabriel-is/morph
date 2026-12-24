@@ -1,0 +1,11 @@
+[package]
+name = "morph-lens"
+description = "What a page remix (lens) may do, checked the same way for new and kept ones"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+serde_json = "1.0.157"

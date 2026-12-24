@@ -933,6 +933,7 @@ dependencies = [
  "block2",
  "cef",
  "libc",
+ "morph-lens",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -950,6 +951,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "libc",
+ "morph-lens",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
@@ -964,6 +966,14 @@ dependencies = [
  "cef",
  "semver",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "morph-lens"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "serde_json",
 ]
 
