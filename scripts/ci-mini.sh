@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test a pushed commit on this Mac and report the result to GitHub as the
+# Test a pushed commit, merged with main, on this Mac and report the result to GitHub as the
 # commit status "e2e-mini", which the pre-merge check waits for (ci.yml).
 #
 #   ./scripts/ci-mini.sh            the current branch's pushed commit
@@ -40,6 +40,11 @@ trap 'exit 130' INT TERM HUP
 
 status pending "testing on $(hostname -s)"
 git worktree add -q --detach "$work/morph" "$sha"
+# What main would become: the branch with today's main merged in.
+if ! git -C "$work/morph" -c user.name=ci-mini -c user.email=ci-mini@localhost merge -q --no-edit origin/main; then
+  status failure "conflicts with main" && reported=1
+  exit 1
+fi
 for d in .cef target; do [ -d "$here/$d" ] && /bin/cp -Rc "$here/$d" "$work/morph/$d"; done
 rm -rf "$work/morph/target/bundle" # must come from this commit
 echo "ci-mini: testing ${sha:0:12} (log: $log)"
