@@ -28,17 +28,40 @@ function named(step, promise) {
 export const ROOT =join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const FIXTURES = join(ROOT, 'tests', 'fixtures');
 
+// Everything this test process puts in the temp folder goes in one folder of
+// its own: `tmpdir()` reads TMPDIR on every call, and Morph and its helpers
+// inherit it. Short, because Morph's socket path has to fit in 99 bytes.
+const TEMP = mkdtempSync(join(tmpdir(), 'morph-t-'));
+process.env.TMPDIR = TEMP;
+// A second process removes it. This one may be killed, and Morph's helpers can
+// write to a deleted profile for a moment after Morph is gone. It notices the
+// end of this process by its stdin closing, then deletes until nothing comes
+// back. Detached: stopping a test run stops the whole process group.
+const REAPER = `
+  const { existsSync, rmSync } = require('node:fs');
+  const dir = process.argv[1];
+  process.stdin.resume().on('error', () => {}).on('close', async () => {
+    for (let i = 0, quiet = 0; i < 60 && quiet < 10; i++) {
+      quiet = existsSync(dir) ? 0 : quiet + 1;
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  });
+`;
+const reaper = spawn(process.execPath, ['-e', REAPER, TEMP], { detached: true, cwd: '/', stdio: ['pipe', 'ignore', 'ignore'] });
+reaper.stdin.on('error', () => {});
+reaper.unref();
+reaper.stdin.unref();
+
 // Morph's runtime dir (discovery files) for this test run, so tests never
 // touch the real ~/Library/Application Support/Morph/run.
 // Always a fresh temp dir the harness owns; an exported MORPH_RUNTIME_DIR is
 // ignored on purpose, so tests can never touch (or delete) a real one.
 export const RUNTIME_DIR = mkdtempSync(join(tmpdir(), 'morph-run-'));
 process.env.MORPH_RUNTIME_DIR = RUNTIME_DIR;
-process.on('exit', () => { try { rmSync(RUNTIME_DIR, { recursive: true, force: true }); } catch {} });
 // Same for Morph's config dir (remembered "Allow" answers, security S1).
 export const CONFIG_DIR = mkdtempSync(join(tmpdir(), 'morph-config-'));
 process.env.MORPH_CONFIG_DIR = CONFIG_DIR;
-process.on('exit', () => { try { rmSync(CONFIG_DIR, { recursive: true, force: true }); } catch {} });
 
 export function morphBinary() {
   if (process.env.MORPH_BIN) return process.env.MORPH_BIN;
