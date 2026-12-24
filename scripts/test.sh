@@ -7,6 +7,8 @@ cargo build --workspace
 cargo test -q --workspace
 [ -f .cef/lists/easyprivacy.txt ] || ./scripts/fetch-filters.sh
 cargo run -q -p morph-bundle
+# Its Keychain test uses a throwaway Keychain, never yours (31-keychain.test.js).
+export MORPH_TEST_KEYCHAIN="${MORPH_TEST_KEYCHAIN-1}"
 cd tests
 [ -d node_modules ] || npm ci --silent
 npm test

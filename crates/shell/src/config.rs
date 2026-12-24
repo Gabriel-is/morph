@@ -4,8 +4,13 @@
 //!   --url=<url>          page to open (default: about:blank)
 //!   --cdp-loopback       also serve CDP on 127.0.0.1 (bearer token; for Playwright)
 //!   --headed             show a native window instead of rendering off-screen
-//!   --profile-dir=<dir>  browser profile/cache root (default: a fresh temp dir)
+//!   --profile-dir=<dir>  browser profile/cache root (default: the person's own
+//!                        for a window they open, else a fresh temp dir; profile.rs)
+//!   --temp-profile       a fresh temp profile for a window too
+//!   --insecure-mock-keychain  encrypt a kept profile's secrets with a public key
+//!                        instead of one in the Keychain (tests; keychain.rs)
 
+use crate::profile;
 use cef::{CefString, CommandLine, ImplCommandLine};
 use std::path::PathBuf;
 
@@ -31,6 +36,15 @@ pub struct Config {
     pub profile_dir: PathBuf,
     /// True when Morph made the profile dir itself (and should remove it).
     pub temp_profile: bool,
+    /// Encrypt saved cookies and passwords with Chromium's public test key:
+    /// for temp profiles, and with `--insecure-mock-keychain`.
+    pub mock_keychain: bool,
+    /// Test hook (`--test-only-no-keychain-prompt`): where macOS would ask
+    /// about the Keychain, act as if the person refused.
+    pub no_keychain_prompt: bool,
+    /// Test hook (`--test-only-background`): a window that never takes the
+    /// focus or a Dock icon, so tests don't interrupt whoever uses this Mac.
+    pub background: bool,
     /// Orderly-shutdown deadline (`--shutdown-deadline-ms`, default 10 s).
     pub shutdown_deadline: std::time::Duration,
     /// Test hook (`--test-only-stall-shutdown`): the orderly close never finishes.
@@ -86,7 +100,7 @@ Agents: run morph-mcp (it finds this Morph through its discovery file). \
 Playwright and tools: pass --cdp-loopback and connect to the \"loopback\" URL in the discovery file \
 with the header \"Authorization: Bearer <token>\". See docs/design/security.md (S1).";
 
-fn switch(cmd: &CommandLine, name: &str) -> Option<String> {
+pub fn switch(cmd: &CommandLine, name: &str) -> Option<String> {
     let name = CefString::from(name);
     if cmd.has_switch(Some(&name)) == 0 {
         return None;
@@ -147,18 +161,18 @@ impl Config {
             None if surface == Surface::Offscreen && lifeline_fd.is_none() => Some(std::time::Duration::from_secs(600)),
             None => None,
         };
-        let (profile_dir, temp_profile) = match switch(cmd, "profile-dir").filter(|d| !d.is_empty()) {
-            Some(d) => (PathBuf::from(d), false),
-            None => (fresh_temp_profile()?, true),
+        let given = switch(cmd, "profile-dir").filter(|d| !d.is_empty()).map(PathBuf::from);
+        let temp = switch(cmd, "temp-profile").is_some();
+        let (profile_dir, temp_profile) = match profile::choose(given, temp, surface == Surface::Native, lifeline_fd.is_some())? {
+            profile::Choice::Given(d) => (d, false),
+            profile::Choice::Kept => (profile::kept()?, false),
+            profile::Choice::Temporary => (fresh_temp_profile()?, true),
         };
-        // CEF canonicalizes root_cache_path but not cache_path; on macOS
-        // /var -> /private/var then makes the cache "not a child" of the root
-        // and CEF silently falls back to an in-memory profile. Resolve it here.
-        std::fs::create_dir_all(&profile_dir)
-            .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
-        let profile_dir = std::fs::canonicalize(&profile_dir)
-            .map_err(|e| format!("cannot resolve profile dir {}: {e}", profile_dir.display()))?;
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        let profile_dir = profile::private(&profile_dir)?;
+        let mock_keychain = temp_profile || switch(cmd, "insecure-mock-keychain").is_some();
+        let no_keychain_prompt = switch(cmd, "test-only-no-keychain-prompt").is_some();
+        let background = switch(cmd, "test-only-background").is_some();
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, mock_keychain, no_keychain_prompt, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 

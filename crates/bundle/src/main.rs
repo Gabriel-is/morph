@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod filters;
+#[cfg(target_os = "macos")]
+mod keychain;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod websockets;
 
@@ -35,6 +37,7 @@ fn main() -> anyhow::Result<()> {
         version: semver::Version::parse(env!("CARGO_PKG_VERSION"))?,
     };
     let path = build_bundle(&output, "morph", info)?;
+    keychain::rename(&path.join("Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"))?;
     // Before signing: the signature covers Resources.
     blocking(&path.join("Contents/Resources"))?;
     sign(&path)?;

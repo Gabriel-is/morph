@@ -39,3 +39,34 @@ pub fn create_browser(config: &Config, client: &mut Client) {
     );
     assert_eq!(ok, 1, "failed to create browser");
 }
+
+thread_local! {
+    /// Pages waiting for the tab we asked Chromium to open. UI thread only.
+    static WAITING: std::cell::RefCell<std::collections::VecDeque<String>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Morph was opened again while running: open `url` in a new tab and come to
+/// the front. An off-screen Morph has no tabs to add to and ignores it. UI thread.
+pub fn open_again(url: Option<String>) {
+    let windows = crate::app::browsers().into_iter().filter_map(|b| b.host()).filter(|h| h.is_window_rendering_disabled() == 0);
+    let Some(host) = windows.last() else {
+        log!("morph: opened again on this profile, but this Morph has no window; ignored");
+        return;
+    };
+    log!("morph: opened again on this profile; using this window");
+    crate::platform::come_forward();
+    let Some(url) = url else { return };
+    WAITING.with(|w| w.borrow_mut().push_back(url));
+    // Command numbers change between Chromium versions; names don't.
+    // SAFETY: the name is a valid C string.
+    let new_tab = unsafe { sys::cef_id_for_command_id_name(c"IDC_NEW_TAB".as_ptr()) };
+    host.execute_chrome_command(new_tab, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+}
+
+/// A browser (tab) was created: give it the page it was opened for, if any.
+pub fn opened(browser: &Browser) {
+    let Some(url) = WAITING.with(|w| w.borrow_mut().pop_front()) else { return };
+    if let Some(frame) = browser.main_frame() {
+        frame.load_url(Some(&CefString::from(url.as_str())));
+    }
+}
