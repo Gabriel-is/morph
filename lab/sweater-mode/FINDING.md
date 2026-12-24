@@ -12,7 +12,7 @@ Lab code: this branch is never merged. The ship plan is `docs/design/themes.md`,
 ```bash
 ./lab/sweater-mode/try.sh https://en.wikipedia.org/wiki/Knitting
 ```
-It opens a Morph window on its own profile. That site and eight others wear it on every visit; "Show original" is at the bottom right. Through an agent: `apply_theme {"theme": "sweater"}`, then `remove_lens` or `keep_lens`.
+It opens a Morph window on its own profile. That site, and the ones listed in the script, wear it on every visit; "Show original" is at the bottom right. Through an agent: `apply_theme {"theme": "sweater"}`, then `remove_lens` or `keep_lens`.
 
 ## What we learned
 1. **Ordinary lens CSS isn't enough.** Gradients can draw a V pattern, but it looks like wallpaper. A lens also can't read a page's colours, so it can't dye each part in its own colour or check the text on it. What makes it a sweater is pictures of wool, a stitched font and per-element colour, and those need our own code.
@@ -54,9 +54,10 @@ The BBC piece reads 1.05 at worst but 9.6 typically, and the three IKEA ones 2.5
 
 Earlier runs of the same test gave 60 to 110 ms of extra paint time and up to 358 ms for the longest hold-up, so read these as rough. Off-screen Morph draws at most 30 frames a second, so whether scrolling stays smooth at 60 or 120 wasn't measured; processor time went up 13% to 53%.
 
-**Size.** 134 KB of tiles and font. Pages without a theme don't get them.
+**Size.** 134 KB of tiles and font, about 180 KB as text. While no theme is kept, only pages you dress get them. Once one site's theme is kept, every site's pages get them in their start script, worn or not; what that costs wasn't measured, and it should be fixed before shipping.
 
 ## Known gaps
+- The keep question still says "A remix can't run scripts", which isn't true of a theme.
 - The page can tell: it can see the marks (`data-morph-yarn`) and the added styles.
 - Text a site hides by giving it the background's colour can show faintly to a person on the knit.
 - The theme beats an agent's own CSS on the same page, since it sits in an `!important` layer.
