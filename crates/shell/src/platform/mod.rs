@@ -20,6 +20,6 @@ pub struct ProcessGuard {
 }
 
 /// Called after `cef::initialize`, once the surface is known.
-pub fn prepare_surface(surface: Surface) {
-    prepare_surface_impl(surface);
+pub fn prepare_surface(surface: Surface, background: bool) {
+    prepare_surface_impl(surface, background);
 }

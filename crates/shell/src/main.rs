@@ -22,6 +22,7 @@ mod cookies;
 mod loopback;
 mod marks;
 mod platform;
+mod profile;
 mod runtime;
 mod surface;
 
@@ -181,14 +182,19 @@ fn main() {
     let ok = initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut());
     let scratch = config.temp_profile.then(|| config.profile_dir.clone());
     if ok != 1 {
-        log!("morph: CEF failed to initialize");
+        let handed_over = get_exit_code() == Resultcode::NORMAL_EXIT_PROCESS_NOTIFIED.get_raw() as i32;
+        if handed_over {
+            log!("morph: Morph is already running with this profile; using that one ({})", config.url);
+        } else {
+            log!("morph: CEF failed to initialize");
+        }
         cdp_socket::cleanup();
         if let Some(dir) = &scratch {
             let _ = std::fs::remove_dir_all(dir);
         }
-        std::process::exit(1);
+        std::process::exit(if handed_over { 0 } else { 1 });
     }
-    platform::prepare_surface(config.surface);
+    platform::prepare_surface(config.surface, config.background);
     // After initialize, so these replace Chromium's default signal handling.
     app::set_shutdown_policy(app::ShutdownPolicy {
         scratch: scratch.clone(),

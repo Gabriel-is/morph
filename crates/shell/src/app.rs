@@ -82,6 +82,17 @@ wrap_browser_process_handler! {
             *self.client.borrow_mut() = Some(client);
         }
 
+        /// Morph was opened again on this profile: show the page here.
+        fn on_already_running_app_relaunch(
+            &self,
+            command_line: Option<&mut CommandLine>,
+            _current_directory: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            let url = command_line.and_then(|c| crate::config::switch(c, "url")).filter(|u| !u.is_empty());
+            crate::surface::open_again(url);
+            1
+        }
+
         /// Profiles opened from Chromium's own UI get the worker handler too
         /// (Morph's own window gets it in surface.rs).
         fn default_request_context_handler(&self) -> Option<RequestContextHandler> {
@@ -162,6 +173,7 @@ wrap_life_span_handler! {
                 let first = BROWSERS.with(|v| v.borrow().is_empty());
                 BROWSERS.with(|v| v.borrow_mut().push(b.clone()));
                 crate::lenses::install(b, true);
+                crate::surface::opened(b);
                 if first {
                     crate::cookies::start();
                 }

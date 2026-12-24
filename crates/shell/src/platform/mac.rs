@@ -96,14 +96,25 @@ pub fn install_application() {
     );
 }
 
-pub(super) fn prepare_surface_impl(surface: Surface) {
+pub(super) fn prepare_surface_impl(surface: Surface, background: bool) {
     let mtm = MainThreadMarker::new().expect("must run on the main thread");
     let policy = match surface {
         // Off-screen: no Dock icon, no menu bar, never steals focus.
         Surface::Offscreen => NSApplicationActivationPolicy::Prohibited,
+        Surface::Native if background => NSApplicationActivationPolicy::Prohibited,
         Surface::Native => NSApplicationActivationPolicy::Regular,
     };
     NSApp(mtm).setActivationPolicy(policy);
+}
+
+/// Bring Morph's windows to the front (not in tests' background mode).
+pub fn come_forward() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApp(mtm);
+    if app.activationPolicy() == NSApplicationActivationPolicy::Regular {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
 }
 
 thread_local! {
