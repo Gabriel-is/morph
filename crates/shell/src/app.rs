@@ -50,8 +50,9 @@ fn no_calls_home(cmd: &mut CommandLine) {
 
 /// Chromium's copy of the whole app for each running browser (macOS). It keeps
 /// a running app's signature valid while an update replaces the app, which
-/// Morph never does (docs/design/daily-driver.md, decision 2), and it's
-/// deleted only at an orderly quit: each kill or crash left about 390 MB.
+/// Morph never does itself (docs/design/daily-driver.md, decision 2), and it's
+/// deleted only at an orderly quit, so each kill or crash left one. Once the
+/// app is rebuilt or removed, a copy holds about 390 MB of its own.
 const APP_COPY: &str = "MacAppCodeSignClone";
 
 /// Added to the list there is; a second switch would replace it.

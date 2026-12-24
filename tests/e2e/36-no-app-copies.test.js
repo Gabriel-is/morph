@@ -1,4 +1,5 @@
-// Chromium keeps a copy of the whole app (about 390 MB) for each running
+// Chromium keeps a copy of the whole app (it shares disk blocks until the app
+// is rebuilt, then holds about 390 MB) for each running
 // browser and deletes it at an orderly quit, so every kill or crash left one
 // behind: 444 of them on one Mac. Morph turns that off (docs/design/daily-driver.md).
 import { test } from 'node:test';
