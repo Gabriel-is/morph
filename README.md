@@ -41,6 +41,9 @@ A kept profile's cookies and saved passwords are encrypted with a key in your lo
 signed with a certificate asks again after every rebuild. `--insecure-mock-keychain` uses a public key instead, for tests.
 History and site storage are never encrypted by Chromium, whatever the key.
 
+Every page runs in Chromium's sandbox, so a hostile one can't read your files. `--no-sandbox` turns that
+off for debugging and prints a warning; never browse with it.
+
 Off-screen is the default so it runs headless in CI and on the Mini without a Dock icon.
 
 ## Agent bridge (MCP)
