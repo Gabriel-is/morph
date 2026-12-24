@@ -272,7 +272,7 @@ const now = (await mcp.tool('snapshot')).snapshot;
 });
 
 test('what matched cannot be used to spell out a password, a token or unseen text', async (t) => {
-  const { mcp } = await setup(t);
+  const { mcp, page } = await setup(t);
   const no = /can't test the (value|content) attribute|only the whole (data-key|href|src) attribute/;
   for (const sel of [
     'input[type=password][value^="h"]', '[value]', '[VALUE*="unt" i]', '[*|value^=h]', '[\\76 alue^="h"]', '[ value = "hunter2" ]',
@@ -287,6 +287,8 @@ test('what matched cannot be used to spell out a password, a token or unseen tex
   await assert.rejects(mcp.tool('apply_lens', { css: '@scope (input[value^="h"]) { p { color: red } }' }), no);
   await assert.rejects(mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: 'p {} [value^=h]' }] }), /not a valid selector/);
   // "contains" sees only the page's text, not scripts or what's typed.
+  // (Text straight inside a web component's root has no parent element.)
+  await page.evaluate(() => { document.getElementById('card').shadowRoot.append('loose text'); });
   const r = await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: 'script', contains: 'customElements' }, { do: 'hide', selector: 'textarea', contains: 'draft' }] });
   assert.equal(r.unmatched.length, 2, JSON.stringify(r.unmatched));
   // Ordinary attribute selectors still work.

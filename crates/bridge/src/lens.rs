@@ -101,6 +101,11 @@ impl Browser {
         let document = self.document_id().await?;
         let mut slot = self.lens.lock().await;
         let v = self.run_lens(json!({ "css": css, "changes": checked }), refs).await?;
+        // Navigated in between: it landed on a page nobody asked to remix.
+        if self.document_id().await? != document {
+            let _ = self.run_lens(json!({ "remove": true }), vec![]).await;
+            bail!("the page changed while it was being remixed; try again");
+        }
         if v["active"] == true {
             *slot = Some(document);
         }

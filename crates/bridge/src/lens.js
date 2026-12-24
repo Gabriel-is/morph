@@ -159,7 +159,7 @@
   const movable = (el) => el !== document.documentElement && el !== document.body && el !== document.head && !document.head?.contains(el);
   const matches = (o) => {
     let els = o.ref ? [refs[o.refIndex]] : find(o.selector);
-    if (o.contains) { const c = o.contains.toLowerCase(); els = els.filter((e) => textNodes(e).filter((n) => !n.parentElement.closest('textarea')).map((n) => n.data).join('').toLowerCase().includes(c)); }
+    if (o.contains) { const c = o.contains.toLowerCase(); els = els.filter((e) => textNodes(e).filter((n) => !n.parentElement?.closest('textarea')).map((n) => n.data).join('').toLowerCase().includes(c)); }
     if (o.closest) { const c = parsed(o.closest); els = els.map((e) => e.closest(c)).filter(Boolean); }
     els = [...new Set(els)].filter((e) => e.isConnected && movable(e));
     if (els.some((e) => e.getRootNode() !== document)) fail(`${describe(o)}: parts of a web component can't be changed, only the whole of it`);
