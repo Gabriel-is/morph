@@ -15,17 +15,22 @@ const COMPILED = join(RULES, '_metadata', 'generated_indexed_rulesets');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const net = (port) => [`--host-resolver-rules=MAP * 127.0.0.1:${port}`, '--ignore-certificate-errors'];
 
+/** A temp folder that's removed last. node:test runs t.after hooks in the
+ * order they're added, which would delete a profile under a running Morph;
+ * `later(fn)` runs newest first, like defer. */
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), 'morph-test-'));
-  t.after(() => {
+  const steps = [];
+  t.after(async () => {
+    for (const step of steps.reverse()) await step();
     execFileSync('/bin/chmod', ['-R', 'u+w', dir]); // one test makes files read-only
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
-  return dir;
+  return { dir, later: (fn) => steps.push(fn) };
 }
 
 test('Morph runs from a read-only app and leaves the app untouched', { skip: !mac && 'macOS bundle layout' }, async (t) => {
-  const dir = tempDir(t);
+  const { dir, later } = tempDir(t);
   const app = join(dir, 'morph.app');
   // -c: an APFS clone, so the copy takes almost no space.
   execFileSync('/bin/cp', ['-Rc', dirname(dirname(dirname(morphBinary()))), app]);
@@ -38,7 +43,7 @@ test('Morph runs from a read-only app and leaves the app untouched', { skip: !ma
   process.env.MORPH_BIN = join(app, 'Contents/MacOS/morph');
   let morph;
   try { morph = await launchMorph({ profileDir }); } finally { if (old === undefined) delete process.env.MORPH_BIN; else process.env.MORPH_BIN = old; }
-  t.after(() => morph.close());
+  later(() => morph.close());
   for (let i = 0; i < 100 && !existsSync(join(profileDir, COMPILED)); i++) await wait(100);
   assert.ok(existsSync(join(profileDir, COMPILED)), 'Chromium took the rules, from the profile');
   await morph.close();
@@ -47,15 +52,16 @@ test('Morph runs from a read-only app and leaves the app untouched', { skip: !ma
 });
 
 test('if the profile copy cannot be made, Morph still starts and says WebSockets are not blocked', async (t) => {
-  const profileDir = tempDir(t);
+  const { dir: profileDir, later } = tempDir(t);
   writeFileSync(join(profileDir, RULES), 'a file is in the way');
   const morph = await launchMorph({ profileDir });
-  t.after(() => morph.close());
+  later(() => morph.close());
   assert.match(morph.log(), /WARNING: WebSocket connections to trackers are NOT blocked: /);
 });
 
 test("an extension the caller loads works next to Morph's", async (t) => {
-  const mine = join(tempDir(t), 'mine');
+  const { dir, later } = tempDir(t);
+  const mine = join(dir, 'mine');
   mkdirSync(mine);
   writeFileSync(join(mine, 'manifest.json'), JSON.stringify({
     manifest_version: 3, name: 'test', version: '1', permissions: ['declarativeNetRequest'],
@@ -63,11 +69,11 @@ test("an extension the caller loads works next to Morph's", async (t) => {
   }));
   writeFileSync(join(mine, 'r.json'), JSON.stringify([{ id: 1, action: { type: 'block' }, condition: { requestDomains: ['mine.test'], resourceTypes: ['websocket'] } }]));
   const site = await serveFixtures({ tls: true });
-  t.after(() => site.close());
+  later(() => site.close());
   const morph = await launchMorph({ url: 'https://news.morph.test/hello.html', loopback: true, extraArgs: [...net(site.port), `--load-extension=${mine}`] });
-  t.after(() => morph.close());
+  later(() => morph.close());
   const b = await morph.connectPlaywright();
-  t.after(() => b.close());
+  later(() => b.close());
   const page = b.contexts()[0].pages().find((p) => p.url().includes('hello.html'));
   await page.evaluate(() => Promise.all(['mine.test', 'www.google-analytics.com', 'other.test'].map((h) => new Promise((r) => { new WebSocket(`wss://${h}/live`).onclose = r; }))));
   assert.deepEqual(site.requests.filter((r) => r.ws).map((r) => r.host), ['other.test']);
