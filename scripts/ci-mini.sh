@@ -40,7 +40,7 @@ trap 'exit 130' INT TERM HUP
 
 status pending "testing on $(hostname -s)"
 git worktree add -q --detach "$work/morph" "$sha"
-for d in .cef target; do [ -d "$here/$d" ] && cp -Rc "$here/$d" "$work/morph/$d"; done
+for d in .cef target; do [ -d "$here/$d" ] && /bin/cp -Rc "$here/$d" "$work/morph/$d"; done
 rm -rf "$work/morph/target/bundle" # must come from this commit
 echo "ci-mini: testing ${sha:0:12} (log: $log)"
 started=$SECONDS
