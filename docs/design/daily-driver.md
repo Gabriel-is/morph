@@ -30,6 +30,16 @@ Today a double-click starts Morph off-screen, with no window at all.
 
 **Choice: (b).** A second launch on the same profile hands its URL to the running Morph instead of failing, and leaves the profile alone. Links from macOS open only if they're `http` or `https`; files only if the person picked them. `scripts/install.sh` builds a signed copy in `~/Applications`.
 
+**No copy of the app per launch (2026-12-24).** At every launch on macOS, Chromium copies the whole app to a per-user folder (`X/ai.my2b.morph.code_sign_clone`), so that a running app keeps a valid signature when an update replaces it. It deletes the copy at an orderly quit and never sweeps (its source says macOS clears that folder at a restart), so each kill or crash left one: 444 on one Mac. A copy shares its disk blocks with the app until the app is rebuilt or removed; after that it holds about 390 MB of its own.
+
+| Option | Notes |
+|---|---|
+| (a) Make the clean-up work | It does already, at an orderly quit. A killed process can't run it. |
+| (b) Sweep unused copies at launch | Keeps the protection, but the last crash's copy stays until the next launch, and Morph has to tell which copies are in use. |
+| (c) **Turn it off** (`MacAppCodeSignClone`) | Nothing to clean up, ever. |
+
+**Choice: (c).** Measured with a running Morph: swapping the app changes nothing, but once the old app is deleted macOS no longer accepts the process's signature (`codesign -v +<pid>`), and the Keychain could then refuse it or ask again. Camera and microphone permission may be affected too; neither was tested. Pages and quitting still worked. `install.sh` checks for a running Morph before building and again right before the swap. Two cases remain: a person deleting the app by hand, and `morph-bundle` rebuilding a developer's copy in place. **If Morph ever updates itself, turn this back on together with (b).**
+
 ### 3. The Keychain key
 The approved design (`security.md`, section 5) wants a Morph-owned item, never shared with a Chromium install. CEF 158 hard-codes the name `Chromium Safe Storage` and has no setting for it.
 

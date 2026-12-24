@@ -21,6 +21,7 @@ fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, confi
     }
     if browser_process {
         no_calls_home(cmd);
+        disable_features(cmd, &[APP_COPY]);
     }
     if config.mock_keychain {
         // A public key instead of the real macOS Keychain, so no prompts
@@ -44,10 +45,21 @@ fn no_calls_home(cmd: &mut CommandLine) {
     // update.googleapis.com: component updates. The cost: Chromium's list of
     // revoked certificates is as old as the CEF release Morph is built with.
     cmd.append_switch(Some(&CefString::from("disable-component-update")));
-    // Added to the list there is; a second switch would replace it.
+    disable_features(cmd, &CALLS_HOME);
+}
+
+/// Chromium's copy of the whole app for each running browser (macOS). It keeps
+/// a running app's signature valid while an update replaces the app, which
+/// Morph never does itself (docs/design/daily-driver.md, decision 2), and it's
+/// deleted only at an orderly quit, so each kill or crash left one. Once the
+/// app is rebuilt or removed, a copy holds about 390 MB of its own.
+const APP_COPY: &str = "MacAppCodeSignClone";
+
+/// Added to the list there is; a second switch would replace it.
+fn disable_features(cmd: &mut CommandLine, features: &[&str]) {
     let name = CefString::from("disable-features");
     let asked = CefString::from(&cmd.switch_value(Some(&name))).to_string();
-    let all: Vec<&str> = asked.split(',').filter(|f| !f.is_empty()).chain(CALLS_HOME).collect();
+    let all: Vec<&str> = asked.split(',').filter(|f| !f.is_empty()).chain(features.iter().copied()).collect();
     cmd.append_switch_with_value(Some(&name), Some(&CefString::from(all.join(",").as_str())));
 }
 

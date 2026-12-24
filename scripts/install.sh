@@ -12,10 +12,13 @@ cd "$(dirname "$0")/.."
 into="${1:-$HOME/Applications}"
 app="$into/Morph.app"
 
-if pgrep -qf "^$app/Contents/MacOS/morph"; then
-  echo "install: Morph is running from $app; quit it first" >&2
-  exit 1
-fi
+not_running() {
+  if pgrep -qf "^$app/Contents/MacOS/morph"; then
+    echo "install: Morph is running from $app; quit it first" >&2
+    exit 1
+  fi
+}
+not_running
 if [ -e "$app" ] && [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)" != ai.my2b.morph ]; then
   echo "install: $app is some other app; not replacing it" >&2
   exit 1
@@ -36,6 +39,7 @@ mkdir -p "$into"
 new="$(mktemp -d "$into/.morph-install-XXXXXX")"
 trap 'rm -rf "$new"' EXIT
 cargo run -q -p morph-bundle -- "$new"
+not_running # again: it may have been opened during the build
 [ ! -e "$app" ] || mv "$app" "$new/old.app"
 mv "$new/morph.app" "$app"
 echo "install: $app is ready"
