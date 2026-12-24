@@ -26,6 +26,7 @@ mod platform;
 mod profile;
 mod runtime;
 mod surface;
+mod tabs;
 
 use cef::{args::Args, *};
 use config::Config;
@@ -111,7 +112,7 @@ fn main() {
     }
     cdp_socket::configure(socket_path.clone());
     if config.surface == config::Surface::Offscreen {
-        cdp_socket::own_auto_attach();
+        cdp_socket::own_tabs();
     }
     let surface = match config.surface {
         config::Surface::Offscreen => "offscreen",

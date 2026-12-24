@@ -57,17 +57,27 @@ thread_local! {
     /// An observer lives as long as its registration. UI thread only.
     static WATCHING: RefCell<BTreeMap<i32, Registration>> = const { RefCell::new(BTreeMap::new()) };
     static SCRIPTS: RefCell<BTreeMap<i32, Vec<Added>>> = const { RefCell::new(BTreeMap::new()) };
+    /// Message id -> the browser asked, and who wants its target's id.
+    static TARGETS: RefCell<BTreeMap<i32, (i32, TargetId)>> = const { RefCell::new(BTreeMap::new()) };
     static EXPECT: RefCell<BTreeMap<i32, Expect>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Send a command on CEF's own DevTools channel for this browser, and return
 /// its id. UI thread.
 pub fn send(host: &BrowserHost, method: &str, params: Value) -> i32 {
+    let id = message_id();
+    send_as(id, host, method, params);
+    id
+}
+
+fn message_id() -> i32 {
     static ID: AtomicI32 = AtomicI32::new(1);
-    let id = ID.fetch_add(1, Ordering::Relaxed);
+    ID.fetch_add(1, Ordering::Relaxed)
+}
+
+fn send_as(id: i32, host: &BrowserHost, method: &str, params: Value) {
     let msg = json!({ "id": id, "method": method, "params": params });
     host.send_dev_tools_message(Some(msg.to_string().as_bytes()));
-    id
 }
 
 /// The script a browser runs in new pages: the message that added it, and
@@ -113,6 +123,17 @@ fn script_added(browser: &Browser, message: i32, name: &Value) {
     }
 }
 
+type TargetId = Box<dyn FnOnce(Option<String>)>;
+
+/// Ask which DevTools target a browser is. It must be watched. UI thread.
+pub fn target_id(browser: &Browser, then: impl FnOnce(Option<String>) + 'static) {
+    let Some(host) = browser.host() else { return then(None) };
+    let message = message_id();
+    // First: the answer can come before `send_as` returns.
+    TARGETS.with(|t| t.borrow_mut().insert(message, (browser.identifier(), Box::new(then))));
+    send_as(message, &host, "Target.getTargetInfo", json!({}));
+}
+
 fn expect(browser: &Browser, next: Expect) {
     EXPECT.with(|e| e.borrow_mut().insert(browser.identifier(), next));
 }
@@ -146,6 +167,8 @@ pub fn forget(browser: i32) {
     WATCHING.with(|w| w.borrow_mut().remove(&browser));
     EXPECT.with(|e| e.borrow_mut().remove(&browser));
     SCRIPTS.with(|s| s.borrow_mut().remove(&browser));
+    let asked: Vec<TargetId> = TARGETS.with(|t| t.borrow_mut().extract_if(.., |_, (b, _)| *b == browser).map(|(_, (_, then))| then).collect());
+    asked.into_iter().for_each(|then| then(None));
     MARKS.lock().unwrap().remove(&browser);
     crate::platform::drop_mark(browser);
 }
@@ -176,6 +199,9 @@ wrap_dev_tools_message_observer! {
             let Some(browser) = browser else { return };
             let expected = EXPECT.with(|e| e.borrow().get(&browser.identifier()).copied());
             let v = || serde_json::from_slice::<Value>(result.unwrap_or_default()).ok().filter(|_| success != 0).unwrap_or_default();
+            if let Some((_, then)) = TARGETS.with(|t| t.borrow_mut().remove(&message_id)) {
+                return then(v()["targetInfo"]["targetId"].as_str().map(str::to_string));
+            }
             match expected {
                 Some(Expect::Frames(id)) if id == message_id => enter(browser, &v()["frameTree"]["frame"]["id"]),
                 Some(Expect::World(id)) if id == message_id => {
