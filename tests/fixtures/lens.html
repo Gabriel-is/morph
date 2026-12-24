@@ -19,6 +19,7 @@
 <h2 id="danger">Danger zone</h2>
 <button id="del" title="Cancel "><b>Delete</b></button><button id="del2" aria-labelledby="danger">x</button>
 <script nonce="page">
+  const csrfToken = 'SECRET-TOKEN-123';
   let n = 0;
   customElements.define('my-button', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button><slot></slot></button>'; } });
   customElements.define('my-card', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<section><slot></slot></section>'; } });

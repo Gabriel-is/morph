@@ -34,7 +34,7 @@ What it can't do: add new interactive things, such as a button or a live chart. 
 - **Keeping.** The agent can suggest keeping a lens, but only the person can: a sheet asks "Keep this remix on <site>?". This is the same pattern as "Keep me signed in". Kept lenses are plain JSON files in `<profile>/lenses/`, one per site, easy to read, edit and version.
 - **Loading.** Morph applies kept lenses itself as each page starts, so no agent is needed and the original doesn't flash first.
 - **Showing.** While a page is remixed, the window says so, with "Show original" one click away.
-- **Snapshots** say `remixed: <lens name>` so an agent knows it isn't looking at the original. Text that's visible only because of the lens stays reported as hidden: Morph checks each piece with the lens switched off, in one go so nothing flickers. Otherwise recolouring could surface planted instructions as ordinary text.
+- **Snapshots** say `remixed: <lens name>` so an agent knows it isn't looking at the original. Text that's visible only because of the lens stays reported as hidden: Morph checks each piece with the lens switched off, in one go so nothing flickers. Otherwise recolouring could surface planted instructions as ordinary text. If there's too much to check, all text counts as hidden.
 
 ## Bites (each its own PR and tests)
 1. **L1, the tool:** `apply_lens` (CSS + operations), exact undo, warnings for rules that match nothing. No saving.
@@ -54,6 +54,7 @@ L1 and L2 already make it nicer than the spike to play with; L3 is what makes it
 
 ## Known limits
 - The lens belongs to the agent connection that made it. After a reconnect, snapshots don't say the page is remixed and `remove_lens` can't undo it (reload the page instead). L3 moves this into Morph itself.
+- Changes work on whole web components, not on parts inside one.
 - Controls inside closed shadow roots can't be seen from the page, so text slotted into one isn't protected.
 - Contrast over pictures and gradients isn't judged: look at the screenshot.
 - CSS can still hide part of a button's label, lay other text over it, or draw shapes on it with gradients.

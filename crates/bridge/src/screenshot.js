@@ -1,7 +1,8 @@
-// Runs in Morph's isolated world. Without `png`: where on screen the things an
-// agent mustn't see are. With it: the picture with those painted over, scaled
-// down, as JPEG. The page itself is never touched.
-async (png, rects, maxWidth) => {
+// Runs in Morph's isolated world; the page itself is never touched.
+// {}: where on screen `els` are, the fields and frames Chromium found (closed
+// web components included). {png, rects, maxWidth}: the picture with those
+// places painted over, scaled down, as JPEG.
+async ({ png, rects, maxWidth }, ...els) => {
   if (!png) {
     // Would something draw it a second time, outside its own box?
     const twice = (el) => {
@@ -12,22 +13,16 @@ async (png, rects, maxWidth) => {
       return false;
     };
     const out = [];
-    const walk = (root) => {
-      for (const el of root.querySelectorAll('*')) {
-        // Frames are other documents: payment forms use them, and we can't tell.
-        const kind = el.matches('input, textarea') ? 'field' : /^(iframe|frame|object|embed|fencedframe)$/.test(el.localName) ? 'frame' : null;
-        if (kind) {
-          const r = el.getBoundingClientRect();
-          if (r.width && r.height && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight) {
-            const a = (n) => el.getAttribute(n) ?? '';
-            // Which fields are secret is decided in Rust, the same way as for snapshots.
-            out.push({ kind, x: r.x, y: r.y, w: r.width, h: r.height, twice: twice(el), type: el.type ?? '', autocomplete: a('autocomplete'), names: [a('name'), a('id')] });
-          }
-        }
-        if (el.shadowRoot) walk(el.shadowRoot);
-      }
-    };
-    walk(document);
+    for (const el of els) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const a = (n) => el.getAttribute(n) ?? '';
+      // Which fields are secret is decided in Rust, the same way as for
+      // snapshots. Ones off screen count too: a copy might be on it.
+      out.push({ kind: el.matches('input, textarea') ? 'field' : 'frame', x: r.x, y: r.y, w: r.width, h: r.height,
+        shown: r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight,
+        twice: twice(el), type: el.type ?? '', autocomplete: a('autocomplete'), names: [a('name'), a('id')] });
+    }
     const why = visualViewport.scale !== 1 ? 'the window is pinch-zoomed; ask the person to zoom back out'
       : document.activeViewTransition ? 'the page is in the middle of a transition; try again' : null;
     return { rects: out, width: innerWidth, why };

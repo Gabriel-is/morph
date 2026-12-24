@@ -59,19 +59,36 @@
     const [a, b] = [lum(over(rgba(getComputedStyle(el).color), bg)), lum(bg)].sort((x, y) => y - x);
     return (a + 0.05) / (b + 0.05);
   };
-  const textNodes = (root = document.body) => {
-    const out = [];
-    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    while (out.length < 5000 && w.nextNode()) if (w.currentNode.data.trim() && !w.currentNode.parentElement?.closest('script, style, noscript, template')) out.push(w.currentNode);
+  // Text on the page, open web components included. More than LIMIT is more
+  // than we check: see `revealed`.
+  const LIMIT = 20000;
+  const textNodes = (root = document.body, out = []) => {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let n = w.currentNode; n && out.length <= LIMIT; n = w.nextNode()) {
+      if (n.nodeType === Node.TEXT_NODE) { if (n.data.trim() && !n.parentElement?.closest('script, style, noscript, template')) out.push(n); }
+      else if (n.shadowRoot) textNodes(n.shadowRoot, out);
+    }
     return out;
   };
-  // Could a person see this text at all? Same idea as hidden.rs.
+  const px = (v) => parseFloat(v) || 0;
+  const clipped = (s) => {
+    const rect = /^rect\((.*)\)$/.exec(s.clip)?.[1].split(/[ ,]+/).map(px);
+    if (rect?.length === 4 && (Math.abs(rect[2] - rect[0]) <= 1 || Math.abs(rect[1] - rect[3]) <= 1)) return true;
+    return /^inset\(.*\b(50|100)%/.test(s.clipPath) || /^(circle|ellipse)\(0(px|%)?[ )]/.test(s.clipPath);
+  };
+  // Could a person see this text at all? The same rules as hidden.rs.
   const seen = (node) => {
-    const el = node.parentElement;
-    if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const el = node.parentElement ?? node.getRootNode().host;
+    if (!el?.checkVisibility({ visibilityProperty: true })) return false;
     const range = document.createRange(); range.selectNodeContents(node);
     const r = range.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0 || parseFloat(getComputedStyle(el).fontSize) < 1) return false;
+    if (r.width < 1 || r.height < 1 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0 || px(getComputedStyle(el).fontSize) < 1) return false;
+    for (let n = el; n; n = flatParent(n)) {
+      const s = getComputedStyle(n);
+      if (parseFloat(s.opacity) < 0.05 || clipped(s)) return false;
+      if (/hidden|clip/.test(s.overflow)) { const b = n.getBoundingClientRect(); if (b.width <= 1 || b.height <= 1) return false; }
+    }
+    if (rgba(getComputedStyle(el).color)[3] < 0.05) return false;
     const c = contrast(el);
     return c === null || c > 1.1;
   };
@@ -87,18 +104,21 @@
     }
   };
 
-  // Text that's visible only because of the lens: invisible text is a common
-  // way to plant instructions. Switches the lens off and on in one go, so
-  // nothing is drawn in between.
+  // Text that's on the page only because of the lens: invisible text is a
+  // common way to plant instructions. Switches the lens off and on in one go,
+  // so nothing is drawn in between. `refs` is text in closed web components,
+  // which only Chromium can find. Returns null if there's too much to check;
+  // the snapshot then treats all text as hidden.
   if (payload.revealed) {
     if (!state.active) return [];
     return settled(() => {
-      const now = textNodes().filter(seen);
+      const now = [...textNodes(), ...refs].filter((n) => (n.parentElement ?? n.getRootNode().host)?.checkVisibility({ visibilityProperty: true }));
+      if (now.length > LIMIT) return null;
       for (const s of state.sheets) s.disabled = true;
       const without = new Set(now.filter(seen));
       for (const s of state.sheets) s.disabled = false;
-      for (const n of now) getComputedStyle(n.parentElement).color; // back in place before transitions are
-      return now.filter((n) => !without.has(n) || state.planted.has(n)).slice(0, 500);
+      const on = now.filter((n) => (!without.has(n) && seen(n)) || state.planted.has(n)); // also puts styles back before transitions are
+      return on.length > 2000 ? null : on;
     });
   }
 
@@ -142,6 +162,7 @@
     if (o.contains) { const c = o.contains.toLowerCase(); els = els.filter((e) => textNodes(e).filter((n) => !n.parentElement.closest('textarea')).map((n) => n.data).join('').toLowerCase().includes(c)); }
     if (o.closest) { const c = parsed(o.closest); els = els.map((e) => e.closest(c)).filter(Boolean); }
     els = [...new Set(els)].filter((e) => e.isConnected && movable(e));
+    if (els.some((e) => e.getRootNode() !== document)) fail(`${describe(o)}: parts of a web component can't be changed, only the whole of it`);
     if (els.length > MAX) fail(`${describe(o)} matches ${els.length} elements; the limit is ${MAX}`);
     return els;
   };
@@ -150,9 +171,8 @@
   // lists what's allowed, not what's forbidden: these kinds of rules, these
   // functions, and no way to add a single character of text.
   const known = (...names) => names.map((n) => globalThis[n]).filter(Boolean);
-  const GROUPS = known('CSSMediaRule', 'CSSSupportsRule', 'CSSContainerRule', 'CSSLayerBlockRule', 'CSSScopeRule', 'CSSStartingStyleRule', 'CSSKeyframesRule');
+  const GROUPS = known('CSSMediaRule', 'CSSSupportsRule', 'CSSContainerRule', 'CSSScopeRule', 'CSSStartingStyleRule', 'CSSKeyframesRule');
   const DECLARATIONS = known('CSSStyleRule', 'CSSKeyframeRule', 'CSSNestedDeclarations');
-  const HARMLESS = known('CSSLayerStatementRule');
   // Properties that can put words on the page take only these values.
   const PLAIN = {
     content: /^(none|normal|"")$/,
@@ -196,7 +216,7 @@
     const unmatched = [];
     for (const r of rules) {
       const is = (kinds) => kinds.some((k) => r instanceof k);
-      if (!is(GROUPS) && !is(DECLARATIONS) && !is(HARMLESS)) fail(`CSS may not use ${/^@[\w-]+/.exec(r.cssText)?.[0] ?? 'this kind of rule'}`);
+      if (!is(GROUPS) && !is(DECLARATIONS)) fail(`CSS may not use ${/^@[\w-]+/.exec(r.cssText)?.[0] ?? 'this kind of rule'}`);
       if (is(DECLARATIONS)) checkStyle(r.style);
       if (r.selectorText) checkSelector(r.selectorText);
       for (const s of [r.start, r.end]) if (s) checkSelector(s); // @scope
@@ -214,21 +234,26 @@
     .flatMap((c) => `${c.getAttribute('aria-labelledby') ?? ''} ${c.getAttribute('aria-describedby') ?? ''}`.split(/\s+/)).filter(Boolean)
     .map((id) => document.getElementById(id)).filter(Boolean);
 
-  // A marker and one rule, not inline style: under a strict CSP, touching
-  // el.style wipes what the attribute held. The :not() only adds weight, so
-  // the rule beats the site's own !important ones.
+  // Morph's own rules, there as long as the lens is. Scripts and the head are
+  // never on screen and can hold tokens, so a lens can't put them there, now
+  // or later. An !important rule in a layer beats every unlayered one, and a
+  // lens may not use layers.
+  // Hiding is a marker and a rule, not inline style: under a strict CSP,
+  // touching el.style wipes what the attribute held.
   const HIDE = 'data-morph-hide';
+  const guard = () => {
+    if (!state.guard) {
+      state.guard = new CSSStyleSheet();
+      state.guard.replaceSync(`@layer morph-guard { head, script, style, template, noscript, datalist, param, input[type="hidden" i], [${HIDE}] { display: none !important } }`);
+    }
+    if (!document.adoptedStyleSheets.includes(state.guard)) {
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, state.guard];
+      state.sheets.push(state.guard);
+    }
+  };
   const hide = (els, o) => {
     const names = labels();
     if (els.some((el) => inControl(flatParent(el)) || names.some((n) => n.contains(el)))) fail(`${describe(o)} would change what a link, button or form field says; hide the whole control instead`);
-    if (!state.hider) {
-      state.hider = new CSSStyleSheet();
-      state.hider.replaceSync(`[${HIDE}]:not(#m#m#m#m) { display: none !important }`);
-    }
-    if (!document.adoptedStyleSheets.includes(state.hider)) {
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets, state.hider];
-      state.sheets.push(state.hider);
-    }
     for (const el of els) {
       if (el.hasAttribute(HIDE)) continue;
       el.setAttribute(HIDE, '');
@@ -291,10 +316,6 @@
     }
   };
 
-  // Scripts and the head are never on screen, and can hold tokens. CSS could
-  // put them there.
-  const offstage = () => new Set([...document.querySelectorAll('head, head *, script, style, template, noscript, datalist, param, input[type="hidden" i]')].filter((e) => getComputedStyle(e).display !== 'none'));
-
   const mark = state.undo.length;
   let sheet, rules = 0, unmatched = [];
   try {
@@ -306,14 +327,15 @@
       unmatched = checkSheet(sheet.cssRules);
     }
     // Resolve everything first, so one change can't alter what the next means.
+    guard(); // before the lens's own sheet
     const work = payload.changes.map((o) => [o, matches(o)]);
     // How the site's own colours read, without what earlier calls did: a
     // problem stays on the list until it's fixed.
     const readable = settled(() => {
       for (const s of state.sheets) s.disabled = true;
-      const own = new Map(textNodes().filter(seen).map((n) => [n, contrast(n.parentElement)]));
+      const own = new Map(textNodes().filter(seen).map((n) => [n, contrast(n.parentElement ?? n.getRootNode().host)]));
       for (const s of state.sheets) s.disabled = false;
-      for (const n of own.keys()) getComputedStyle(n.parentElement).color;
+      for (const n of own.keys()) getComputedStyle(n.parentElement ?? n.getRootNode().host).color;
       return own;
     });
     let changed = 0;
@@ -322,21 +344,13 @@
       if (o.do === 'hide') hide(els, o); else if (o.do === 'move') move(els, o); else text(els, o);
       changed += els.length;
     }
-    if (sheet) {
-      const before = offstage();
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-      if ([...offstage()].some((e) => !before.has(e))) {
-        document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== sheet);
-        fail("CSS may not show the page's scripts or head");
-      }
-      state.sheets.push(sheet);
-    }
+    if (sheet) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; state.sheets.push(sheet); }
     state.active ||= !!(rules || changed);
     // Text that was readable and now isn't. Under 3 is hard for anyone; text
     // that was already faint doesn't count unless it got clearly worse.
     const faint = [];
     settled(() => { for (const [n, was] of readable) {
-      const el = n.parentElement;
+      const el = n.parentElement ?? n.getRootNode().host;
       if (!n.isConnected || !el.checkVisibility()) continue;
       const is = contrast(el);
       if (is !== null && is < 3 && (was === null || is < was - 0.5)) faint.push({ text: n.data.trim().replace(/\s+/g, ' ').slice(0, 60), contrast: Math.round(is * 10) / 10 });

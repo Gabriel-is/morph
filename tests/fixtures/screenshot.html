@@ -4,11 +4,15 @@
 <input style="top: 50px" type="text" autocomplete="cc-number" value="4111 1111 1111 1111">
 <input style="top: 110px" type="password" value="hunter2">
 <iframe style="top: 170px" srcdoc="<body style='background: rgb(255, 0, 0)'>card form</body>"></iframe>
-<x-pay></x-pay>
+<x-pay></x-pay><y-pay></y-pay>
 <input style="top: 350px" type="text" name="user_password" value="shown by the toggle">
 <input style="top: 410px" type="text" name="cc-number" value="4111111111111111">
 <div style="top: 290px; background: rgb(0, 255, 0)">Ordinary content</div>
 <script>
+  // Closed web components: scripts can't look inside.
+  const y = document.querySelector('y-pay').attachShadow({ mode: 'closed' });
+  y.innerHTML = '<input autocomplete="cc-number" value="4111111111111111" style="position: absolute; left: 400px; top: 50px; width: 300px; height: 40px; border: 0; padding: 0; background: rgb(255, 0, 0)">'
+    + '<iframe style="position: absolute; left: 400px; top: 110px; width: 300px; height: 40px; border: 0; background: rgb(255, 0, 0)"></iframe>';
   const x = document.querySelector('x-pay').attachShadow({ mode: 'open' });
   x.innerHTML = '<input autocomplete="one-time-code" value="123456" style="position: absolute; left: 50px; top: 230px; width: 300px; height: 40px; border: 0; padding: 0; background: rgb(255, 0, 0)">';
 </script></body></html>

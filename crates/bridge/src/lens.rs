@@ -40,21 +40,24 @@ impl Browser {
 
     /// Text nodes (by backend id) that are visible only because of the lens.
     /// Invisible text is a common way to plant instructions, so snapshots keep
-    /// treating these as hidden. If this fails the fence still applies.
-    pub async fn revealed_by_lens(&self) -> HashSet<i64> {
+    /// treating these as hidden. None: too much to check.
+    pub async fn revealed_by_lens(&self) -> Result<Option<HashSet<i64>>> {
+        let mut args = vec![json!({ "value": { "revealed": true } })];
+        args.extend(self.resolve_all(&self.pierced().await?.closed_text).await?);
+        let call = json!({ "executionContextId": self.world().await?, "functionDeclaration": LENS_JS, "arguments": args });
+        let r = self.page_call("Runtime.callFunctionOn", call).await?;
+        if r.get("exceptionDetails").is_some() {
+            bail!("could not check what the lens shows");
+        }
+        let Some(list) = r["result"]["objectId"].as_str() else { return Ok(None) };
+        let items = self.page_call("Runtime.getProperties", json!({ "objectId": list, "ownProperties": true })).await?;
         let mut out = HashSet::new();
-        let Ok(ctx) = self.world().await else { return out };
-        let call = json!({ "executionContextId": ctx, "functionDeclaration": LENS_JS, "arguments": [{ "value": { "revealed": true } }] });
-        let Ok(r) = self.page_call("Runtime.callFunctionOn", call).await else { return out };
-        let Some(list) = r["result"]["objectId"].as_str() else { return out };
-        let Ok(items) = self.page_call("Runtime.getProperties", json!({ "objectId": list, "ownProperties": true })).await else { return out };
         for p in items["result"].as_array().into_iter().flatten() {
             let Some(node) = p["value"]["objectId"].as_str() else { continue };
-            if let Ok(d) = self.page_call("DOM.describeNode", json!({ "objectId": node })).await {
-                out.extend(d["node"]["backendNodeId"].as_i64());
-            }
+            let d = self.page_call("DOM.describeNode", json!({ "objectId": node })).await?;
+            out.extend(d["node"]["backendNodeId"].as_i64());
         }
-        out
+        Ok(Some(out))
     }
 
     async fn run_lens(&self, payload: Value, refs: Vec<String>) -> Result<Value> {

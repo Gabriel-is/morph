@@ -31,8 +31,15 @@ fn covered(measured: &Value) -> Vec<Value> {
 }
 
 impl Browser {
-    async fn screenshot_js(&self, args: Vec<Value>) -> Result<Value> {
-        let args: Vec<Value> = args.into_iter().map(|v| json!({ "value": v })).collect();
+    /// Where the fields and frames are now.
+    async fn measure(&self) -> Result<Value> {
+        let els = self.resolve_all(&self.pierced().await?.fields_and_frames).await?;
+        self.screenshot_js(json!({}), els).await
+    }
+
+    async fn screenshot_js(&self, payload: Value, els: Vec<Value>) -> Result<Value> {
+        let mut args = vec![json!({ "value": payload })];
+        args.extend(els);
         let r = self
             .page_call(
                 "Runtime.callFunctionOn",
@@ -49,9 +56,9 @@ impl Browser {
         let document = self.document_id().await?;
         // Measured on both sides of the capture: if the page moves in between,
         // both places are covered.
-        let before = self.screenshot_js(vec![Value::Null]).await?;
+        let before = self.measure().await?;
         let shot = self.page_call("Page.captureScreenshot", json!({ "format": "png" })).await?;
-        let after = self.screenshot_js(vec![Value::Null]).await?;
+        let after = self.measure().await?;
         if self.document_id().await? != document || before["width"] != after["width"] {
             bail!("the page changed while the picture was taken; try again");
         }
@@ -64,8 +71,8 @@ impl Browser {
         if rects.iter().any(|r| r["twice"] == true) {
             bail!("no picture: a shadow or reflection draws a secret field or frame a second time, so it can't be painted over. Remove that styling (filter: drop-shadow, -webkit-box-reflect) or the remix");
         }
-        let done = self.screenshot_js(vec![json!(png), json!(rects), json!(MAX_WIDTH)]).await?;
-        let count = |kind: &str| now.iter().filter(|r| r["kind"] == kind).count();
+        let done = self.screenshot_js(json!({ "png": png, "rects": rects, "maxWidth": MAX_WIDTH }), vec![]).await?;
+        let count = |kind: &str| now.iter().filter(|r| r["kind"] == kind && r["shown"] == true).count();
         Ok(Screenshot {
             jpeg: done["jpeg"].as_str().ok_or_else(|| anyhow!("the picture could not be prepared"))?.to_string(),
             width: done["width"].as_u64().unwrap_or(0),

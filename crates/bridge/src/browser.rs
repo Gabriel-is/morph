@@ -54,7 +54,56 @@ pub fn is_secret(ty: &str, autocomplete: &str, names: &[String]) -> bool {
         })
 }
 
+/// What only Chromium can find on a page: it sees into closed web components,
+/// where page scripts, and ours, can't. All by backend id, main document only.
+#[derive(Default)]
+pub struct Pierced {
+    pub fields_and_frames: Vec<i64>,
+    /// Text inside closed web components.
+    pub closed_text: Vec<i64>,
+}
+
+impl Pierced {
+    fn walk(&mut self, node: &Value, closed: bool) {
+        let name = node["nodeName"].as_str().unwrap_or_default();
+        let id = node["backendNodeId"].as_i64();
+        if ["INPUT", "TEXTAREA", "IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+            self.fields_and_frames.extend(id);
+        }
+        if closed && node["nodeType"] == 3 && node["nodeValue"].as_str().is_some_and(|t| !t.trim().is_empty()) {
+            self.closed_text.extend(id);
+        }
+        // Not contentDocument: a frame is covered as a whole.
+        for c in node["children"].as_array().into_iter().flatten() {
+            self.walk(c, closed);
+        }
+        for r in node["shadowRoots"].as_array().into_iter().flatten() {
+            if r["shadowRootType"] != "user-agent" {
+                self.walk(r, closed || r["shadowRootType"] == "closed");
+            }
+        }
+    }
+}
+
 impl Browser {
+    pub async fn pierced(&self) -> Result<Pierced> {
+        let r = self.page_call("DOM.getDocument", json!({ "depth": -1, "pierce": true })).await?;
+        let mut found = Pierced::default();
+        found.walk(&r["root"], false);
+        Ok(found)
+    }
+
+    /// Handles to nodes in Morph's isolated world, for a script there.
+    pub async fn resolve_all(&self, backend_ids: &[i64]) -> Result<Vec<Value>> {
+        let ctx = self.world().await?;
+        let mut out = Vec::new();
+        for id in backend_ids {
+            let r = self.page_call("DOM.resolveNode", json!({ "backendNodeId": id, "executionContextId": ctx })).await?;
+            out.push(json!({ "objectId": r["object"]["objectId"] }));
+        }
+        Ok(out)
+    }
+
     pub fn new(cdp: Cdp) -> Self {
         Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None), world: Mutex::new(None), lens: Mutex::new(None) }
     }
@@ -343,7 +392,11 @@ impl Browser {
         let mut hidden = if mode == Mode::Full { self.hidden_text().await } else { Default::default() };
         let remixed = self.is_remixed(&doc).await;
         if remixed && mode == Mode::Full {
-            hidden.extend(self.revealed_by_lens().await);
+            match self.revealed_by_lens().await {
+                Ok(Some(ids)) => hidden.extend(ids),
+                // Can't tell what the lens brought into view: call all of it hidden.
+                _ => hidden.extend(nodes.iter().filter_map(|n| n["backendDOMNodeId"].as_i64())),
+            }
         }
         let mut refs = self.refs.lock().await;
         refs.reset_for(&doc);

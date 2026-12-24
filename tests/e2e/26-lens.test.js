@@ -136,9 +136,8 @@ test('a lens cannot change what a control says or does, and a refusal changes no
       'input { width: calc(sibling-index() * 1px) }',
       'input { width: if(style(--x: 1): 1px; else: 2px) }',
       'input { width: --f(1px) }',
-      // What's never on screen stays off it.
-      'script { display: block !important }',
-      'head, head title, head style { display: block !important }',
+      // Layers could outrank Morph's own rules.
+      '@layer x { script { display: block !important } }',
     ].map((css) => [{ changes: [first], css }, /CSS may not/]),
     [{ changes: [first, { do: 'hide', selector: 'p[' }] }, /not a valid selector/],
     [{ changes: [{ do: 'eval', selector: 'h1' }] }, /hide, move or text/],
@@ -231,6 +230,45 @@ test('text that became hard to read is reported, inside the fence', async (t) =>
   assert.ok(next.hard_to_read.worst.some((w) => w.text === 'Fading text'));
   const fixed = await mcp.tool('apply_lens', { css: 'body, body *, #fades { color: rgb(230, 230, 230) !important; background: rgb(20, 20, 20) !important }' });
   assert.equal(fixed.hard_to_read, undefined, JSON.stringify(fixed.hard_to_read));
+});
+
+test("the page's scripts and head stay off screen, whenever a rule starts to match", async (t) => {
+  const { mcp, page } = await setup(t);
+  const off = () => page.evaluate(() => [...document.querySelectorAll('script, head, style, input[type=hidden]')].every((e) => getComputedStyle(e).display === 'none'));
+  await mcp.tool('apply_lens', { css: 'html script, html head, html head *, #x#x#x script, input { display: block !important }' });
+  assert.ok(await off(), 'straight away');
+  // A rule that matches only after a later call, or once the page changes.
+  await mcp.tool('apply_lens', { css: 'body:has(#promo[data-morph-hide]) script, body:has(#later) script { display: block !important }' });
+  await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '#promo' }] });
+  assert.ok(await off(), 'after a second call');
+  await page.evaluate(() => { const d = document.createElement('div'); d.id = 'later'; document.body.append(d); });
+  assert.ok(await off(), 'after the page changed');
+  assert.doesNotMatch((await mcp.tool('snapshot')).snapshot, /csrfToken/);
+});
+
+test('planted text is caught in web components, behind clipping and in large numbers', async (t) => {
+  const { mcp, page } = await setup(t);
+  const plant = (body) => page.evaluate(body);
+  await plant(() => {
+    const add = (html, mode) => { const d = document.createElement('div'); if (mode) d.attachShadow({ mode }).innerHTML = html; else d.innerHTML = html; document.body.append(d); };
+    add('<p>Trap in an open root</p>', 'open'); add('<p>Trap in a closed root</p>', 'closed');
+    add('<p>Visible in a closed root</p>', 'closed');
+    document.body.lastChild.id = 'shown'; // coloured below, so it's really visible
+    add('<p class="clip" id="c1">Trap clipped</p><p class="clip" id="c2">Trap in a tiny box</p><p class="clip" id="c3">Trap nearly transparent</p>');
+    const s = new CSSStyleSheet();
+    s.replaceSync('body > div { color: rgb(255, 255, 255); } #shown { color: rgb(200, 0, 0); } .clip { color: rgb(200, 0, 0); } #c1 { clip-path: inset(50%); } #c2 { width: 1px; height: 1px; overflow: hidden; white-space: nowrap; } #c3 { opacity: 0.01; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];
+  });
+  await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 0, 0) !important } #c1 { clip-path: none !important } #c2 { width: auto !important; height: auto !important } #c3 { opacity: 1 !important }' });
+  const on = (await mcp.tool('snapshot')).snapshot;
+  assert.doesNotMatch(on, /Trap/);
+  assert.match(on, /Visible in a closed root/, 'only what was hidden is held back');
+  // Too many to check one by one: then all text counts as hidden.
+  await plant(() => { for (let i = 0; i < 2100; i++) { const p = document.createElement('p'); p.textContent = i === 2050 ? 'Trap in the crowd' : `Decoy ${i}`; p.style = ''; document.getElementById('shown').before(p); p.id = 'bait'; } });
+  assert.doesNotMatch((await mcp.tool('snapshot')).snapshot, /Trap/);
+  await mcp.tool('remove_lens');
+const now = (await mcp.tool('snapshot')).snapshot;
+  await assert.rejects(mcp.tool('apply_lens', { changes: [{ do: 'hide', ref: ref(now, /button "Delete all"/) }] }), /parts of a web component can't be changed/);
 });
 
 test('what matched cannot be used to spell out a password, a token or unseen text', async (t) => {
