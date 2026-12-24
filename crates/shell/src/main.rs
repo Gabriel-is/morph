@@ -104,6 +104,9 @@ fn main() {
         std::process::exit(2);
     }
     cdp_socket::configure(socket_path.clone());
+    if config.surface == config::Surface::Offscreen {
+        cdp_socket::own_auto_attach();
+    }
     let surface = match config.surface {
         config::Surface::Offscreen => "offscreen",
         config::Surface::Native => "headed",

@@ -14,6 +14,10 @@ int main(int argc, char **argv) {
     pid_t pid = (pid_t)atoi(argv[i]);
     int boxed = sandbox_check(pid, NULL, FILTER_NONE);
     int denied = sandbox_check(pid, "file-read-data", FILTER_PATH | NO_REPORT, argv[1]);
+    if (boxed < 0 || denied < 0) {
+      perror("sandbox_check");
+      return 1;
+    }
     printf("%d %d %d\n", pid, boxed, denied == 0);
   }
   return 0;

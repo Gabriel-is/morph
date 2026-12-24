@@ -46,17 +46,23 @@ async function open(t, extraArgs = []) {
   return morph;
 }
 
-test('every renderer and the GPU process are sandboxed and cannot read your files', { skip: !mac }, async (t) => {
-  // A file of ours outside the profile: what a hostile page would go for.
-  const secret = join(mkdtempSync(join(homedir(), '.morph-test-')), 'private.txt');
-  t.after(() => rmSync(join(secret, '..'), { recursive: true, force: true }));
-  writeFileSync(secret, 'private');
+/** A file of ours outside the profile: what a hostile page would go for. */
+function privateFile(t) {
+  const dir = mkdtempSync(join(homedir(), '.morph-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'private.txt'), 'private');
+  return join(dir, 'private.txt');
+}
+
+test('every helper is sandboxed, and pages cannot read your files', { skip: !mac }, async (t) => {
+  const secret = privateFile(t);
   const morph = await open(t);
   const all = checked(t, helpers(morph), secret);
-  const renderers = all.filter((h) => h.type === 'renderer');
-  assert.ok(renderers.length > 0, `no renderer among ${JSON.stringify(all)}`);
+  for (const kind of ['renderer', 'gpu-process', 'network.mojom.NetworkService', 'storage.mojom.StorageService']) {
+    assert.ok(all.some((h) => h.type === kind || h.sub === kind), `no ${kind} among ${JSON.stringify(all)}`);
+  }
+  for (const h of all) assert.ok(h.boxed, `not sandboxed: ${JSON.stringify(h)}`);
   for (const h of all.filter((h) => h.type === 'renderer' || h.type === 'gpu-process')) {
-    assert.ok(h.boxed, `not sandboxed: ${JSON.stringify(h)}`);
     assert.ok(!h.reads, `can read files in your home folder: ${JSON.stringify(h)}`);
   }
   assert.equal(discovery(morph).sandbox, true);
@@ -65,7 +71,7 @@ test('every renderer and the GPU process are sandboxed and cannot read your file
 
 test('--no-sandbox turns it off, says so, and is recorded', { skip: !mac }, async (t) => {
   const morph = await open(t, ['--no-sandbox']);
-  const renderers = checked(t, helpers(morph).filter((h) => h.type === 'renderer'), homedir());
+  const renderers = checked(t, helpers(morph).filter((h) => h.type === 'renderer'), privateFile(t));
   assert.ok(renderers.length > 0);
   // The positive control: the check can tell a sandboxed process from one that isn't.
   for (const h of renderers) assert.deepEqual([h.boxed, h.reads], [false, true], JSON.stringify(h));
