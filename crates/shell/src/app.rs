@@ -3,6 +3,7 @@
 use crate::config::{Config, OFFSCREEN_HEIGHT, OFFSCREEN_WIDTH, Surface};
 use cef::*;
 use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Switches applied to every Chromium process.
 fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, config: &Config) {
@@ -99,10 +100,8 @@ wrap_browser_process_handler! {
 
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
-            let mut client = MorphClient::new(
-                OffscreenRenderHandler::new(OFFSCREEN_WIDTH, OFFSCREEN_HEIGHT),
-                MorphLifeSpanHandler::new(),
-            );
+            let mut client = client(None);
+            crate::tabs::configure(&self.config);
             crate::surface::create_browser(&self.config, &mut client);
             *self.client.borrow_mut() = Some(client);
         }
@@ -124,6 +123,17 @@ wrap_browser_process_handler! {
             Some(crate::adblock::WorkerRequestHandler::new())
         }
     }
+}
+
+/// Called once with the browser a client was made for.
+type Opened = Box<dyn FnOnce(&Browser)>;
+
+/// Morph's handlers for a new browser.
+pub fn client(opened: Option<Opened>) -> Client {
+    MorphClient::new(
+        OffscreenRenderHandler::new(OFFSCREEN_WIDTH, OFFSCREEN_HEIGHT),
+        MorphLifeSpanHandler::new(Rc::new(RefCell::new(opened))),
+    )
 }
 
 wrap_client! {
@@ -190,14 +200,46 @@ thread_local! {
 }
 
 wrap_life_span_handler! {
-    pub struct MorphLifeSpanHandler;
+    pub struct MorphLifeSpanHandler {
+        opened: Rc<RefCell<Option<Opened>>>,
+    }
 
     impl LifeSpanHandler {
+        /// A tab opened by an off-screen page is off-screen too. Left alone,
+        /// CEF gives it a real window, on the screen of whoever is there.
+        fn on_before_popup(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: ::std::os::raw::c_int,
+            _target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+            _popup_features: Option<&PopupFeatures>,
+            window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            let offscreen = browser.and_then(|b| b.host()).is_some_and(|h| h.is_window_rendering_disabled() != 0);
+            if let Some(info) = window_info.filter(|_| offscreen) {
+                info.windowless_rendering_enabled = true as _;
+            }
+            0 // let it open
+        }
+
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let Some(b) = browser {
                 let first = BROWSERS.with(|v| v.borrow().is_empty());
                 BROWSERS.with(|v| v.borrow_mut().push(b.clone()));
                 crate::lenses::install(b, true);
+                // The first is the one asked for; a tab it opens shares this handler.
+                let opened = self.opened.borrow_mut().take();
+                if let Some(f) = opened {
+                    f(b);
+                }
                 crate::surface::opened(b);
                 if first {
                     crate::cookies::start();

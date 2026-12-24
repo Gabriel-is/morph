@@ -13,7 +13,8 @@
 //! - message ids are remapped per client, so replies reach whoever asked;
 //! - events for a page session go to the client that opened the session,
 //!   other events go to every client;
-//! - browser-level auto-attach is the hub's own work off-screen (see `Auto`);
+//! - off-screen, browser-level auto-attach (see `Auto`) and `createTarget`
+//!   (tabs.rs) are Morph's own work;
 //! - each client has its own writer thread, so a slow client never holds up
 //!   the others or the pipe reader.
 //!
@@ -106,13 +107,15 @@ enum Asked {
     /// The targets that already exist.
     List(u64),
     Attach { client: u64, target: String },
+    /// Nothing: by its answer, news of the new target has come down the pipe.
+    Created { client: u64, id: Value, target: String },
 }
 
-/// Do browser-level auto-attach here instead of in Chromium.
-static OWN_AUTO_ATTACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Do browser-level auto-attach and `createTarget` here instead of in Chromium.
+static OWN_TABS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn own_auto_attach() {
-    OWN_AUTO_ATTACH.store(true, Ordering::Relaxed);
+pub fn own_tabs() {
+    OWN_TABS.store(true, Ordering::Relaxed);
 }
 
 impl Hub {
@@ -209,6 +212,10 @@ impl Hub {
                 auto.listed = true;
                 client
             }
+            Asked::Created { client, id, target } => {
+                self.deliver(client, json!({ "id": id, "result": { "targetId": target } }));
+                return vec![];
+            }
             Asked::Attach { client, target } => {
                 if session.is_none() {
                     self.not_attaching(client, &target); // its event will never come
@@ -241,6 +248,18 @@ impl Hub {
             self.tell(client, &json!({ "id": id, "result": {} }));
         }
         vec![]
+    }
+
+    /// A reply to the client; one naming a target still being attached for it
+    /// waits for that.
+    fn deliver(&mut self, client: u64, msg: Value) {
+        if let (Some(target), Some(auto)) = (msg["result"]["targetId"].as_str(), self.autos.get_mut(&client)) {
+            if auto.flying.contains(target) {
+                auto.held.push((target.to_string(), msg));
+                return;
+            }
+        }
+        self.tell(client, &msg);
     }
 
     fn not_attaching(&mut self, client: u64, target: &str) {
@@ -282,7 +301,7 @@ fn detach(session: String) -> Value {
 }
 
 /// Write one message to Chromium (any thread). Blocks only if Chromium
-/// stops reading; the UI thread never calls this.
+/// stops reading, which it does on a thread of its own.
 fn post(msg: &Value) {
     let Some(pipe) = TO_CHROME.get() else { return };
     let mut bytes = msg.to_string().into_bytes();
@@ -390,10 +409,32 @@ pub fn from_client(client: u64, line: &str) {
         });
         return;
     }
-    if OWN_AUTO_ATTACH.load(Ordering::Relaxed) && msg["method"] == "Target.setAutoAttach" && msg.get("sessionId").is_none() {
-        let out = with_hub(|h| h.auto(client, own_id.unwrap_or_default(), &msg["params"]));
-        out.iter().for_each(post);
-        return;
+    if OWN_TABS.load(Ordering::Relaxed) && msg.get("sessionId").is_none() {
+        let id = own_id.clone().unwrap_or_default();
+        if msg["method"] == "Target.setAutoAttach" {
+            let out = with_hub(|h| h.auto(client, id, &msg["params"]));
+            out.iter().for_each(post);
+            return;
+        }
+        // Another browser context (a private one) is something only Chromium
+        // can make a tab in.
+        if msg["method"] == "Target.createTarget" && msg["params"]["browserContextId"].is_null() {
+            let url = msg["params"]["url"].as_str().filter(|u| !u.is_empty()).unwrap_or("about:blank").to_string();
+            crate::tabs::open(url, move |made| {
+                let out = with_hub(|h| match made {
+                    Ok(target) => {
+                        let ask = json!({ "method": "Target.getTargetInfo", "params": { "targetId": target } });
+                        Some(h.ask(Asked::Created { client, id, target }, ask))
+                    }
+                    Err(e) => {
+                        h.tell(client, &json!({ "id": id, "error": { "code": -32000, "message": e } }));
+                        None
+                    }
+                });
+                out.iter().for_each(post);
+            });
+            return;
+        }
     }
     if own_id.is_some() {
         msg["id"] = Value::from(next_id());
@@ -456,15 +497,7 @@ fn to_clients(raw: &[u8]) {
                 !waiting.is_empty()
             });
             msg["id"] = own_id;
-            if let (Some(target), Some(auto)) = (msg["result"]["targetId"].as_str(), h.autos.get_mut(&client)) {
-                if auto.flying.contains(target) {
-                    auto.held.push((target.to_string(), msg));
-                    return;
-                }
-            }
-            if let Some(c) = h.clients.get(&client) {
-                let _ = c.tx.send(msg.to_string());
-            }
+            h.deliver(client, msg);
             return;
         }
         // An event: to the session's owner if it belongs to one, else to all.
