@@ -102,14 +102,16 @@ function throwawayKeychain(t) {
   const file = join(home, 'Library/Keychains/test.keychain-db');
   const env = { ...process.env, HOME: home, CFFIXED_USER_HOME: home };
   const security = (...args) => execFileSync('security', args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  // Read first: go on only if the real Keychain is out of reach from this HOME.
+  let before = '';
+  try { before = security('default-keychain'); } catch { /* none here: good */ }
+  assert.ok(!`${before}${security('list-keychains')}`.includes('login.keychain'), 'the real Keychain must be out of reach');
   security('create-keychain', '-p', 'test', file);
   security('default-keychain', '-s', file);
   security('list-keychains', '-s', file);
   security('set-keychain-settings', file);
   security('unlock-keychain', '-p', 'test', file);
-  // Refuse to go on if this isn't really a separate Keychain.
   assert.equal(security('default-keychain').trim(), `"${file}"`);
-  assert.ok(!security('list-keychains').includes('login.keychain'), 'the real Keychain must be out of reach');
   return { file, security, env: { HOME: home, CFFIXED_USER_HOME: home } };
 }
 
@@ -134,4 +136,19 @@ test('with a real key, the files alone give nothing away, and Morph still reads 
   assert.match(denied.log, /couldn't read .* from your Keychain/);
   security('unlock-keychain', '-p', 'test', file);
   assert.equal((await visit(t, site, real, false)).cookie, `sid=${SECRET}`, 'nothing was lost');
+});
+
+test('a profile saved with the public key moves to a real one, once', { skip: !MAC || process.env.MORPH_TEST_KEYCHAIN !== '1' }, async (t) => {
+  const site = await serveFixtures();
+  t.after(() => site.close());
+  const { env } = throwawayKeychain(t);
+  const profileDir = tempDir(t, 'morph-key-');
+  await visit(t, site, { profileDir }, true);
+  const real = { profileDir, realKeychain: true, env };
+  const moved = await visit(t, site, real, true);
+  assert.match(moved.log, /sign in again, once/);
+  assert.ok(!stolen(profileDir, 'sid').includes(SECRET));
+  const after = await visit(t, site, real, false);
+  assert.equal(after.cookie, `sid=${SECRET}`);
+  assert.doesNotMatch(after.log, /sign in again/);
 });

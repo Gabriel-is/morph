@@ -23,7 +23,7 @@ fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, confi
         // (security.md, section 5). Never for a profile a person keeps.
         cmd.append_switch(Some(&CefString::from("use-mock-keychain")));
     }
-    if browser_process && cmd.has_switch(Some(&CefString::from("test-only-no-tracker-blocking"))) == 0 {
+    if browser_process && cmd.has_switch(Some(&CefString::from("test-only-no-tracker-blocking"))) == 0 && !config.handing_over {
         load_websocket_blocking(cmd, &config.profile_dir);
     }
 }

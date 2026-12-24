@@ -14,7 +14,7 @@ use objc2_app_kit::{
     NSApp, NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSControlSize,
     NSEvent, NSFont, NSTextField, NSTitlePosition, NSView,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSPoint, NSRect, NSSize, NSString};
 use std::cell::Cell;
 
 pub fn load_cef(helper: bool) -> ProcessGuard {
@@ -45,6 +45,14 @@ define_class!(
             if !was {
                 self.set_handling_send_event(false);
             }
+        }
+
+        /// AppKit installs its own open-file handler in here, so Morph's go in
+        /// right after, before the event that launched it is delivered.
+        #[unsafe(method(finishLaunching))]
+        unsafe fn finish_launching(&self) {
+            let _: () = msg_send![super(self), finishLaunching];
+            take_links(self.mtm());
         }
 
         /// Chromium needs to leave its run loop to shut down cleanly, so turn
@@ -105,6 +113,59 @@ pub(super) fn prepare_surface_impl(surface: Surface, background: bool) {
         Surface::Native => NSApplicationActivationPolicy::Regular,
     };
     NSApp(mtm).setActivationPolicy(policy);
+}
+
+define_class!(
+    // Receives the links and files macOS asks Morph to open.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct Opener;
+
+    impl Opener {
+        #[unsafe(method(openLink:reply:))]
+        fn open_link(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+            if let Some(url) = subject(event).and_then(|d| d.stringValue()) {
+                crate::surface::open_link(&url.to_string());
+            }
+        }
+
+        #[unsafe(method(openFiles:reply:))]
+        fn open_files(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+            let Some(files) = subject(event) else { return };
+            // One file may come as itself rather than a list of one.
+            let one = files.fileURLValue().into_iter();
+            let many = (1..=files.numberOfItems()).filter_map(|i| files.descriptorAtIndex(i)?.fileURLValue());
+            let mut urls: Vec<String> = one.chain(many).filter_map(|u| Some(u.absoluteString()?.to_string())).collect();
+            urls.dedup();
+            for url in urls {
+                crate::surface::open_file(&url);
+            }
+        }
+    }
+);
+
+const fn four(code: &[u8; 4]) -> u32 {
+    u32::from_be_bytes(*code)
+}
+
+/// What the event is about (`keyDirectObject`): a link, or a list of files.
+fn subject(event: &NSAppleEventDescriptor) -> Option<Retained<NSAppleEventDescriptor>> {
+    // SAFETY: takes a four-character code, returns a descriptor or nil.
+    unsafe { msg_send![event, paramDescriptorForKeyword: four(b"----")] }
+}
+
+/// Take the links and files macOS sends (a clicked link, `open -a Morph`).
+fn take_links(mtm: MainThreadMarker) {
+    // SAFETY: a plain init of an NSObject subclass with no state.
+    let opener: Retained<Opener> = unsafe { msg_send![Opener::alloc(mtm), init] };
+    let manager = NSAppleEventManager::sharedAppleEventManager();
+    // SAFETY: both methods exist on Opener and take (event, reply).
+    unsafe {
+        let _: () = msg_send![&manager, setEventHandler: &*opener, andSelector: sel!(openLink:reply:), forEventClass: four(b"GURL"), andEventID: four(b"GURL")];
+        let _: () = msg_send![&manager, setEventHandler: &*opener, andSelector: sel!(openFiles:reply:), forEventClass: four(b"aevt"), andEventID: four(b"odoc")];
+    }
+    // The manager doesn't keep its handler; this one lives as long as Morph.
+    std::mem::forget(opener);
 }
 
 /// Say something in an alert before Chromium is running. Main thread.
