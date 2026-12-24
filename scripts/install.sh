@@ -41,5 +41,9 @@ trap 'rm -rf "$new"' EXIT
 cargo run -q -p morph-bundle -- "$new"
 not_running # again: it may have been opened during the build
 [ ! -e "$app" ] || mv "$app" "$new/old.app"
-mv "$new/morph.app" "$app"
+if ! mv "$new/morph.app" "$app"; then
+  [ ! -e "$new/old.app" ] || mv "$new/old.app" "$app"
+  echo "install: couldn't put the new Morph in place; the old one is back" >&2
+  exit 1
+fi
 echo "install: $app is ready"

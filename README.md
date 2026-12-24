@@ -42,6 +42,9 @@ temporary profile that's removed on exit; `--temp-profile` gives you one too. `-
 any folder, but only a window you open can use your own profile, and Morph refuses a folder that other
 users can open.
 
+Your tabs come back when you open Morph again, after a crash too (`--no-restore` starts without them, and leaves them for next time).
+Private windows are never saved.
+
 A kept profile's cookies and saved passwords are encrypted with a key in your login Keychain
 ("MorphApp Safe Storage"), so macOS may ask you to allow Morph; choose "Always Allow". A build that isn't
 signed with a certificate asks again after every rebuild. `--insecure-mock-keychain` uses a public key instead, for tests.

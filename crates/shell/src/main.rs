@@ -25,6 +25,7 @@ mod marks;
 mod platform;
 mod profile;
 mod runtime;
+mod session;
 mod surface;
 mod tabs;
 
@@ -257,6 +258,7 @@ fn main() {
     let cdp = if loopback.is_some() { "cdp: socket + loopback" } else { "cdp: socket only, no TCP" };
     log!("morph: {:?} surface, {cdp}, url {}", config.surface, config.url);
     run_message_loop();
+    session::ended();
     if adblock::enabled() {
         let (blocked, checked) = adblock::stats();
         log!("morph: adblock blocked {blocked} of {checked} requests");

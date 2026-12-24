@@ -58,7 +58,7 @@ wrap_task! {
                 let mut client = crate::app::client(Some(Box::new(move |browser| {
                     crate::marks::target_id(browser, move |id| answer.send(id.ok_or_else(|| "the tab closed at once".into())));
                 })));
-                if !crate::surface::create_browser(&Config { url, ..config.clone() }, &mut client) {
+                if !crate::surface::create_browser(config.surface, &url, &mut client) {
                     log!("morph: CEF would not open a tab");
                 }
             }

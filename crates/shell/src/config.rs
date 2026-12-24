@@ -7,6 +7,7 @@
 //!                        (implied when Morph is opened as an app)
 //!   --profile-dir=<dir>  browser profile/cache root (default: the person's own
 //!                        for a window they open, else a fresh temp dir; profile.rs)
+//!   --no-restore         start without last time's tabs (session.rs)
 //!   --temp-profile       a fresh temp profile for a window too
 //!   --insecure-mock-keychain  encrypt a kept profile's secrets with a public key
 //!                        instead of one in the Keychain (tests; keychain.rs)
@@ -42,6 +43,8 @@ pub struct Config {
     /// Encrypt saved cookies and passwords with Chromium's public test key:
     /// for temp profiles, and with `--insecure-mock-keychain`.
     pub mock_keychain: bool,
+    /// `--no-restore`: don't bring back last time's tabs.
+    pub no_restore: bool,
     /// Test hook (`--test-only-no-keychain-prompt`): where macOS would ask
     /// about the Keychain, act as if the person refused.
     pub no_keychain_prompt: bool,
@@ -64,7 +67,7 @@ pub struct Config {
     pub cookie_cap_days: u32,
     /// `--keep-sites=a.com,b.org`: sites whose cookies keep their lifetime.
     pub keep_sites: Vec<String>,
-    /// `--test-only-keep-answer=keep|not-now`: answer "Keep me signed in?"
+    /// `--test-only-keep-answer=keep|not-now`: answer "Bring back your tabs?", "Keep me signed in?"
     /// and "Keep this remix?" automatically (an off-screen Morph has no window to ask in).
     pub test_keep_answer: Option<bool>,
 }
@@ -176,8 +179,9 @@ impl Config {
         let handing_over = !temp_profile && profile::in_use(&profile_dir);
         let mock_keychain = temp_profile || switch(cmd, "insecure-mock-keychain").is_some();
         let no_keychain_prompt = switch(cmd, "test-only-no-keychain-prompt").is_some();
+        let no_restore = switch(cmd, "no-restore").is_some();
         let background = switch(cmd, "test-only-background").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, no_restore, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 

@@ -61,10 +61,10 @@ Bundles are signed with the "Apple Development" certificate when there is one, s
 ### 4. Session restore
 | Option | Notes |
 |---|---|
-| (a) **Chromium's own session files** | Checked 2026-12-24: a headed Morph already writes them (`Sessions/`). Chrome's startup code, which reads them back, doesn't run under CEF, but its "reopen closed window" command might. Keeps back/forward history. |
-| (b) Morph saves the open tabs' URLs and reopens them | Small and testable. Loses back/forward history. |
+| (a) **Chromium's own session files** | Checked 2026-12-24: a headed Morph already writes them (`Sessions/`). Chrome's startup code, which reads them back, doesn't run under CEF. Its "reopen closed tab" command does (tried), but it brings tabs back out of order, reopens ones closed on purpose, and has nothing after a crash. |
+| (b) **Morph saves the open tabs' URLs and reopens them** | Small and testable. Loses back/forward history. |
 
-**Choice: (a) if the command works at startup, else (b).** Either way only `http` and `https` pages come back: with (a) other tabs are closed after the restore; with (b) they're never saved, and the file is 0600 inside the profile.
+**Choice: (b).** Only `http` and `https` pages are saved, never private windows, in a 0600 file inside the profile. If Morph dies while bringing tabs back, the next launch asks before trying again, so one bad page can't lock the person out. `--no-restore` leaves the tabs alone, saved for next time. The list always includes tabs that are still loading, so a slow page or a crash can't drop one. Several windows come back as one.
 
 ### 5. Import
 | Option | Notes |

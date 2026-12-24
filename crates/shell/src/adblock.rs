@@ -188,14 +188,16 @@ wrap_request_handler! {
         /// the site's cookies (tracking design A1, decision 2).
         fn on_before_browse(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             user_gesture: ::std::os::raw::c_int,
             _is_redirect: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
+            // A private window forgets every cookie anyway, so nothing to keep.
+            let private = browser.is_some_and(|b| crate::app::private(b));
             if let (Some(f), Some(r)) = (frame, request) {
-                if f.is_main() != 0 {
+                if f.is_main() != 0 && !private {
                     let from = CefString::from(&f.url()).to_string();
                     crate::cookies::on_navigate(r, user_gesture != 0, &from);
                 }

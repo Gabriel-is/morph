@@ -13,7 +13,8 @@ const MARK = 'MORPH_OPENED_AS_APP';
 
 function tempDir(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'morph-app-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  // Not t.after: that would run before Morph is closed, which then writes it again.
+  process.on('exit', () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   return dir;
 }
 const discovery = (morph) => JSON.parse(readFileSync(join(RUNTIME_DIR, `${morph.proc.pid}.json`), 'utf8'));
