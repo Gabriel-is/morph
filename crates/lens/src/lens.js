@@ -2,7 +2,7 @@
 // call or patch it; a lens itself is only data (docs/design/lenses.md).
 // `refs` are the elements for changes that named a snapshot ref.
 (payload, ...refs) => {
-  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false, planted: new Set(), calls: [], kept: null });
+  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false, planted: new Set(), calls: [], kept: null, theirs: new Set(), marked: new Set() });
   const MAX = 1000;
   // Things a person acts on. A lens must not change what one says it does.
   const CONTROL = 'a, area, button, input, select, textarea, option, optgroup, label, legend, summary, output, meter, progress, [contenteditable]:not([contenteditable="false"]), '
@@ -21,7 +21,7 @@
   const report = (counts = {}) => {
     const says = (globalThis.__morphSays ??= { n: 0 });
     says.n++;
-    says.last = { site: location.host, on: state.active, kept: !!state.saved, again: !!state.shelved, ...counts };
+    says.last = { site: location.host, on: state.active, kept: !!state.fromFile, again: !!state.shelved, ...counts };
     says.wake?.();
   };
 
@@ -202,6 +202,7 @@
     // "Show original" can be taken back, unless a change belonged to a ref.
     const calls = state.calls;
     state.shelved = payload.shelve && had && !calls.some((c) => c.changes.some((o) => o.ref)) ? calls : null;
+    state.fromFile &&= !!state.shelved; // what comes next is another lens
     state.active = false;
     state.kept?.stop();
     state.kept = null;
@@ -343,10 +344,13 @@
   const hide = (els, o) => {
     const names = labels();
     if (els.some((el) => inControl(flatParent(el)) || names.some((n) => n.contains(el)))) fail(`${describe(o)} would change what a link, button or form field says; hide the whole control instead`);
+    // An element can be hidden by an agent (`theirs`), a kept lens (`marked`)
+    // or both, and shows again when neither wants it hidden.
     for (const el of els) {
-      if (el.hasAttribute(HIDE)) continue;
+      if (state.theirs.has(el)) continue;
+      state.theirs.add(el);
       el.setAttribute(HIDE, '');
-      state.undo.push(() => { el.removeAttribute(HIDE); return el.isConnected; });
+      state.undo.push(() => { state.theirs.delete(el); if (!state.marked.has(el)) el.removeAttribute(HIDE); return el.isConnected; });
     }
   };
 
@@ -454,16 +458,19 @@
 
     // Each change can touch this many elements in all, so a page that undoes
     // one by making new elements can't keep Morph busy forever.
-    const steps = calls.map((c) => (c.changes ?? []).map((o) => ({ o, done: new WeakSet(), marked: new Set(), late: new Set(), left: 5000 })));
+    const steps = calls.map((c) => (c.changes ?? []).map((o) => ({ o, done: new WeakSet(), want: new Set(), late: new Set(), left: 5000 })));
     const all = steps.flat();
     const contains = all.some((c) => c.o.contains);
     let ready = false, stopped = false, queued = false, blank = new Set(), unblank = false, added = new Set();
     const attempt = (f) => { try { return f(); } catch { return []; } }; // one change that doesn't fit this page mustn't stop the rest
 
-    const hideNow = (c, names) => {
-      const want = new Set(matches(c.o, { limit: Infinity }).filter((el) => !inControl(flatParent(el)) && !names.some((n) => n.contains(el))));
-      for (const el of c.marked) if (!want.has(el)) { el.removeAttribute(HIDE); c.marked.delete(el); }
-      for (const el of want) if (!el.hasAttribute(HIDE)) { el.setAttribute(HIDE, ''); c.marked.add(el); } // else an agent hid it: leave that alone
+    const toHide = (c, names) => new Set(matches(c.o, { limit: Infinity }).filter((el) => !inControl(flatParent(el)) && !names.some((n) => n.contains(el))));
+    // All the hides together, since several can want the same element.
+    const settleHides = () => {
+      const want = new Set(all.flatMap((c) => [...c.want]));
+      for (const el of state.marked) if (!want.has(el) && !state.theirs.has(el)) el.removeAttribute(HIDE);
+      for (const el of want) if (!el.hasAttribute(HIDE)) el.setAttribute(HIDE, '');
+      state.marked = want;
     };
     const pass = (fresh) => {
       for (const changes of steps) {
@@ -471,12 +478,15 @@
         // Resolve first, as when it was made: hiding waits for the same reason.
         const work = !ready ? [] : changes.filter((c) => c.o.do !== 'hide' && c.left > 0)
           .map((c) => [c, attempt(() => {
-            const els = matches(c.o, { fresh: fresh && ((el) => c.late.has(el) || fresh(c.o)(el)) }).filter((el) => !c.done.has(el));
+            const outer = c.o.closest ? parsed(c.o.closest) : null;
+            const waiting = (el) => c.late.has(outer ? el.closest(outer) : el);
+            const els = matches(c.o, { fresh: fresh && ((el) => waiting(el) || fresh(c.o)(el)) }).filter((el) => !c.done.has(el));
             // Nowhere to move them yet: a later pass may find the target.
             c.late = new Set(c.o.do === 'move' && els.length && !find(c.o.target).length ? els : []);
             return c.late.size ? [] : els;
           })]).filter(([, els]) => els.length);
-        for (const c of changes) if (c.o.do === 'hide') attempt(() => hideNow(c, names));
+        for (const c of changes) if (c.o.do === 'hide') attempt(() => { c.want = toHide(c, names); });
+        settleHides();
         if (work.length) attempt(() => watching(() => {
           for (const [c, els] of work) {
             for (const el of els) c.done.add(el);
@@ -550,12 +560,14 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', finish, { once: true }); else finish();
     // Sites change, and then a kept lens stops fitting: say how much of it
     // found something, once the page has had time to build itself.
+    // Not with an agent's changes on top: those aren't in the file.
+    const asSaved = state.fromFile && calls.length === state.saved;
     const count = () => {
-      if (stopped) return;
+      if (stopped || !asSaved) return;
       const styles = (list) => [...list].flatMap((r) => (r instanceof CSSStyleRule ? [r] : styles(r.cssRules ?? [])));
       const css = state.sheets.slice(1, 1 + calls.filter((c) => c.css).length);
       const total = css.reduce((n, s) => n + styles(s.cssRules).length, all.length);
-      const idle = css.reduce((n, s) => n + checkSheet(s.cssRules).length, all.filter((c) => !c.marked.size && c.left === 5000).length);
+      const idle = css.reduce((n, s) => n + checkSheet(s.cssRules).length, all.filter((c) => !c.want.size && c.left === 5000).length);
       report({ total, matched: Math.max(0, total - idle) });
     };
     const loaded = () => { onTop(); setTimeout(count, 1000); };
@@ -568,12 +580,17 @@
         stopped = true;
         watch.disconnect();
         showBlank();
-        for (const c of all) for (const el of c.marked) el.removeAttribute(HIDE);
+        for (const c of all) c.want = new Set();
+        settleHides();
       },
     };
   };
   if (payload.kept) {
-    if (!state.active && !state.saved && document instanceof HTMLDocument && /html/.test(document.contentType)) { state.saved = true; keep(payload.kept); }
+    if (!state.active && !state.saved && document instanceof HTMLDocument && /html/.test(document.contentType)) {
+      state.saved = payload.kept.length;
+      state.fromFile = true;
+      keep(payload.kept);
+    }
     return;
   }
   // The person wants it back after "Show original".
@@ -612,7 +629,7 @@
     if (sheet) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; state.sheets.push(sheet); }
     state.active ||= !!(rules || changed);
     if (rules || changed) state.calls.push({ css: payload.css ?? null, changes: payload.changes.map(({ refIndex, ...o }) => o) });
-    if (state.active) { state.shelved = null; report(); }
+    if (state.active) { state.shelved = null; state.fromFile &&= state.calls.length > 1; report(); }
     clearIfUnused();
     // Text that was readable and now isn't. Under 3 is hard for anyone; text
     // that was already faint doesn't count unless it got clearly worse.

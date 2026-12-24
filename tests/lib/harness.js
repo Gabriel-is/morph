@@ -18,7 +18,14 @@ import { tmpdir } from 'node:os';
 import { join, dirname, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+/** Name a step that stalls. One test once waited 10 minutes for something that
+ * never came (2026-12-24, 1 run in about 100), with nothing to say what. */
+function named(step, promise) {
+  const t = setTimeout(() => console.warn(`morph-tests: still waiting after 60 s: ${step}`), 60000);
+  return Promise.resolve(promise).finally(() => clearTimeout(t));
+}
+
+export const ROOT =join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const FIXTURES = join(ROOT, 'tests', 'fixtures');
 
 // Morph's runtime dir (discovery files) for this test run, so tests never
@@ -115,13 +122,13 @@ export async function serveFixtures({ tls = false } = {}) {
   // `other(p)`: the same server as a different site (localhost), for
   // first- vs third-party tests without DNS.
   const other = (p) => `http${tls ? 's' : ''}://localhost:${port}/${p}`;
-  return { base, port, posts, requests, url: (p) => `${base}/${p}`, other, close: () => new Promise((r) => {
+  return { base, port, posts, requests, url: (p) => `${base}/${p}`, other, close: () => named('fixture server to close', new Promise((r) => {
     // End keep-alive sockets too. Chromium's helpers can hold them open after
     // Morph exits, and server.close() alone waits for every one of them: on
     // the CI runner that added 60-600 s to each test that loaded pages.
     server.close(r);
     server.closeAllConnections();
-  }) };
+  })) };
 }
 
 /** Launch Morph off-screen and wait until its CDP hub is serving.
@@ -178,7 +185,7 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
       const exited = new Promise((r) => proc.once('exit', r));
       proc.kill('SIGTERM');
       const t = setTimeout(() => { forced = true; proc.kill('SIGKILL'); }, 15000); // > Morph's own 10 s shutdown deadline
-      await exited;
+      await named(`Morph (pid ${proc.pid}) to exit`, exited);
       clearTimeout(t);
     }
     // Helpers may still be flushing the profile for a moment after exit.
@@ -206,15 +213,15 @@ export async function connectBridge(morph) {
     stderr: 'pipe',
   });
   const client = new Client({ name: 'morph-tests', version: '0.0.0' });
-  await client.connect(transport);
+  await named('the bridge to connect', client.connect(transport));
   /** Call a tool and return its parsed JSON result (throws on tool error). */
   const tool = async (name, args = {}) => {
-    const r = await client.callTool({ name, arguments: args });
+    const r = await named(`the tool ${name}`, client.callTool({ name, arguments: args }));
     const text = r.content?.[0]?.text ?? '';
     if (r.isError) throw new Error(`${name} failed: ${text}`);
     return r.structuredContent ?? JSON.parse(text);
   };
-  return { client, tool, close: () => client.close() };
+  return { client, tool, close: () => named('the bridge to close', client.close()) };
 }
 
 /** Start morph-mcp with arbitrary args (discovery, --instance, --launch). */

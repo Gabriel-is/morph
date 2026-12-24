@@ -265,9 +265,8 @@ pub fn kept_changed(site: &str, kept: bool) {
     for m in MARKS.lock().unwrap().values_mut().filter(|m| m.site == site && (m.on || m.again)) {
         m.kept = kept;
     }
-    if !kept {
-        FIT.lock().unwrap().remove(site);
-    }
+    // How the old one fitted says nothing about a new one.
+    FIT.lock().unwrap().remove(site);
 }
 
 pub fn fit(site: &str) -> Option<(u64, u64)> {
