@@ -90,6 +90,7 @@ test('a lens cannot change what a control says or does, and a refusal changes no
   for (const [args, why] of [
     [{ changes: [first, { do: 'text', selector: 'form button', text: 'Cancel' }] }, /what a link, button or form field says/],
     [{ changes: [first, { do: 'text', selector: '#links', text: 'x' }] }, /what a link, button or form field says/],
+    [{ changes: [first, { do: 'text', selector: '#player', text: 'x' }] }, /has a frame or player inside/],
     [{ changes: [first, { do: 'text', selector: 'label', text: 'x' }] }, /what a link, button or form field says/],
     [{ changes: [first, { do: 'move', selector: 'input[name=pw]', to: 'end', target: 'body' }] }, /into or out of a link, button or form field/],
     [{ changes: [first, { do: 'move', selector: 'form button', to: 'end', target: 'body' }] }, /into or out of a form/],
@@ -174,6 +175,7 @@ test('a call that is refused, or matches nothing, does not count as a remix', as
   assert.match((await mcp.tool('remove_lens')).digest, /this page isn't remixed/);
   await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '.nope' }] });
   assert.equal((await mcp.tool('snapshot')).remixed, false);
+  assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0, 'nor after matching nothing');
 });
 
 test('a lens loads nothing, and the clicks after it still work', async (t) => {

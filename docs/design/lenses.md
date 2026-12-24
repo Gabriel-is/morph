@@ -65,3 +65,4 @@ L1 and L2 already make it nicer than the spike to play with; L3 is what makes it
 2. **Only the person keeps a lens,** by a click in the window. An agent may suggest it.
 3. **Signed-in pages are allowed.**
 4. **L1 and L2 come before the per-site tracking exception** (H4).
+5. **Private fields and embedded frames may blink out for a moment while a screenshot is taken** (2026-12-24).

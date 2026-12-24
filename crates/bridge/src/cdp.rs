@@ -296,3 +296,16 @@ fn peer_pid(stream: &tokio::net::UnixStream) -> Result<i32> {
     }
     Ok(pid)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::reply_id;
+
+    #[test]
+    fn finds_the_id_of_a_reply_that_does_not_parse() {
+        assert_eq!(reply_id("{\"id\":42,\"result\":{\"a\":[[["), Some(42));
+        assert_eq!(reply_id("{\"method\":\"x\",\"id\":1}"), None);
+        assert_eq!(reply_id("{\"id\":7"), None);
+        assert_eq!(reply_id("{\"id\":-1,"), None);
+    }
+}
