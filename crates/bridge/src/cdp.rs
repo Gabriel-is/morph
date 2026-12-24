@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -24,7 +24,58 @@ pub struct Event {
     pub session_id: Option<String>,
 }
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
+/// Calls waiting for their reply, and the pages that can't give one.
+#[derive(Default)]
+struct Waiting {
+    calls: HashMap<u64, Call>,
+    /// Sessions whose page crashed. Chromium holds their calls until the page
+    /// is loaded again, so without this each one waits out `CALL_TIMEOUT`.
+    crashed: HashSet<String>,
+}
+
+struct Call {
+    reply: oneshot::Sender<Result<Value>>,
+    session: Option<String>,
+    /// Works on a crashed page: it's what brings one back.
+    revives: bool,
+}
+
+type Pending = Arc<Mutex<Waiting>>;
+
+fn crashed() -> anyhow::Error {
+    anyhow!("the page crashed; use navigate to load it again")
+}
+
+/// The answer to a dialog, and how to tell the agent. Not the page's words:
+/// this is Morph speaking.
+fn answer(kind: &str) -> (bool, &'static str) {
+    match kind {
+        "alert" => (true, "the page showed an alert; Morph closed it"),
+        "beforeunload" => (true, "the page asked whether to leave it; Morph answered yes"),
+        "prompt" => (false, "the page asked for text in a prompt; Morph cancelled it"),
+        _ => (false, "the page asked for confirmation; Morph answered no, so what it was about probably didn't happen"),
+    }
+}
+
+impl Waiting {
+    /// Keep track of which pages have crashed, failing the calls one leaves behind.
+    fn note(&mut self, method: &str, session: &str) {
+        match method {
+            "Inspector.targetCrashed" => {
+                self.crashed.insert(session.to_string());
+                let dead = |c: &Call| c.session.as_deref() == Some(session) && !c.revives;
+                let ids: Vec<u64> = self.calls.iter().filter(|(_, c)| dead(c)).map(|(id, _)| *id).collect();
+                for call in ids.iter().filter_map(|id| self.calls.remove(id)) {
+                    let _ = call.reply.send(Err(crashed()));
+                }
+            }
+            "Inspector.targetReloadedAfterCrash" => {
+                self.crashed.remove(session);
+            }
+            _ => {}
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Cdp {
@@ -32,7 +83,11 @@ pub struct Cdp {
     pending: Pending,
     next_id: Arc<AtomicU64>,
     events: broadcast::Sender<Event>,
+    dialogs: Dialogs,
 }
+
+/// Dialogs answered for the agent and not yet told to it.
+type Dialogs = Arc<std::sync::Mutex<Vec<String>>>;
 
 /// Resolve the browser WebSocket URL from an `http://host:port` endpoint.
 pub async fn browser_ws_url(endpoint: &str) -> Result<String> {
@@ -95,40 +150,44 @@ impl Cdp {
         let (out, out_rx) = mpsc::unbounded_channel::<String>();
         let (in_tx, in_rx) = mpsc::unbounded_channel::<String>();
         connect_unix(instance, out_rx, in_tx).await?;
-        Ok(Self::start(out, in_rx))
+        Ok(Self::start(out, in_rx, instance.surface == "offscreen"))
     }
 
     pub async fn connect(endpoint: &str) -> Result<Self> {
         let (out, out_rx) = mpsc::unbounded_channel::<String>();
         let (in_tx, in_rx) = mpsc::unbounded_channel::<String>();
         if let Some(path) = endpoint.strip_prefix("unix:") {
-            connect_unix(&crate::instances::for_socket(path)?, out_rx, in_tx).await?;
-        } else {
-            connect_ws(endpoint, out_rx, in_tx).await?;
+            return Self::connect_instance(&crate::instances::for_socket(path)?).await;
         }
-        Ok(Self::start(out, in_rx))
+        connect_ws(endpoint, out_rx, in_tx).await?;
+        Ok(Self::start(out, in_rx, false))
     }
 
-    /// Shared dispatcher: replies by id, events to subscribers.
-    fn start(out: mpsc::UnboundedSender<String>, mut in_rx: mpsc::UnboundedReceiver<String>) -> Self {
+    /// Shared dispatcher: replies by id, events to subscribers. `offscreen`:
+    /// nobody sees the page's dialogs, so answer them here; until then the
+    /// page, and every call to it, waits.
+    fn start(out: mpsc::UnboundedSender<String>, mut in_rx: mpsc::UnboundedReceiver<String>, offscreen: bool) -> Self {
         let pending: Pending = Arc::default();
         let (events, _) = broadcast::channel(1024);
 
         let reader_pending = pending.clone();
         let reader_events = events.clone();
+        let next_id = Arc::new(AtomicU64::new(1));
+        let dialogs = Dialogs::default();
+        let (reader_out, reader_ids, reader_dialogs) = (out.clone(), next_id.clone(), dialogs.clone());
         tokio::spawn(async move {
             while let Some(text) = in_rx.recv().await {
                 let Ok(v) = serde_json::from_str::<Value>(&text) else {
                     // Fail the call it answers, rather than let it time out.
                     if let Some(id) = reply_id(&text) {
-                        if let Some(tx) = reader_pending.lock().await.remove(&id) {
-                            let _ = tx.send(Err(anyhow!("Chromium's reply couldn't be read (nested too deeply?)")));
+                        if let Some(call) = reader_pending.lock().await.calls.remove(&id) {
+                            let _ = call.reply.send(Err(anyhow!("Chromium's reply couldn't be read (nested too deeply?)")));
                         }
                     }
                     continue;
                 };
                 if let Some(id) = v.get("id").and_then(Value::as_u64) {
-                    if let Some(tx) = reader_pending.lock().await.remove(&id) {
+                    if let Some(call) = reader_pending.lock().await.calls.remove(&id) {
                         let res = match v.get("error") {
                             Some(e) => Err(anyhow!(
                                 "CDP error: {}",
@@ -136,9 +195,19 @@ impl Cdp {
                             )),
                             None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
                         };
-                        let _ = tx.send(res);
+                        let _ = call.reply.send(res);
                     }
                 } else if let Some(method) = v.get("method").and_then(Value::as_str) {
+                    if let Some(session) = v.get("sessionId").and_then(Value::as_str) {
+                        reader_pending.lock().await.note(method, session);
+                        if offscreen && method == "Page.javascriptDialogOpening" {
+                            let (accept, told) = answer(v["params"]["type"].as_str().unwrap_or_default());
+                            let id = reader_ids.fetch_add(1, Ordering::Relaxed);
+                            let msg = json!({ "id": id, "method": "Page.handleJavaScriptDialog", "params": { "accept": accept }, "sessionId": session });
+                            let _ = reader_out.send(msg.to_string());
+                            reader_dialogs.lock().unwrap().push(told.to_string());
+                        }
+                    }
                     let _ = reader_events.send(Event {
                         method: method.to_string(),
                         params: v.get("params").cloned().unwrap_or(Value::Null),
@@ -149,19 +218,28 @@ impl Cdp {
                     // connected): fail everything instead of hanging.
                     let msg = e.get("message").and_then(Value::as_str).unwrap_or("refused").to_string();
                     eprintln!("morph-mcp: Morph refused the connection: {msg}");
-                    for (_, tx) in reader_pending.lock().await.drain() {
-                        let _ = tx.send(Err(anyhow!("Morph refused the connection: {msg}")));
+                    for (_, call) in reader_pending.lock().await.calls.drain() {
+                        let _ = call.reply.send(Err(anyhow!("Morph refused the connection: {msg}")));
                     }
                     break;
                 }
             }
             // Connection gone: fail everything still waiting.
-            for (_, tx) in reader_pending.lock().await.drain() {
-                let _ = tx.send(Err(anyhow!("CDP connection closed")));
+            for (_, call) in reader_pending.lock().await.calls.drain() {
+                let _ = call.reply.send(Err(anyhow!("CDP connection closed")));
             }
         });
 
-        Self { out, pending, next_id: Arc::new(AtomicU64::new(1)), events }
+        Self { out, pending, next_id, events, dialogs }
+    }
+
+    /// What dialogs were answered since the last time this was asked.
+    pub fn take_dialogs(&self) -> Vec<String> {
+        std::mem::take(&mut self.dialogs.lock().unwrap())
+    }
+
+    pub async fn has_crashed(&self, session: &str) -> bool {
+        self.pending.lock().await.crashed.contains(session)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -176,16 +254,28 @@ impl Cdp {
             msg["sessionId"] = json!(s);
         }
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
+        let revives = method == "Page.navigate";
+        {
+            let mut waiting = self.pending.lock().await;
+            if !revives && session.is_some_and(|s| waiting.crashed.contains(s)) {
+                // Chromium keeps an enable and applies it to the page that
+                // replaces this one; nothing else is worth leaving behind.
+                if method.ends_with(".enable") {
+                    let _ = self.out.send(msg.to_string());
+                }
+                return Err(crashed());
+            }
+            waiting.calls.insert(id, Call { reply: tx, session: session.map(str::to_string), revives });
+        }
         if self.out.send(msg.to_string()).is_err() {
-            self.pending.lock().await.remove(&id);
+            self.pending.lock().await.calls.remove(&id);
             bail!("CDP connection closed");
         }
         match tokio::time::timeout(CALL_TIMEOUT, rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => bail!("CDP connection closed"),
             Err(_) => {
-                self.pending.lock().await.remove(&id);
+                self.pending.lock().await.calls.remove(&id);
                 bail!("CDP call {method} timed out")
             }
         }
@@ -299,7 +389,7 @@ fn peer_pid(stream: &tokio::net::UnixStream) -> Result<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::reply_id;
+    use super::*;
 
     #[test]
     fn finds_the_id_of_a_reply_that_does_not_parse() {
@@ -307,5 +397,23 @@ mod tests {
         assert_eq!(reply_id("{\"method\":\"x\",\"id\":1}"), None);
         assert_eq!(reply_id("{\"id\":7"), None);
         assert_eq!(reply_id("{\"id\":-1,"), None);
+    }
+
+    #[test]
+    fn a_crash_fails_only_that_pages_calls() {
+        let mut w = Waiting::default();
+        let mut call = |id, session: Option<&str>, revives| {
+            let (reply, rx) = oneshot::channel();
+            w.calls.insert(id, Call { reply, session: session.map(str::to_string), revives });
+            rx
+        };
+        let mut dead = call(1, Some("A"), false);
+        let _others = [call(2, Some("A"), true), call(3, Some("B"), false), call(4, None, false)];
+        w.note("Inspector.targetCrashed", "A");
+        assert!(dead.try_recv().unwrap().unwrap_err().to_string().contains("crashed"));
+        assert!(!w.calls.contains_key(&1) && w.calls.len() == 3);
+        assert!(w.crashed.contains("A") && !w.crashed.contains("B"));
+        w.note("Inspector.targetReloadedAfterCrash", "A");
+        assert!(w.crashed.is_empty());
     }
 }

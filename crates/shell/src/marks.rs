@@ -179,7 +179,12 @@ wrap_dev_tools_message_observer! {
     impl DevToolsMessageObserver {
         fn on_dev_tools_event(&self, browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
             let (Some(browser), Some(method)) = (browser, method) else { return };
-            if method.to_string() != "Page.frameNavigated" {
+            let method = method.to_string();
+            if method == "Page.javascriptDialogOpening" {
+                let kind = serde_json::from_slice::<Value>(params.unwrap_or_default()).unwrap_or_default();
+                return dialog(browser, kind["type"].as_str().unwrap_or_default());
+            }
+            if method != "Page.frameNavigated" {
                 return;
             }
             let Ok(params) = serde_json::from_slice::<Value>(params.unwrap_or_default()) else { return };
@@ -228,6 +233,26 @@ wrap_dev_tools_message_observer! {
             }
         }
     }
+}
+
+/// Off-screen there's nobody to show a dialog to, and Chromium leaves it to
+/// DevTools, where `watch` makes us a listener: unanswered, it holds the page
+/// for good. A client that listens to the page itself decides. Otherwise it's
+/// OK for an alert, leave for "leave this page?", and no to everything else.
+fn dialog(browser: &Browser, kind: &str) {
+    if !crate::cdp_socket::offscreen() {
+        return; // the person answers
+    }
+    let accept = matches!(kind, "alert" | "beforeunload");
+    let b = browser.clone();
+    target_id(browser, move |id| {
+        if id.is_some_and(|id| crate::cdp_socket::answers_dialogs(&id)) {
+            return;
+        }
+        if let Some(host) = b.host() {
+            send(&host, "Page.handleJavaScriptDialog", json!({ "accept": accept }));
+        }
+    });
 }
 
 fn read(v: &Value, context: i64, current: impl Fn(&str) -> bool) -> Mark {

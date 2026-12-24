@@ -100,6 +100,9 @@ wrap_browser_process_handler! {
 
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
+            if self.config.surface == Surface::Offscreen {
+                no_print_dialog();
+            }
             let mut client = client(None);
             crate::tabs::configure(&self.config);
             assert!(crate::surface::create_browser(&self.config, &mut client), "failed to create browser");
@@ -122,6 +125,20 @@ wrap_browser_process_handler! {
         fn default_request_context_handler(&self) -> Option<RequestContextHandler> {
             Some(crate::adblock::WorkerRequestHandler::new())
         }
+    }
+}
+
+/// Off-screen, the print dialog has no window to open in: `window.print()`
+/// waited for it forever, and the page with it. With printing off it returns
+/// at once. Saving a page as a PDF over DevTools is separate and still works.
+fn no_print_dialog() {
+    let mut why = CefString::from(""); // CEF refuses the call without it
+    let set = value_create().zip(request_context_get_global_context()).is_some_and(|(mut off, context)| {
+        off.set_bool(0);
+        context.set_preference(Some(&CefString::from("printing.enabled")), Some(&mut off), Some(&mut why)) != 0
+    });
+    if !set {
+        log!("morph: WARNING: could not turn the print dialog off ({why}); a page that prints will hang");
     }
 }
 
@@ -241,6 +258,12 @@ wrap_life_span_handler! {
                     f(b);
                 }
                 crate::surface::opened(b);
+                // Too late for `close_all_browsers`, which would wait for it.
+                if closing() {
+                    if let Some(host) = b.host() {
+                        host.close_browser(1);
+                    }
+                }
                 if first {
                     crate::cookies::start();
                 }

@@ -65,8 +65,14 @@ async fn handle(browser: &Browser, line: &str) -> Option<Value> {
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match tools::call(browser, name, &args).await {
-                Ok(out) => {
+            let called = tools::call(browser, name, &args).await;
+            let dialogs = browser.cdp.take_dialogs();
+            match called {
+                Ok(mut out) => {
+                    if !dialogs.is_empty() {
+                        out.text = format!("{}\n{}", dialogs.join("\n"), out.text);
+                        out.structured["dialogs"] = json!(dialogs);
+                    }
                     let mut content = vec![json!({ "type": "text", "text": out.text })];
                     content.extend(out.image.map(|i| json!({ "type": "image", "data": i, "mimeType": "image/jpeg" })));
                     json!({ "content": content, "structuredContent": out.structured, "isError": false })

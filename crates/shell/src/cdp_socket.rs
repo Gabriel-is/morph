@@ -62,6 +62,10 @@ struct Hub {
     /// CDP sessionId -> owning client. Kept until the session has ended, even
     /// if its client left first: its last events are nobody else's.
     sessions: HashMap<String, u64>,
+    /// CDP sessionId -> the target it's attached to.
+    targets: HashMap<String, String>,
+    /// Sessions with `Page` events on: their clients hear of dialogs.
+    listening: std::collections::HashSet<String>,
     /// The client that turned on browser-level `Target.setAutoAttach`.
     /// Chromium keeps one auto-attach state for our single DevTools channel,
     /// so it is shared; sessions it creates belong to this client.
@@ -132,7 +136,28 @@ pub fn own_tabs() {
     OWN_TABS.store(true, Ordering::Relaxed);
 }
 
+pub fn offscreen() -> bool {
+    OWN_TABS.load(Ordering::Relaxed)
+}
+
+/// Is a client listening for this page's dialogs? Then it answers them.
+pub fn answers_dialogs(target: &str) -> bool {
+    with_hub(|h| h.answers_dialogs(target))
+}
+
 impl Hub {
+    fn answers_dialogs(&self, target: &str) -> bool {
+        self.listening.iter().any(|s| {
+            self.targets.get(s).is_some_and(|t| t == target) && self.sessions.get(s).is_some_and(|c| self.clients.contains_key(c))
+        })
+    }
+
+    fn ended(&mut self, session: &str) {
+        self.sessions.remove(session);
+        self.targets.remove(session);
+        self.listening.remove(session);
+    }
+
     /// A message of the hub's own, whose reply comes to `answered`.
     fn ask(&mut self, why: Asked, mut msg: Value) -> Value {
         let id = next_id();
@@ -240,7 +265,7 @@ impl Hub {
             }
             Asked::Detach(session) => {
                 // Its event, if it had one, came first.
-                self.sessions.remove(&session);
+                self.ended(&session);
                 self.own.remove(&session);
                 return vec![];
             }
@@ -462,6 +487,18 @@ pub fn from_client(client: u64, line: &str) {
         msg["id"] = Value::from(next_id());
     }
     with_hub(|h| {
+        if let Some(s) = msg["sessionId"].as_str().filter(|s| h.sessions.get(*s) == Some(&client)) {
+            match msg["method"].as_str() {
+                Some("Page.enable") => {
+                    h.listening.insert(s.to_string());
+                }
+                Some("Page.disable") => {
+                    h.listening.remove(s);
+                }
+                _ => {}
+            }
+            h.pending.insert(msg["id"].as_u64().unwrap_or_default(), Asker { client, id, attaching });
+        }
         // Without an id its reply can't be matched, so neither can its session.
         if let Some(id) = own_id {
             let attach = msg["method"] == "Target.attachToTarget" && msg.get("sessionId").is_none();
@@ -540,6 +577,8 @@ fn to_clients(raw: &[u8]) {
             // auto-attach on. An explicit attachToTarget's reply, which comes
             // after this event, overrides that.
             if let Some(child) = msg["params"]["sessionId"].as_str() {
+                let target = msg["params"]["targetInfo"]["targetId"].as_str().unwrap_or_default();
+                h.targets.insert(child.to_string(), target.to_string());
                 let owner = match session.as_deref() {
                     Some(parent) => h.sessions.get(parent).copied(),
                     None => h.auto_attach,
@@ -559,7 +598,7 @@ fn to_clients(raw: &[u8]) {
             }
             if msg["method"] == "Target.detachedFromTarget" {
                 if let Some(gone) = msg["params"]["sessionId"].as_str() {
-                    h.sessions.remove(gone);
+                    h.ended(gone);
                 }
             }
             return;
@@ -578,7 +617,7 @@ fn to_clients(raw: &[u8]) {
         }
         if msg["method"] == "Target.detachedFromTarget" {
             if let Some(gone) = msg["params"]["sessionId"].as_str() {
-                h.sessions.remove(gone);
+                h.ended(gone);
             }
         }
     });

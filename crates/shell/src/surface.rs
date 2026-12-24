@@ -26,11 +26,13 @@ pub fn create_browser(config: &Config, client: &mut Client) -> bool {
     // The global context (same profile, cookies and cache) with our handler
     // attached: worker requests belong to no browser, so CEF asks a context
     // sharing their storage. Without this, trackers get through from workers.
-    let mut context = request_context_cef_create_context_shared(
+    let Some(mut context) = request_context_cef_create_context_shared(
         request_context_get_global_context().as_mut(),
         Some(&mut crate::adblock::WorkerRequestHandler::new()),
-    )
-    .expect("failed to create the request context");
+    ) else {
+        log!("morph: CEF would not make a request context");
+        return false;
+    };
     browser_host_create_browser(
         Some(&window_info),
         Some(client),
