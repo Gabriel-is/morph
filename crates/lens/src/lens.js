@@ -16,6 +16,15 @@
   // Would something put in here be drawn inside a control?
   const slotsIntoControl = (el) => [...(el.shadowRoot?.querySelectorAll('slot') ?? [])].some(inControl);
 
+  // Tells the window (crates/shell/src/lenses.rs) what to say about this page.
+  // It waits in this script world for the next thing to be said.
+  const report = (counts = {}) => {
+    const says = (globalThis.__morphSays ??= { n: 0 });
+    says.n++;
+    says.last = { site: location.host, on: state.active, kept: !!state.saved, again: !!state.shelved, ...counts };
+    says.wake?.();
+  };
+
   // Asked of the page, not remembered: Back can bring a remixed page back.
   if (payload.active) return state.active;
   // What made this page look like this, for keeping it.
@@ -190,6 +199,9 @@
 
   if (payload.remove) {
     const had = state.active;
+    // "Show original" can be taken back, unless a change belonged to a ref.
+    const calls = state.calls;
+    state.shelved = payload.shelve && had && !calls.some((c) => c.changes.some((o) => o.ref)) ? calls : null;
     state.active = false;
     state.kept?.stop();
     state.kept = null;
@@ -198,6 +210,7 @@
     state.sheets.length = 0;
     state.planted.clear();
     state.flood = false;
+    report();
     return { had, lost: undoTo(0) };
   }
 
@@ -441,7 +454,7 @@
 
     // Each change can touch this many elements in all, so a page that undoes
     // one by making new elements can't keep Morph busy forever.
-    const steps = calls.map((c) => (c.changes ?? []).map((o) => ({ o, done: new WeakSet(), marked: new Set(), left: 5000 })));
+    const steps = calls.map((c) => (c.changes ?? []).map((o) => ({ o, done: new WeakSet(), marked: new Set(), late: new Set(), left: 5000 })));
     const all = steps.flat();
     const contains = all.some((c) => c.o.contains);
     let ready = false, stopped = false, queued = false, blank = new Set(), unblank = false, added = new Set();
@@ -450,21 +463,31 @@
     const hideNow = (c, names) => {
       const want = new Set(matches(c.o, { limit: Infinity }).filter((el) => !inControl(flatParent(el)) && !names.some((n) => n.contains(el))));
       for (const el of c.marked) if (!want.has(el)) { el.removeAttribute(HIDE); c.marked.delete(el); }
-      for (const el of want) { if (!el.hasAttribute(HIDE)) el.setAttribute(HIDE, ''); c.marked.add(el); }
+      for (const el of want) if (!el.hasAttribute(HIDE)) { el.setAttribute(HIDE, ''); c.marked.add(el); } // else an agent hid it: leave that alone
     };
     const pass = (fresh) => {
       for (const changes of steps) {
         const names = changes.some((c) => c.o.do === 'hide') ? labels() : [];
         // Resolve first, as when it was made: hiding waits for the same reason.
         const work = !ready ? [] : changes.filter((c) => c.o.do !== 'hide' && c.left > 0)
-          .map((c) => [c, attempt(() => matches(c.o, { fresh: fresh?.(c.o) }).filter((el) => !c.done.has(el)))]).filter(([, els]) => els.length);
+          .map((c) => [c, attempt(() => {
+            const els = matches(c.o, { fresh: fresh && ((el) => c.late.has(el) || fresh(c.o)(el)) }).filter((el) => !c.done.has(el));
+            // Nowhere to move them yet: a later pass may find the target.
+            c.late = new Set(c.o.do === 'move' && els.length && !find(c.o.target).length ? els : []);
+            return c.late.size ? [] : els;
+          })]).filter(([, els]) => els.length);
         for (const c of changes) if (c.o.do === 'hide') attempt(() => hideNow(c, names));
         if (work.length) attempt(() => watching(() => {
           for (const [c, els] of work) {
             for (const el of els) c.done.add(el);
             c.left -= els.length;
-            const mark = state.undo.length;
-            try { (c.o.do === 'move' ? move : text)(els, c.o); } catch { undoTo(mark); }
+            const act = (some) => {
+              const mark = state.undo.length;
+              try { (c.o.do === 'move' ? move : text)(some, c.o); return true; } catch { undoTo(mark); return false; }
+            };
+            // One that's refused mustn't stop the others. These two put each
+            // element first, so go backwards to keep the order.
+            if (!act(els) && els.length > 1) for (const el of /^(start|after)$/.test(c.o.to) ? [...els].reverse() : els) act([el]);
           }
         }));
       }
@@ -506,8 +529,13 @@
     };
     const watch = new MutationObserver((records) => {
       for (const r of records) { if (r.type === 'characterData') added.add(r.target); else for (const n of r.addedNodes) added.add(n); }
-      if (added.size) queue();
+      if (added.size || hides) queue();
     });
+    // What a `hide` matches also changes when things go away, or when an
+    // attribute its selector asks about does.
+    const hides = all.some((c) => c.o.do === 'hide');
+    const asked = all.filter((c) => c.o.do === 'hide').flatMap((c) => [...`${c.o.selector} ${c.o.closest ?? ''}`.matchAll(/\[\s*([\w-]+)/g)].map((m) => m[1]));
+    const attributes = hides ? { attributeFilter: ['class', 'id', ...asked] } : {};
     const showBlank = () => { for (const el of blank) el.removeAttribute(WAIT); blank = new Set(); };
     const finish = () => {
       if (stopped || ready) return;
@@ -518,9 +546,21 @@
       added = new Set();
       watch.takeRecords();
     };
-    if (all.length) watch.observe(document, { childList: true, subtree: true, characterData: contains });
+    if (all.length) watch.observe(document, { childList: true, subtree: true, characterData: contains, ...attributes });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', finish, { once: true }); else finish();
-    addEventListener('load', onTop, { once: true });
+    // Sites change, and then a kept lens stops fitting: say how much of it
+    // found something, once the page has had time to build itself.
+    const count = () => {
+      if (stopped) return;
+      const styles = (list) => [...list].flatMap((r) => (r instanceof CSSStyleRule ? [r] : styles(r.cssRules ?? [])));
+      const css = state.sheets.slice(1, 1 + calls.filter((c) => c.css).length);
+      const total = css.reduce((n, s) => n + styles(s.cssRules).length, all.length);
+      const idle = css.reduce((n, s) => n + checkSheet(s.cssRules).length, all.filter((c) => !c.marked.size && c.left === 5000).length);
+      report({ total, matched: Math.max(0, total - idle) });
+    };
+    const loaded = () => { onTop(); setTimeout(count, 1000); };
+    if (document.readyState === 'complete') loaded(); else addEventListener('load', loaded, { once: true });
+    report();
     // A page that takes this long to arrive shows its own words meanwhile.
     setTimeout(() => { if (!ready) { unblank = true; showBlank(); } }, 3000);
     state.kept = {
@@ -533,7 +573,14 @@
     };
   };
   if (payload.kept) {
-    if (!state.active && document instanceof HTMLDocument && /html/.test(document.contentType)) keep(payload.kept);
+    if (!state.active && !state.saved && document instanceof HTMLDocument && /html/.test(document.contentType)) { state.saved = true; keep(payload.kept); }
+    return;
+  }
+  // The person wants it back after "Show original".
+  if (payload.again) {
+    const calls = state.shelved;
+    state.shelved = null;
+    if (calls && !state.active) keep(calls);
     return;
   }
 
@@ -565,6 +612,7 @@
     if (sheet) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; state.sheets.push(sheet); }
     state.active ||= !!(rules || changed);
     if (rules || changed) state.calls.push({ css: payload.css ?? null, changes: payload.changes.map(({ refIndex, ...o }) => o) });
+    if (state.active) { state.shelved = null; report(); }
     clearIfUnused();
     // Text that was readable and now isn't. Under 3 is hard for anyone; text
     // that was already faint doesn't count unless it got clearly worse.

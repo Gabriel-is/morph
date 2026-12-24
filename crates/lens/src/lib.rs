@@ -96,7 +96,11 @@ fn unescape(css: &str) -> String {
     out
 }
 
-/// A lens the person keeps for one site: the calls that made it, in order.
+fn is_site(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 260 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-:[]_".contains(&b))
+}
+
+/// A lens the person keeps for one site:the calls that made it, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
     /// The page's host, with its port if it has one: `news.example`.
@@ -107,7 +111,7 @@ pub struct Kept {
 
 impl Kept {
     pub fn new(site: &str, calls: &Value) -> Result<Self> {
-        if site.is_empty() || site.len() > 260 || !site.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-:[]_".contains(&b)) {
+        if !is_site(site) {
             bail!("not a site: {site}");
         }
         let calls = calls.as_array().filter(|c| !c.is_empty() && c.len() <= MAX_CALLS).ok_or_else(|| anyhow!("a kept lens has 1 to {MAX_CALLS} calls"))?;
@@ -149,9 +153,15 @@ impl Kept {
         std::fs::rename(&tmp, &file).with_context(|| file.display().to_string())
     }
 
-    /// True if there was one.
+    /// Stop keeping it. The file stays as `<site>.json.forgotten`, so a
+    /// mistake can be undone. True if there was one.
     pub fn forget(profile: &Path, site: &str) -> bool {
-        std::fs::remove_file(Self::file(profile, site)).is_ok()
+        // `site` comes from an agent, and names a file.
+        if !is_site(site) {
+            return false;
+        }
+        let file = Self::file(profile, site);
+        std::fs::rename(&file, file.with_extension("json.forgotten")).is_ok()
     }
 
     /// Every kept lens that passes the checks, and what's wrong with the rest.
@@ -266,6 +276,8 @@ mod tests {
         assert_eq!(kept, [k]);
         assert_eq!(wrong.len(), 2, "{wrong:?}");
         assert!(Kept::forget(&dir, "[::1]:80") && !Kept::forget(&dir, "[::1]:80"));
+        assert!(std::fs::read_dir(dir.join("lenses")).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "forgotten")));
+        assert!(!Kept::forget(&dir, "../lenses/broken"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

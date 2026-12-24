@@ -152,14 +152,19 @@ pub fn from_client(client: u64, line: &str) {
         return;
     }
     let own_id = msg.get("id").cloned();
-    // Morph's own method, never sent to Chromium: keep a page remix.
-    if msg["method"] == "Morph.keepLens" {
+    // Morph's own methods (kept page remixes), never sent to Chromium.
+    if let Some(method) = msg["method"].as_str().filter(|m| m.starts_with("Morph.")) {
         let own_id = own_id.unwrap_or_default();
-        crate::lenses::ask(&msg["params"], move |answer| {
-            let reply = match answer {
+        let session = msg.get("sessionId").cloned();
+        crate::lenses::call(method, &msg["params"], move |answer| {
+            let mut reply = match answer {
                 Ok(result) => serde_json::json!({ "id": own_id, "result": result }),
                 Err(message) => serde_json::json!({ "id": own_id, "error": { "code": -32000, "message": message } }),
             };
+            // Clients match replies by session too.
+            if let Some(s) = session {
+                reply["sessionId"] = s;
+            }
             with_hub(|h| h.clients.get(&client).map(|c| c.tx.send(reply.to_string())));
         });
         return;

@@ -173,6 +173,9 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             let id = browser.map(|b| b.identifier());
+            if let Some(id) = id {
+                crate::marks::forget(id);
+            }
             let empty = BROWSERS.with(|v| {
                 let mut v = v.borrow_mut();
                 v.retain(|b| Some(b.identifier()) != id);

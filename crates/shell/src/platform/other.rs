@@ -14,6 +14,10 @@ pub fn ask_allow(_label: &str, _timeout: std::time::Duration) -> Option<bool> {
     None
 }
 
+/// No native window yet, so nothing to mark.
+pub fn show_mark<W>(_browser: i32, _view: W, _say: Option<(&str, &str)>) {}
+pub fn drop_mark(_browser: i32) {}
+
 /// No native prompt yet: no answer.
 pub fn ask(_message: &str, _info: &str, _yes: &str, _no: &str, _sheet: bool, _timeout: std::time::Duration) -> Option<bool> {
     None

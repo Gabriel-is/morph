@@ -136,6 +136,15 @@ impl Browser {
         Ok(KeepAnswer { site: lens.site, kept: r["kept"] == true, waiting: r["waiting"] == true })
     }
 
+    /// The kept lenses, and the open pages that are remixed.
+    pub async fn list_lenses(&self) -> Result<Value> {
+        self.cdp.call("Morph.listLenses", json!({}), None).await
+    }
+
+    pub async fn forget_lens(&self, site: &str) -> Result<()> {
+        self.cdp.call("Morph.forgetLens", json!({ "site": site }), None).await.map(drop)
+    }
+
     /// Put the page back, in place: scroll position and typed text survive.
     pub async fn remove_lens(&self) -> Result<Removed> {
         let v = self.run_lens(json!({ "remove": true }), vec![]).await?;

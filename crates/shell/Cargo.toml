@@ -34,7 +34,14 @@ objc2-foundation.workspace = true
 objc2-app-kit = { workspace = true, features = [
     "NSAlert",
     "NSApplication",
+    "NSBox",
     "NSButton",
+    "NSButtonCell",
+    "NSCell",
+    "NSColor",
+    "NSFont",
+    "NSGraphics",
+    "NSTextField",
     "NSControl",
     "NSEvent",
     "NSView",
@@ -42,5 +49,6 @@ objc2-app-kit = { workspace = true, features = [
     "NSRunningApplication",
     "NSWindow",
     "block2",
+    "objc2-core-foundation",
 ] }
 block2 = "0.6"
