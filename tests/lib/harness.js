@@ -135,11 +135,12 @@ export async function serveFixtures({ tls = false } = {}) {
  * CDP is only on Morph's private unix socket, found through its discovery
  * file (<runtime dir>/<pid>.json). `loopback: true` adds `--cdp-loopback`,
  * for Playwright: `morph.connectPlaywright()` connects with the bearer token. */
-export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [], loopback = false, lifeline = true, env = {} } = {}) {
+export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, profileDir, ownProfile = false, extraArgs = [], loopback = false, lifeline = true, realKeychain = false, env = {} } = {}) {
   // ownProfile: let Morph create (and clean up) its own temp profile.
   const profile = ownProfile ? null : (profileDir ?? mkdtempSync(join(tmpdir(), 'morph-test-')));
   const keep = Boolean(profileDir);
-  const args = [`--url=${url}`];
+  // Never the real Keychain, whatever the profile (security design 5).
+  const args = [`--url=${url}`, ...(realKeychain ? [] : ['--insecure-mock-keychain'])];
   if (profile) args.push(`--profile-dir=${profile}`);
   if (loopback) args.push('--cdp-loopback');
   args.push(...extraArgs);

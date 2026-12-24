@@ -102,6 +102,7 @@ Constraint: Chromium's DevTools HTTP/WS server has **no auth**, and a random por
 - When Garden lands, Morph writes a Garden-derived value (`derive("morph/profile/<name>")`) into that same item, so nothing about the Chromium side changes.
 - Kept profile dirs are chmod'ed to 0700, and Morph refuses to start if one is group/world-accessible or not owned by the user.
 - `--insecure-mock-keychain` exists for tests that need a kept profile.
+- **Built 2026-12-24** (`docs/design/daily-driver.md`, decision 3). CEF 158 uses `Chromium Safe Storage` and has no setting for it, so the bundler renames it to `MorphApp Safe Storage` in Morph's copy. Chromium makes the key; Morph checks it can be read before starting Chromium.
 
 ### 6. Hit-testing edge cases (`actions.rs` `click_point` / `ensure_hit`)
 | Case | Today | Design |

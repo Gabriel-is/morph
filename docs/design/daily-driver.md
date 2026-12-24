@@ -18,7 +18,7 @@ A person can open Morph from the Dock, stay signed in where they chose to, find 
 | (b) **Headed launches keep one; off-screen launches stay temporary** | A window means a person. `--profile-dir` still wins in both cases. |
 | (c) A new `--keep-profile` flag | Safe, but the normal launch would lose everything by default. |
 
-**Choice: (b).** The profile is `~/Library/Application Support/Morph/Profile`, 0700, refused if it belongs to someone else or others can read it. `--temp-profile` gives a headed window a throwaway one.
+**Choice: (b).** The profile is `~/Library/Application Support/Morph/Profile`, 0700, refused if it belongs to someone else or others can read it. `--temp-profile` gives a headed window a throwaway one. A window started by a program holding a lifeline (`morph-mcp --launch -- --headed`) stays temporary too: that program is never asked for approval, so it must not get the person's signed-in profile just by asking for a window.
 
 ### 2. What opening the app does
 Today a double-click starts Morph off-screen, with no window at all.
@@ -26,7 +26,7 @@ Today a double-click starts Morph off-screen, with no window at all.
 | Option | Notes |
 |---|---|
 | (a) Make headed the default everywhere | Breaks every script and agent that relies on off-screen. |
-| (b) **An app launch (Finder, Dock, `open`, a clicked link) is headed; running the binary is not** | macOS sets the bundle's `LSEnvironment` only for app launches, so the bundle can mark them. |
+| (b) **An app launch (Finder, Dock, `open`, a clicked link) is headed; running the binary is not** | macOS sets the bundle's `LSEnvironment` only for app launches, so the bundle can mark them. Morph clears the mark at startup, so nothing it starts inherits it. |
 
 **Choice: (b).** A second launch on the same profile hands its URL to the running Morph instead of failing.
 
@@ -37,9 +37,16 @@ The approved design (`security.md`, section 5) wants a Morph-owned item, never s
 |---|---|
 | (a) Accept the shared name | Simple, but any Chromium install would share Morph's key, against the approved design. |
 | (b) Patch Chromium | Means building CEF ourselves. |
-| (c) **The bundler renames it in Morph's copy of the framework, before signing** | The name appears exactly once. The replacement has the same length, and the build fails if the count is ever not one. |
+| (c) **The bundler renames it in Morph's copy of the framework, before signing** | The name appears exactly once. The replacement, `MorphApp Safe Storage`, has the same length (21), and the build fails if the count is ever not one. |
 
-**Choice: (c).** The mock key remains only for temporary profiles and behind `--insecure-mock-keychain`, which warns on every launch. Bundles are signed with the "Apple Development" certificate when there is one, so "Always Allow" survives rebuilds.
+**Choice: (c).** The mock key remains only for temporary profiles and behind `--insecure-mock-keychain`, which warns on every launch.
+- **Tests:** the harness always passes the mock flag.
+- **Off-screen with `--profile-dir`** also uses the real key, so an agent can meet a Keychain prompt there. That's the price of keeping secrets; without `--profile-dir` there is none.
+- **Moving from D1 to D2:** cookies saved under the mock key can't be read with the new one. They're dropped, once, with a log line. D1 and D2 ship in one PR, so there is never a kept profile on the public key by default.
+- **A profile remembers which key it uses** (`morph-key`). One with a real key is never opened with the mock flag, which would drop its cookies.
+- **"Deny"** stops Morph before Chromium starts, so nothing in the profile is lost. It says why, in a window if there is one.
+
+Bundles are signed with the "Apple Development" certificate when there is one, so "Always Allow" survives rebuilds.
 
 ### 4. Session restore
 | Option | Notes |
@@ -47,7 +54,7 @@ The approved design (`security.md`, section 5) wants a Morph-owned item, never s
 | (a) **Chromium's own session files** | Checked 2026-12-24: a headed Morph already writes them (`Sessions/`). Chrome's startup code, which reads them back, doesn't run under CEF, but its "reopen closed window" command might. Keeps back/forward history. |
 | (b) Morph saves the open tabs' URLs and reopens them | Small and testable. Loses back/forward history. |
 
-**Choice: (a) if the command works at startup, else (b).** With (b), only `http` and `https` pages are saved, in a 0600 file inside the profile.
+**Choice: (a) if the command works at startup, else (b).** Either way only `http` and `https` pages come back: with (a) other tabs are closed after the restore; with (b) they're never saved, and the file is 0600 inside the profile.
 
 ### 5. Import
 | Option | Notes |
@@ -67,7 +74,7 @@ Both need Chrome's `Chrome Safe Storage` Keychain key, so macOS asks the person 
 - An agent can't start an import: it's a person's action in the window or a command-line flag.
 
 ## Bites (each ≤ half a day, one PR, its own test)
-1. **D1** Kept profile for headed launches, private folder checks, second launch hands over.
+1. **D1** (one PR with D2) Kept profile for headed launches, private folder checks, second launch hands over.
 2. **D2** Real Keychain key for kept profiles; stable signing.
 3. **D3** App launches are headed; links and HTML files can be opened with Morph (registered, never set as default).
 4. **D4** Session restore.
@@ -80,17 +87,19 @@ Both need Chrome's `Chrome Safe Storage` Keychain key, so macOS asks the person 
 D2 comes before anything that imports secrets.
 
 ## Test plan
-- **D1:** a cookie on a kept site survives quit and relaunch in the default profile; off-screen runs still use and remove a temporary one; a folder others can read is refused.
-- **D2:** with a throwaway Keychain under a temporary `HOME`, the item has Morph's name and a saved cookie does not decrypt with the public mock key; with the mock flag it does (positive control). Runs only with `MORPH_TEST_KEYCHAIN=1`, and first checks that the default Keychain is the throwaway one. The real login Keychain is never touched.
-- **D3:** the bundle's `Info.plist` declares the schemes; a launch with the app marker is headed.
+- **D1:** a cookie on a kept site survives quit and relaunch in the default profile; off-screen runs still use and remove a temporary one; a folder others can read is refused; a window started by a program is temporary; a second launch opens its page in the running window.
+- **D2:** with a throwaway Keychain under a temporary `HOME`, the item has Morph's name and a saved cookie does not decrypt with the public mock key; with the mock flag it does (positive control). `scripts/test.sh` turns it on (`MORPH_TEST_KEYCHAIN=1`). It first checks that the default Keychain is the throwaway one. The real login Keychain is never touched.
+- **D2, denied prompt:** Morph stops, says why, and the cookies are still there afterwards.
+- **D3:** the bundle's `Info.plist` declares the schemes; a launch with the app marker is headed; one without it, even started from Morph, is not.
 - **D4:** two tabs come back after a quit; after a kill too.
+- **D5:** a download from a fixture lands in the chosen folder and is listed.
 - **D6–D8:** generated fixture profiles only: nested folders, duplicates, odd characters, a locked database, a damaged file. Importing twice adds nothing.
 
 ## Red team
 - **A kept profile is worth stealing.** Before D2 its cookies are readable by anyone holding the files. History, localStorage and the tab list stay plain text even after D2, so folder permissions and disk encryption still matter.
 - **Renaming a string inside Chromium** could break silently on an upgrade. The bundler fails on any count but one, and the D2 test checks the item's name.
 - **"Deny" on the Keychain prompt:** Chromium then can't decrypt saved cookies. Morph must say so rather than quietly fall back to the mock key.
-- **An agent attached to the window** can reach a much more valuable profile. The approval prompt (S1) stays on for every headed window.
+- **An agent attached to the window** can reach a much more valuable profile. The approval prompt (S1) stays on for every headed window, except for the program that launched it, which gets a temporary profile (decision 1).
 - **`javascript:` bookmarks and `file:` history** from an import run or open local files when clicked. Bookmarklets are kept, because the person made them; restore and history import take only web pages.
 - **Imported cookies could smuggle in year-long IDs.** The cap runs on them first.
 - **A plain-text CSV** outlives the import in Downloads, backups and the Trash. Morph can only remind the person.
