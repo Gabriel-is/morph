@@ -443,10 +443,9 @@ fn check_scheme(url: &str) -> Result<()> {
 async fn navigate(browser: &Browser, url: &str) -> Result<Value> {
     check_scheme(url)?;
     let page = browser.page().await?;
-    let tree = browser.page_call("Page.getFrameTree", json!({})).await?;
-    let main_frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_string();
     let mut events = browser.cdp.subscribe();
     let r = browser.page_call("Page.navigate", json!({ "url": url })).await?;
+    let main_frame = r["frameId"].as_str().unwrap_or_default().to_string();
     if let Some(err) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
         bail!("navigation failed: {err}");
     }

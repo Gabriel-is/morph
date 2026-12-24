@@ -222,8 +222,18 @@ impl Browser {
             .to_string();
         // Runtime is not enabled: callFunctionOn works without it, and enabling
         // it floods the event stream with console messages.
-        for domain in ["Page.enable", "DOM.enable", "Accessibility.enable"] {
-            self.cdp.call(domain, json!({}), Some(&session_id)).await?;
+        // Morph answers the page's dialogs, not us. Chromium itself has no such
+        // method and no harm comes of asking.
+        let _ = self.cdp.call("Morph.leaveDialogs", json!({}), Some(&session_id)).await;
+        // Inspector goes first: it says whether the page has already crashed.
+        // A crashed page is still the current one, so navigate can bring it
+        // back; Chromium keeps these and applies them when it does.
+        for domain in ["Inspector.enable", "Page.enable", "DOM.enable", "Accessibility.enable"] {
+            if let Err(e) = self.cdp.call(domain, json!({}), Some(&session_id)).await {
+                if !self.cdp.has_crashed(&session_id).await {
+                    return Err(e);
+                }
+            }
         }
         let handle = PageHandle { target_id, session_id };
         *slot = Some(handle.clone());
