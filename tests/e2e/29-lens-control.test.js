@@ -120,7 +120,31 @@ test("how well a kept lens fits is never another lens's result", async (t) => {
   // Kept instead: nothing is known about it until the next visit.
   await mcp.tool('keep_lens');
   assert.equal(await fit(), null);
+  await says('Remixed', "the old lens's result must not show for the new one");
   await page.reload();
+  await settle();
+  assert.deepEqual(await fit(), { rules: 1, matched: 1 });
+});
+
+test('a tab that still has the lens you replaced says nothing about the new one', async (t) => {
+  const { site, host, page, says, cdp, marks, mcp } = await setup(t, { calls: [{ css: '.gone { color: red }', changes: [] }] });
+  const settle = () => new Promise((r) => setTimeout(r, 1500));
+  const fit = async () => (await mcp.tool('list_lenses')).kept[0].last_visit;
+  await says('Remixed, but nothing here matches');
+  await page.reload(); // counts again in a second
+  await says('Remixed');
+  await cdp.send('Morph.keepLens', { site: host, calls: [{ css: RED, changes: [] }] });
+  await settle();
+  assert.equal(await fit(), null, "the old lens's late count");
+  await says('Remixed');
+  // Taking it off and putting it back counts it again.
+  for (const want of ['Original', 'Remixed']) {
+    await cdp.send('Morph.testPressMark', { id: (await marks())[0].id });
+    await says(want);
+  }
+  await settle();
+  assert.equal(await fit(), null, "the old lens's new count");
+  await page.goto(site.url('lens.html'));
   await settle();
   assert.deepEqual(await fit(), { rules: 1, matched: 1 });
 });

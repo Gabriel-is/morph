@@ -568,7 +568,7 @@
       const css = state.sheets.slice(1, 1 + calls.filter((c) => c.css).length);
       const total = css.reduce((n, s) => n + styles(s.cssRules).length, all.length);
       const idle = css.reduce((n, s) => n + checkSheet(s.cssRules).length, all.filter((c) => !c.want.size && c.left === 5000).length);
-      report({ total, matched: Math.max(0, total - idle) });
+      report({ total, matched: Math.max(0, total - idle), lens: state.lens });
     };
     const loaded = () => { onTop(); setTimeout(count, 1000); };
     if (document.readyState === 'complete') loaded(); else addEventListener('load', loaded, { once: true });
@@ -588,6 +588,7 @@
   if (payload.kept) {
     if (!state.active && !state.saved && document instanceof HTMLDocument && /html/.test(document.contentType)) {
       state.saved = payload.kept.length;
+      state.lens = payload.id; // which kept lens a count is about
       state.fromFile = true;
       keep(payload.kept);
     }

@@ -16,6 +16,7 @@ use crate::marks;
 use cef::*;
 use morph_lens::{Kept, LENS_JS};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock};
@@ -35,6 +36,8 @@ struct Settings {
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
 /// The script for new documents; empty when no lens is kept.
 static SCRIPT: Mutex<String> = Mutex::new(String::new());
+/// Site -> the id of the lens kept for it now.
+static IDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 struct Questions {
     open: bool,
@@ -60,17 +63,31 @@ fn load() {
     if !kept.is_empty() {
         log!("morph: kept remixes: {}", kept.iter().map(|k| k.site.as_str()).collect::<Vec<_>>().join(", "));
     }
+    *IDS.lock().unwrap() = kept.iter().map(|k| (k.site.clone(), id(k))).collect();
     *SCRIPT.lock().unwrap() = script(&kept);
+}
+
+/// Names a lens by what it does. A page can still have the one it replaced.
+fn id(k: &Kept) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    json!(k.calls).to_string().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// Is this the lens kept for `site` now?
+pub fn is_current(site: &str, lens: &str) -> bool {
+    IDS.lock().unwrap().get(site).is_some_and(|i| i == lens)
 }
 
 fn script(kept: &[Kept]) -> String {
     if kept.is_empty() {
         return String::new();
     }
-    let sites: Vec<Value> = kept.iter().map(|k| json!([k.site, k.calls])).collect();
+    let sites: Vec<Value> = kept.iter().map(|k| json!([k.site, { "kept": k.calls, "id": id(k) }])).collect();
     format!(
         "(() => {{ if (top !== self || !/^https?:$/.test(location.protocol)) return; \
-         const kept = new Map({}).get(location.host); if (kept) ({LENS_JS})({{ kept }}); }})()",
+         const kept = new Map({}).get(location.host); if (kept) ({LENS_JS})(kept); }})()",
         Value::from(sites)
     )
 }
@@ -101,6 +118,7 @@ wrap_task! {
             marks::kept_changed(&self.site, self.kept);
             for b in crate::app::browsers() {
                 install(&b, false);
+                marks::draw(&b);
             }
         }
     }

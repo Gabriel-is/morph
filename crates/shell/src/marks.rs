@@ -189,7 +189,9 @@ wrap_dev_tools_message_observer! {
                     // Nothing: the page went away, and the next one announces itself.
                     let Some(n) = said["n"].as_u64() else { return };
                     wait(browser, context, n);
-                    set(browser, Some(read(&said["last"], context)));
+                    let last = &said["last"];
+                    let site = last["site"].as_str().unwrap_or_default();
+                    set(browser, Some(read(last, context, |lens| crate::lenses::is_current(site, lens))));
                 }
                 _ => {
                     let v = v();
@@ -202,13 +204,14 @@ wrap_dev_tools_message_observer! {
     }
 }
 
-fn read(v: &Value, context: i64) -> Mark {
+fn read(v: &Value, context: i64, current: impl Fn(&str) -> bool) -> Mark {
     Mark {
         site: v["site"].as_str().unwrap_or_default().to_string(),
         on: v["on"] == true,
         kept: v["kept"] == true,
         again: v["again"] == true,
-        counts: v["total"].as_u64().zip(v["matched"].as_u64()),
+        // Only about the lens kept now: this page may have one since replaced.
+        counts: v["total"].as_u64().zip(v["matched"].as_u64()).filter(|_| current(v["lens"].as_str().unwrap_or_default())),
         context,
     }
 }
@@ -244,7 +247,8 @@ fn words(m: &Mark) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn draw(browser: &Browser) {
+/// Make the window say what the page's mark says. UI thread.
+pub fn draw(browser: &Browser) {
     let Some(host) = browser.host() else { return };
     let say = MARKS.lock().unwrap().get(&browser.identifier()).and_then(words);
     crate::platform::show_mark(browser.identifier(), host.window_handle(), say);
@@ -262,10 +266,13 @@ pub fn press(browser: i32) {
 
 /// A lens was kept or forgotten: open pages it's on say so. UI thread.
 pub fn kept_changed(site: &str, kept: bool) {
-    for m in MARKS.lock().unwrap().values_mut().filter(|m| m.site == site && (m.on || m.again)) {
-        m.kept = kept;
-    }
     // How the old one fitted says nothing about a new one.
+    for m in MARKS.lock().unwrap().values_mut().filter(|m| m.site == site) {
+        m.counts = None;
+        if m.on || m.again {
+            m.kept = kept;
+        }
+    }
     FIT.lock().unwrap().remove(site);
 }
 
@@ -289,10 +296,11 @@ mod tests {
 
     #[test]
     fn says_what_the_page_is() {
-        let says = |v: Value| words(&read(&v, 1)).map(|w| w.0);
+        let says = |v: Value| words(&read(&v, 1, |lens| lens == "now")).map(|w| w.0);
         assert_eq!(says(json!({ "on": true, "kept": false })), Some("Remixed"));
-        assert_eq!(says(json!({ "on": true, "kept": true, "total": 3, "matched": 1 })), Some("Remixed"));
-        assert_eq!(says(json!({ "on": true, "kept": true, "total": 3, "matched": 0 })), Some("Remixed, but nothing here matches"));
+        assert_eq!(says(json!({ "on": true, "kept": true, "total": 3, "matched": 1, "lens": "now" })), Some("Remixed"));
+        assert_eq!(says(json!({ "on": true, "kept": true, "total": 3, "matched": 0, "lens": "now" })), Some("Remixed, but nothing here matches"));
+        assert_eq!(says(json!({ "on": true, "kept": true, "total": 3, "matched": 0, "lens": "before" })), Some("Remixed"), "about a lens since replaced");
         assert_eq!(says(json!({ "on": false, "again": true })), Some("Original"));
         assert_eq!(says(json!({ "on": false, "again": false })), None);
         assert_eq!(says(Value::Null), None);
