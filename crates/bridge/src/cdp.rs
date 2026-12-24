@@ -81,6 +81,12 @@ pub async fn browser_ws_url(endpoint: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("no webSocketDebuggerUrl in /json/version"))
 }
 
+/// The id at the start of a reply (`{"id":7,...`) that didn't parse.
+fn reply_id(text: &str) -> Option<u64> {
+    let digits = text.trim_start().strip_prefix("{\"id\":")?.trim_start();
+    digits[..digits.find(|c: char| !c.is_ascii_digit())?].parse().ok()
+}
+
 impl Cdp {
     /// Connect to Morph. `endpoint` is `unix:<path>` (private socket, no TCP
     /// port) or an `http://host:port` / `ws://...` debugging endpoint.
@@ -112,7 +118,15 @@ impl Cdp {
         let reader_events = events.clone();
         tokio::spawn(async move {
             while let Some(text) = in_rx.recv().await {
-                let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                    // Fail the call it answers, rather than let it time out.
+                    if let Some(id) = reply_id(&text) {
+                        if let Some(tx) = reader_pending.lock().await.remove(&id) {
+                            let _ = tx.send(Err(anyhow!("Chromium's reply couldn't be read (nested too deeply?)")));
+                        }
+                    }
+                    continue;
+                };
                 if let Some(id) = v.get("id").and_then(Value::as_u64) {
                     if let Some(tx) = reader_pending.lock().await.remove(&id) {
                         let res = match v.get("error") {

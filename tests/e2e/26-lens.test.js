@@ -168,8 +168,9 @@ test('ordinary styling still works: variables, fonts, nesting, animations, gradi
 });
 
 test('a call that is refused, or matches nothing, does not count as a remix', async (t) => {
-  const { mcp } = await setup(t);
+  const { mcp, page } = await setup(t);
   await assert.rejects(mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '#promo' }, { do: 'text', selector: '#del', text: 'x' }] }));
+  assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0, 'nothing stays behind');
   assert.match((await mcp.tool('remove_lens')).digest, /this page isn't remixed/);
   await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '.nope' }] });
   assert.equal((await mcp.tool('snapshot')).remixed, false);
@@ -331,6 +332,49 @@ test('no kind of change launders what was hidden', async (t) => {
   assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('behind')).display), 'block');
   await clean('a neighbour moved, another emptied');
   assert.match((await mcp.tool('snapshot')).snapshot, /First story/);
+});
+
+test('reading a remixed page does not disturb it: scroll, inner scroll, animations', async (t) => {
+  const { mcp, page } = await setup(t);
+  await page.evaluate(() => {
+    const d = document.createElement('div');
+    d.innerHTML = `<div id="box" style="height: 60px; overflow: auto">${'<p>Line in a box</p>'.repeat(20)}</div>${'<p>Long page</p>'.repeat(60)}`;
+    document.getElementById('stories').after(d);
+    document.getElementById('box').style.cssText = 'height: 60px; overflow: auto';
+  });
+  await mcp.tool('apply_lens', { css: 'body { font-size: 40px !important } @keyframes spin { to { rotate: 1turn } } h1 { animation: spin 100s linear infinite }' });
+  const where = () => page.evaluate(() => [scrollY, document.getElementById('box').scrollTop, document.querySelector('h1').getAnimations()[0]?.currentTime]);
+  await page.evaluate(() => {
+    scrollTo(0, 1e6); document.getElementById('box').scrollTop = 1e6;
+    document.querySelector('h1').getAnimations()[0].currentTime = 50000;
+  });
+  const [y, box] = await where();
+  assert.ok(y > 1000 && box > 300, `${y} ${box}`);
+  const same = async (what) => {
+    const [y2, box2, time] = await where();
+    assert.deepEqual([y2, box2], [y, box], what);
+    assert.ok(time >= 50000, `${what}: the animation went on (${time})`);
+  };
+  await mcp.tool('snapshot');
+  await same('after a snapshot');
+  await mcp.tool('apply_lens', { css: 'h1 { color: red }', observe: 'none' });
+  await same('after another call');
+  await mcp.tool('apply_lens', { changes: [{ do: 'text', selector: 'h1', text: 'Same length' }] });
+  await same('after a change');
+});
+
+test('deeply nested pages work: a remixed snapshot and a picture', async (t) => {
+  const { mcp, page } = await setup(t);
+  await page.evaluate(() => {
+    let at = document.body;
+    for (let i = 0; i < 400; i++) { const d = document.createElement('div'); at.append(d); at = d; }
+    at.innerHTML = '<p>Way down</p><input type="password" value="x">';
+  });
+  await mcp.tool('apply_lens', { css: 'h1 { color: red }' });
+  const started = Date.now();
+  assert.match((await mcp.tool('snapshot')).snapshot, /First story[\s\S]*Way down/);
+  await mcp.tool('screenshot');
+  assert.ok(Date.now() - started < 10000, `${Date.now() - started} ms`);
 });
 
 test('a remixed page brought back by Back is still known to be remixed', async (t) => {

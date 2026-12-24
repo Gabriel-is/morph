@@ -33,9 +33,10 @@ pub struct Removed {
 }
 
 impl Browser {
-    /// Is there a lens on the page?
+    /// Is there a lens on the page? If that can't be told, yes: the check for
+    /// what it brought into view then calls everything hidden.
     pub async fn is_remixed(&self) -> bool {
-        self.run_lens(json!({ "active": true }), vec![]).await.is_ok_and(|v| v == true)
+        !self.run_lens(json!({ "active": true }), vec![]).await.is_ok_and(|v| v == false)
     }
 
     /// Text and elements (by backend id) that are visible only because of the lens.

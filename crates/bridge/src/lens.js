@@ -132,11 +132,25 @@
   // Measure the page without the lens's styling (what it moved stays moved),
   // in one go, so nothing is drawn in between.
   const unstyled = (measure) => settled(() => {
+    if (!state.sheets.length) return measure();
+    // A shorter page pulls the scroll position up, and a rule that goes away
+    // restarts its animation: remember both.
+    const scrolled = [document.scrollingElement, ...elements()].filter((el) => el && (el.scrollTop || el.scrollLeft)).map((el) => [el, el.scrollLeft, el.scrollTop]);
+    const key = (a) => [a.animationName, a.effect?.pseudoElement ?? ''].join('|');
+    const running = document.getAnimations().filter((a) => a instanceof CSSAnimation && a.effect?.target).map((a) => [a.effect.target, key(a), a.currentTime, a]);
     for (const s of state.sheets) s.disabled = true;
     try { return measure(); } finally {
       for (const s of state.sheets) s.disabled = false;
       // Put styles back while transitions are still off.
       for (const el of elements()) getComputedStyle(el).color;
+      for (const [el, left, top] of scrolled) if (el.scrollLeft !== left || el.scrollTop !== top) el.scrollTo({ left, top, behavior: 'instant' });
+      if (running.length) {
+        const now = document.getAnimations().filter((a) => a instanceof CSSAnimation);
+        for (const [target, k, time, before] of running) {
+          const again = now.find((a) => a !== before && a.effect?.target === target && key(a) === k);
+          if (again && !now.includes(before)) again.currentTime = time;
+        }
+      }
     }
   });
   // Text and elements a person can't see right now, or null if there are too
@@ -411,6 +425,10 @@
     if (state.sheets.includes(sheet)) {
       state.sheets.splice(state.sheets.indexOf(sheet), 1);
       document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== sheet);
+    }
+    if (!state.active) { // not even Morph's own rules stay behind
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s));
+      state.sheets.length = 0; state.planted.clear(); state.flood = false;
     }
     return { error: String(e?.message ?? e) };
   }

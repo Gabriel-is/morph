@@ -64,33 +64,54 @@ pub struct Pierced {
 }
 
 impl Pierced {
-    fn walk(&mut self, node: &Value, closed: bool) {
-        let name = node["nodeName"].as_str().unwrap_or_default();
-        let id = node["backendNodeId"].as_i64();
-        if ["INPUT", "TEXTAREA", "IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
-            self.fields_and_frames.extend(id);
-        }
-        if closed && node["nodeType"] == 3 && node["nodeValue"].as_str().is_some_and(|t| !t.trim().is_empty()) {
-            self.closed_text.extend(id);
-        }
-        // Not contentDocument: a frame is covered as a whole.
-        for c in node["children"].as_array().into_iter().flatten() {
-            self.walk(c, closed);
-        }
-        for r in node["shadowRoots"].as_array().into_iter().flatten() {
-            if r["shadowRootType"] != "user-agent" {
-                self.walk(r, closed || r["shadowRootType"] == "closed");
+    /// From `DOMSnapshot.captureSnapshot`: a flat list, so depth doesn't
+    /// matter (`DOM.getDocument` nests, and fails on deep pages).
+    fn from_snapshot(snap: &Value) -> Self {
+        let mut found = Pierced::default();
+        let string = |v: &Value| usize::try_from(v.as_i64().unwrap_or(-1)).ok().and_then(|i| snap["strings"][i].as_str()).unwrap_or_default();
+        // The first document is the page; the others are frames, and a frame is
+        // covered as a whole.
+        let nodes = &snap["documents"][0]["nodes"];
+        let parents: Vec<Option<usize>> = nodes["parentIndex"].as_array().into_iter().flatten().map(|p| p.as_u64().map(|p| p as usize)).collect();
+        // What kind of shadow root a node is, for the few that are one.
+        let rare = &nodes["shadowRootType"];
+        let roots: std::collections::HashMap<usize, &str> = rare["index"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .zip(rare["value"].as_array().into_iter().flatten())
+            .filter_map(|(i, v)| Some((i.as_u64()? as usize, string(v))))
+            .collect();
+        for n in 0..parents.len() {
+            let Some(id) = nodes["backendNodeId"][n].as_i64() else { continue };
+            let name = string(&nodes["nodeName"][n]);
+            let wanted = ["INPUT", "TEXTAREA", "IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"].iter().any(|w| name.eq_ignore_ascii_case(w));
+            let text = nodes["nodeType"][n] == 3 && !string(&nodes["nodeValue"][n]).trim().is_empty();
+            if !wanted && !text {
+                continue;
+            }
+            // The shadow roots it's in. Inside "user-agent" ones is Chromium's own.
+            let around: Vec<&str> = std::iter::successors(Some(n), |&n| parents[n]).filter_map(|n| roots.get(&n).copied()).collect();
+            if around.contains(&"user-agent") {
+                continue;
+            }
+            if wanted {
+                found.fields_and_frames.push(id);
+            } else if around.contains(&"closed") {
+                found.closed_text.push(id);
             }
         }
+        found
     }
 }
 
 impl Browser {
     pub async fn pierced(&self) -> Result<Pierced> {
-        let r = self.page_call("DOM.getDocument", json!({ "depth": -1, "pierce": true })).await?;
-        let mut found = Pierced::default();
-        found.walk(&r["root"], false);
-        Ok(found)
+        let r = self.page_call("DOMSnapshot.captureSnapshot", json!({ "computedStyles": [] })).await?;
+        if !r["documents"][0]["nodes"]["backendNodeId"].is_array() {
+            anyhow::bail!("couldn't look through the page");
+        }
+        Ok(Pierced::from_snapshot(&r))
     }
 
     /// Handles to nodes in Morph's isolated world, for a script there.
