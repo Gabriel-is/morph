@@ -4,6 +4,7 @@
 //!   --url=<url>          page to open (default: about:blank)
 //!   --cdp-loopback       also serve CDP on 127.0.0.1 (bearer token; for Playwright)
 //!   --headed             show a native window instead of rendering off-screen
+//!                        (implied when Morph is opened as an app)
 //!   --profile-dir=<dir>  browser profile/cache root (default: the person's own
 //!                        for a window they open, else a fresh temp dir; profile.rs)
 //!   --temp-profile       a fresh temp profile for a window too
@@ -36,6 +37,8 @@ pub struct Config {
     pub profile_dir: PathBuf,
     /// True when Morph made the profile dir itself (and should remove it).
     pub temp_profile: bool,
+    /// A Morph is running on this profile: give it the page and exit.
+    pub handing_over: bool,
     /// Encrypt saved cookies and passwords with Chromium's public test key:
     /// for temp profiles, and with `--insecure-mock-keychain`.
     pub mock_keychain: bool,
@@ -109,7 +112,7 @@ pub fn switch(cmd: &CommandLine, name: &str) -> Option<String> {
 }
 
 impl Config {
-    pub fn from_command_line(cmd: &CommandLine) -> Result<Self, String> {
+    pub fn from_command_line(cmd: &CommandLine, as_app: bool) -> Result<Self, String> {
         let url = switch(cmd, "url")
             .filter(|u| !u.is_empty())
             .unwrap_or_else(|| "about:blank".into());
@@ -136,7 +139,7 @@ impl Config {
             Some("not-now") => Some(false),
             Some(v) => return Err(format!("invalid --test-only-keep-answer: {v} (keep or not-now)")),
         };
-        let surface = if switch(cmd, "headed").is_some() {
+        let surface = if as_app || switch(cmd, "headed").is_some() {
             Surface::Native
         } else {
             Surface::Offscreen
@@ -169,10 +172,12 @@ impl Config {
             profile::Choice::Temporary => (fresh_temp_profile()?, true),
         };
         let profile_dir = profile::private(&profile_dir)?;
+        profile::refuse_borrowing(&profile_dir, surface == Surface::Native, lifeline_fd.is_some())?;
+        let handing_over = !temp_profile && profile::in_use(&profile_dir);
         let mock_keychain = temp_profile || switch(cmd, "insecure-mock-keychain").is_some();
         let no_keychain_prompt = switch(cmd, "test-only-no-keychain-prompt").is_some();
         let background = switch(cmd, "test-only-background").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, mock_keychain, no_keychain_prompt, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 

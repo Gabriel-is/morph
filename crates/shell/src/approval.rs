@@ -182,7 +182,7 @@ fn remember(key: &str) {
 // ------------------------------------------------------- process identity ---
 
 /// The executable of `pid` (macOS `proc_pidpath`).
-fn exe_path(pid: i32) -> Option<String> {
+pub fn exe_path(pid: i32) -> Option<String> {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: proc_pidpath writes at most buf.len() bytes into our buffer.
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };

@@ -18,7 +18,7 @@ A person can open Morph from the Dock, stay signed in where they chose to, find 
 | (b) **Headed launches keep one; off-screen launches stay temporary** | A window means a person. `--profile-dir` still wins in both cases. |
 | (c) A new `--keep-profile` flag | Safe, but the normal launch would lose everything by default. |
 
-**Choice: (b).** The profile is `~/Library/Application Support/Morph/Profile`, 0700, refused if it belongs to someone else or others can read it. `--temp-profile` gives a headed window a throwaway one. A window started by a program holding a lifeline (`morph-mcp --launch -- --headed`) stays temporary too: that program is never asked for approval, so it must not get the person's signed-in profile just by asking for a window.
+**Choice: (b).** The profile is `~/Library/Application Support/Morph/Profile`, 0700, refused if it belongs to someone else or others can read it. `--temp-profile` gives a headed window a throwaway one. A window started by a program holding a lifeline (`morph-mcp --launch -- --headed`) stays temporary too: that program is never asked for approval, so it must not get the person's signed-in profile just by asking for a window. For the same reason Morph refuses to open that profile off-screen or for a lifeline holder, even when `--profile-dir` names it.
 
 ### 2. What opening the app does
 Today a double-click starts Morph off-screen, with no window at all.
@@ -28,7 +28,7 @@ Today a double-click starts Morph off-screen, with no window at all.
 | (a) Make headed the default everywhere | Breaks every script and agent that relies on off-screen. |
 | (b) **An app launch (Finder, Dock, `open`, a clicked link) is headed; running the binary is not** | macOS sets the bundle's `LSEnvironment` only for app launches, so the bundle can mark them. Morph clears the mark at startup, so nothing it starts inherits it. |
 
-**Choice: (b).** A second launch on the same profile hands its URL to the running Morph instead of failing.
+**Choice: (b).** A second launch on the same profile hands its URL to the running Morph instead of failing, and leaves the profile alone. Links from macOS open only if they're `http` or `https`; files only if the person picked them. `scripts/install.sh` builds a signed copy in `~/Applications`.
 
 ### 3. The Keychain key
 The approved design (`security.md`, section 5) wants a Morph-owned item, never shared with a Chromium install. CEF 158 hard-codes the name `Chromium Safe Storage` and has no setting for it.
@@ -99,6 +99,7 @@ D2 comes before anything that imports secrets.
 - **A kept profile is worth stealing.** Before D2 its cookies are readable by anyone holding the files. History, localStorage and the tab list stay plain text even after D2, so folder permissions and disk encryption still matter.
 - **Renaming a string inside Chromium** could break silently on an upgrade. The bundler fails on any count but one, and the D2 test checks the item's name.
 - **"Deny" on the Keychain prompt:** Chromium then can't decrypt saved cookies. Morph must say so rather than quietly fall back to the mock key.
+- **"Allow" then "Deny":** Chromium reads the key again after Morph's check. Someone who picks "Allow" (once) and then "Deny" can still start Chromium without it. The text says "Always Allow"; not solved further.
 - **An agent attached to the window** can reach a much more valuable profile. The approval prompt (S1) stays on for every headed window, except for the program that launched it, which gets a temporary profile (decision 1).
 - **`javascript:` bookmarks and `file:` history** from an import run or open local files when clicked. Bookmarklets are kept, because the person made them; restore and history import take only web pages.
 - **Imported cookies could smuggle in year-long IDs.** The cap runs on them first.

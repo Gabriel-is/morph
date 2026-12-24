@@ -10,6 +10,7 @@ publish.workspace = true
 cef = { workspace = true, features = ["build-util"] }
 adblock.workspace = true
 anyhow = "1"
+plist = "1"
 semver = "1"
 serde = "1"
 serde_json = "1.0.157"

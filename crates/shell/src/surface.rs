@@ -42,13 +42,19 @@ pub fn create_browser(config: &Config, client: &mut Client) {
 
 thread_local! {
     /// Pages waiting for the tab we asked Chromium to open. UI thread only.
-    static WAITING: std::cell::RefCell<std::collections::VecDeque<String>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    static WAITING: std::cell::RefCell<std::collections::VecDeque<(String, std::time::Instant)>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
 /// Morph was opened again while running: open `url` in a new tab and come to
 /// the front. An off-screen Morph has no tabs to add to and ignores it. UI thread.
 pub fn open_again(url: Option<String>) {
-    let windows = crate::app::browsers().into_iter().filter_map(|b| b.host()).filter(|h| h.is_window_rendering_disabled() == 0);
+    let open = crate::app::browsers();
+    if open.is_empty() {
+        // Still starting: the first tab takes it.
+        WAITING.with(|w| w.borrow_mut().extend(url.map(|u| (u, std::time::Instant::now()))));
+        return;
+    }
+    let windows = open.iter().filter_map(|b| b.host()).filter(|h| h.is_window_rendering_disabled() == 0);
     let Some(host) = windows.last() else {
         log!("morph: opened again on this profile, but this Morph has no window; ignored");
         return;
@@ -56,16 +62,69 @@ pub fn open_again(url: Option<String>) {
     log!("morph: opened again on this profile; using this window");
     crate::platform::come_forward();
     let Some(url) = url else { return };
-    WAITING.with(|w| w.borrow_mut().push_back(url));
+    // Opened by a link: use the empty tab Morph started with, don't leave it.
+    if let [only] = open.as_slice()
+        && let Some(frame) = only.main_frame()
+        && ["", "about:blank"].contains(&CefString::from(&frame.url()).to_string().as_str())
+    {
+        frame.load_url(Some(&CefString::from(url.as_str())));
+        return;
+    }
+    WAITING.with(|w| w.borrow_mut().push_back((url, std::time::Instant::now())));
     // Command numbers change between Chromium versions; names don't.
     // SAFETY: the name is a valid C string.
     let new_tab = unsafe { sys::cef_id_for_command_id_name(c"IDC_NEW_TAB".as_ptr()) };
     host.execute_chrome_command(new_tab, WindowOpenDisposition::NEW_FOREGROUND_TAB);
 }
 
+/// macOS asks Morph to open a link. Only web pages: any app or page can send
+/// these, so nothing local (`file:`) or built in (`chrome:`, `javascript:`).
+pub fn open_link(url: &str) {
+    if is_web(url) {
+        open_again(Some(url.to_string()));
+    } else {
+        log!("morph: ignored a link that isn't a web page");
+    }
+}
+
+/// macOS asks Morph to open a file the person picked.
+pub fn open_file(url: &str) {
+    if url.starts_with("file:///") {
+        open_again(Some(url.to_string()));
+    }
+}
+
+pub fn is_web(url: &str) -> bool {
+    let scheme = url.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+    matches!(scheme.as_deref(), Some("http" | "https"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_web_links() {
+        for ok in ["https://example.com/", "HTTP://example.com"] {
+            assert!(super::is_web(ok), "{ok}");
+        }
+        for no in ["file:///etc/passwd", "javascript:alert(1)//://", "chrome://settings", "data:text/html,x", "about:blank", ""] {
+            assert!(!super::is_web(no), "{no}");
+        }
+    }
+}
+
 /// A browser (tab) was created: give it the page it was opened for, if any.
 pub fn opened(browser: &Browser) {
-    let Some(url) = WAITING.with(|w| w.borrow_mut().pop_front()) else { return };
+    // A page's popup isn't the tab we asked for. And if ours never came, don't
+    // take over some later tab.
+    if browser.is_popup() != 0 {
+        return;
+    }
+    let url = WAITING.with(|w| {
+        let mut w = w.borrow_mut();
+        w.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(10));
+        w.pop_front()
+    });
+    let Some((url, _)) = url else { return };
     if let Some(frame) = browser.main_frame() {
         frame.load_url(Some(&CefString::from(url.as_str())));
     }
