@@ -83,6 +83,7 @@ Before a merge, a Mac of ours runs the same tests on the pushed commit and repor
 
 The pull request's `e2e` check waits for that result, for up to 80 minutes. The script takes only
 commits on this repo's own branches (never a fork's), builds in a temporary folder and deletes it.
+A pull request brings its own copy of `ci.yml`, so look closely at any that changes `.github/`.
 After a merge, GitHub's own Mac runs everything again on a clean machine; nothing waits for it.
 
 ## Disk
