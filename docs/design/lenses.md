@@ -32,7 +32,7 @@ What it can't do: add new interactive things, such as a button or a live chart. 
 - **Pages that keep changing.** A kept lens reapplies its operations when the page adds content (infinite scroll, single-page apps), at most once per frame.
 - **Seeing the result.** `screenshot` returns what's on screen, scaled to 1200 px. Passwords, card numbers, one-time codes and embedded frames (payment forms use them, and so do embedded videos) are made invisible on the page while it's taken, so they blink out for a moment; a field being typed in keeps its focus. Painting over them in the picture kept the screen still, but reviews got a card number past the paint twice, with a shadow and with an animation. `apply_lens` reports what matched nothing, and text whose contrast fell below 3 compared with the site's own colours; it stays on the list until it's fixed. If something can't be hidden, there's no picture. The spike's biggest failure was an unreadable page nobody noticed.
 - **Keeping.** The agent can suggest keeping a lens, but only the person can: a sheet asks "Keep this remix on <site>?". This is the same pattern as "Keep me signed in". Kept lenses are plain JSON files in `<profile>/lenses/`, one per site, easy to read, edit and version.
-- **Loading.** Morph applies kept lenses itself as each page starts, so no agent is needed and the original doesn't flash first.
+- **Loading.** Morph applies kept lenses itself as each page starts, so no agent is needed and the original doesn't flash first. It uses the same script world as the agent's connection (measured 2026-12-24: connections share a world of the same name, and a script set for new documents runs before the page has a root element). So an agent sees a kept lens as a lens, and can undo it.
 - **Showing.** While a page is remixed, the window says so, with "Show original" one click away.
 - **Snapshots** say `remixed: <lens name>` so an agent knows it isn't looking at the original. Text that's visible only because of the lens stays reported as hidden: Morph checks each piece with the lens switched off, in one go so nothing flickers. Otherwise recolouring could surface planted instructions as ordinary text. If there's too much to check, all text counts as hidden. That goes for headings, links, buttons and picture descriptions too: a control stays there to act on, but reads "(hidden on the original page)".
 
@@ -53,7 +53,6 @@ L1 and L2 already make it nicer than the spike to play with; L3 is what makes it
 - **Speed.** Operations run on every kept page. Budget: under 5 ms on a large page, measured in L3.
 
 ## Known limits
-- The lens belongs to the agent connection that made it. After a reconnect, snapshots don't say the page is remixed and `remove_lens` can't undo it (reload the page instead). L3 moves this into Morph itself.
 - Changes work on whole web components, not on parts inside one.
 - Controls inside closed shadow roots can't be seen from the page, so text slotted into one isn't protected.
 - Text a site draws with `::before` or `::after` isn't checked for having been hidden before the lens. It's still fenced as untrusted.

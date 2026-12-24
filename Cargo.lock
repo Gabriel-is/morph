@@ -950,6 +950,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "libc",
+ "morph-lens",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
@@ -964,6 +965,14 @@ dependencies = [
  "cef",
  "semver",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "morph-lens"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "serde_json",
 ]
 
