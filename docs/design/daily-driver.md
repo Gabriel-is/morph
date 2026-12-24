@@ -72,16 +72,21 @@ Bundles are signed with the "Apple Development" certificate when there is one, s
 | (a) **Read files the person points Morph at, before the browser starts** | The profile isn't in use yet, so nothing races Chromium. |
 | (b) Drive Chromium's import UI | Its importer list has no "from Chrome" entry. |
 
-**Choice: (a)** for bookmarks and history. For passwords, use Chromium's own CSV import: its password manager page loads in Morph and offers it (checked 2026-12-24; the import itself is still to be tested). It encrypts with the profile's key, and Morph never handles the plain text. Write our own importer only if that fails. After any CSV import, tell the person to delete the file.
+**Choice: (a)** for bookmarks and history. For passwords, use Chromium's own CSV import: its password manager page loads in Morph and offers it (tested in Morph with made-up data, 2026-12-24). It encrypts with the profile's key, and Morph never handles the plain text. When it finishes, the page itself offers a box that deletes the CSV, so Morph needs no reminder of its own.
 
-### 6. Cookies and direct password import (design only)
-Both need Chrome's `Chrome Safe Storage` Keychain key, so macOS asks the person first. Not built until Gabe says so.
-- **Import only kept sites.** The person ticks sites; each one is a "keep". Anything else would arrive with a year of life and be capped to 7 days by the sweep anyway.
-- **The cap applies before the first page loads**, not at the first sweep.
+### 6. Cookies and direct passwords (design only)
+**Direct password import: don't build it.** The CSV route works (D8) and Morph never sees the passwords. Going direct would need Chrome's key and Morph writing into Chromium's password store, to save the person one export.
+
+**Cookies** would keep people signed in across the move. They need Chrome's `Chrome Safe Storage` Keychain key, so macOS asks the person first. Not built until Gabe says so. The design:
+- **Import only kept sites.** The person ticks sites; each tick is a "keep". Anything else would arrive with up to 400 days of life and be cut to 7 by the sweep anyway.
+- **Reading:** the browser is closed (as for D6), its `Cookies` file is copied 0600 into the profile and deleted afterwards. Values are AES-128-CBC with a key derived from the Keychain password. Chromium 158 marks them `v10` (salt `saltysalt`) in its default folder, `v11` (salt `pepper`) in a custom one; the importer handles both and stops on any other mark.
+- **Newer values start with a hash of their domain.** The importer checks it and skips mismatches, so a value can't be moved to another site.
+- **Writing goes through CEF's cookie manager**, not into the database: Chromium validates each cookie and encrypts it with Morph's own key.
+- **The cap applies before the first page loads:** each cookie is set with its expiry already capped unless its site was ticked, and no tab opens until all are set. The sweep stays as the second line.
 - **The key** is held in memory for the import, then overwritten; it is never written, logged or passed to another process.
-- **Copies** of Chrome's databases are made 0600 inside the profile and deleted afterwards.
-- Newer Chrome cookie values carry a hash of their domain; the importer checks it and skips mismatches.
-- An agent can't start an import: it's a person's action in the window or a command-line flag.
+- **Some sites will still sign you out**, because they tie the session to the old browser or device. The result says how many sites came over, not that you're signed in.
+- **Only a person can start it:** refused off-screen and for a window a program launched, like the kept profile itself.
+- **Tests** use a made-up `Cookies` file encrypted with a made-up key in a throwaway Keychain, never Chrome's own item.
 
 ## Bites (each ≤ half a day, one PR, its own test)
 1. **D1** (one PR with D2) Kept profile for headed launches, private folder checks, second launch hands over.
@@ -92,7 +97,7 @@ Both need Chrome's `Chrome Safe Storage` Keychain key, so macOS asks the person 
 6. **D6** Import bookmarks.
 7. **D7** Import history.
 8. **D8** Passwords from a CSV.
-9. **D9** (needs Gabe) Cookies and direct password import.
+9. **D9** (needs Gabe) Cookies of kept sites.
 
 D2 comes before anything that imports secrets.
 
@@ -102,8 +107,9 @@ D2 comes before anything that imports secrets.
 - **D2, denied prompt:** Morph stops, says why, and the cookies are still there afterwards.
 - **D3:** the bundle's `Info.plist` declares the schemes; a launch with the app marker is headed; one without it, even started from Morph, is not.
 - **D4:** two tabs come back after a quit; after a kill too.
-- **D5:** a download from a fixture lands in the chosen folder and is listed.
-- **D6–D8:** generated fixture profiles only: nested folders, duplicates, odd characters, a locked database, a damaged file. Importing twice adds nothing.
+- **D5:** a download lands in Downloads under a throwaway home, carries macOS's quarantine mark, and is recorded.
+- **D8:** a made-up CSV comes in through Chromium's page, the passwords are encrypted in the profile, and its box deletes the CSV. macOS owns the file panel, so a test hook (`--test-only-pick-file`) answers it.
+- **D6, D7:** generated fixture profiles only: nested folders, duplicates, odd characters, a browser that's still open, a damaged file. Importing twice adds nothing. Chromium 158 also keeps an encrypted copy of the bookmarks, but reads the plain file; the test imports into a profile that has both, so it fails if that changes.
 
 ## Red team
 - **A kept profile is worth stealing.** Before D2 its cookies are readable by anyone holding the files. History, localStorage and the tab list stay plain text even after D2, so folder permissions and disk encryption still matter.
@@ -113,5 +119,5 @@ D2 comes before anything that imports secrets.
 - **An agent attached to the window** can reach a much more valuable profile. The approval prompt (S1) stays on for every headed window, except for the program that launched it, which gets a temporary profile (decision 1).
 - **`javascript:` bookmarks and `file:` history** from an import run or open local files when clicked. Bookmarklets are kept, because the person made them; restore and history import take only web pages.
 - **Imported cookies could smuggle in year-long IDs.** The cap runs on them first.
-- **A plain-text CSV** outlives the import in Downloads, backups and the Trash. Morph can only remind the person.
+- **A plain-text CSV** outlives the import if the person leaves Chromium's delete box unticked, and in backups either way.
 - **Tests on a real machine** could touch real data. The harness always sets its own config folder and profile, and the Keychain test refuses to run against the login Keychain.

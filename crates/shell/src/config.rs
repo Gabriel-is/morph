@@ -7,6 +7,8 @@
 //!                        (implied when Morph is opened as an app)
 //!   --profile-dir=<dir>  browser profile/cache root (default: the person's own
 //!                        for a window they open, else a fresh temp dir; profile.rs)
+//!   --import-from=<dir>  first bring over bookmarks and history from another
+//!                        Chromium browser's profile folder (import.rs)
 //!   --no-restore         start without last time's tabs (session.rs)
 //!   --temp-profile       a fresh temp profile for a window too
 //!   --insecure-mock-keychain  encrypt a kept profile's secrets with a public key
@@ -43,11 +45,15 @@ pub struct Config {
     /// Encrypt saved cookies and passwords with Chromium's public test key:
     /// for temp profiles, and with `--insecure-mock-keychain`.
     pub mock_keychain: bool,
+    /// `--import-from=<dir>`: see import.rs.
+    pub import_from: Option<PathBuf>,
     /// `--no-restore`: don't bring back last time's tabs.
     pub no_restore: bool,
     /// Test hook (`--test-only-no-keychain-prompt`): where macOS would ask
     /// about the Keychain, act as if the person refused.
     pub no_keychain_prompt: bool,
+    /// Test hook (`--test-only-pick-file`): see picker.rs.
+    pub test_pick_file: Option<String>,
     /// Test hook (`--test-only-background`): a window that never takes the
     /// focus or a Dock icon, so tests don't interrupt whoever uses this Mac.
     pub background: bool,
@@ -180,8 +186,16 @@ impl Config {
         let mock_keychain = temp_profile || switch(cmd, "insecure-mock-keychain").is_some();
         let no_keychain_prompt = switch(cmd, "test-only-no-keychain-prompt").is_some();
         let no_restore = switch(cmd, "no-restore").is_some();
+        let import_from = switch(cmd, "import-from").map(PathBuf::from);
+        if import_from.is_some() && temp_profile {
+            return Err("--import-from needs a profile that's kept: add --headed, or --profile-dir=<dir>".into());
+        }
+        if import_from.is_some() && handing_over {
+            return Err("Morph is running with this profile; quit it before importing".into());
+        }
+        let test_pick_file = switch(cmd, "test-only-pick-file");
         let background = switch(cmd, "test-only-background").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, no_restore, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, test_pick_file, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 
