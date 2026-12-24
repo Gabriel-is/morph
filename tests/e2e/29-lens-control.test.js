@@ -100,6 +100,31 @@ test('kept lenses are listed with how well they fit, and can be forgotten', asyn
   await says(undefined);
 });
 
+test("how well a kept lens fits is never another lens's result", async (t) => {
+  const { mcp, page, says, press } = await setup(t, { calls: [{ css: '.gone { color: red }', changes: [] }] });
+  const settle = () => new Promise((r) => setTimeout(r, 1300));
+  const fit = async () => (await mcp.tool('list_lenses')).kept[0].last_visit;
+  await says('Remixed, but nothing here matches');
+  assert.deepEqual(await fit(), { rules: 1, matched: 0 });
+
+  // Another lens on the same visit, taken off and put back.
+  await mcp.tool('remove_lens');
+  await mcp.tool('apply_lens', { css: RED });
+  await press();
+  await says('Original');
+  await press();
+  await says('Remixed');
+  await settle();
+  assert.deepEqual(await fit(), { rules: 1, matched: 0 }, "an unsaved lens doesn't count");
+
+  // Kept instead: nothing is known about it until the next visit.
+  await mcp.tool('keep_lens');
+  assert.equal(await fit(), null);
+  await page.reload();
+  await settle();
+  assert.deepEqual(await fit(), { rules: 1, matched: 1 });
+});
+
 test('a kept lens that no longer fits the site says so', async (t) => {
   const { says } = await setup(t, { calls: [{ css: '.gone { color: red }', changes: [{ do: 'hide', selector: '.gone-too' }] }] });
   await says('Remixed, but nothing here matches');
