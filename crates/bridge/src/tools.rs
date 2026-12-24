@@ -128,6 +128,21 @@ pub fn list() -> Value {
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
+            "name": "list_lenses",
+            "description": "List the remixes the user keeps: the site, what each does, and how much of it matched on the last page seen. If little matches, the site has probably changed and the remix needs new selectors.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "forget_lens",
+            "description": "Stop showing a site remixed from the next visit. Only when the user asks: they chose to keep it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "site": { "type": "string", "description": "The site as list_lenses shows it, e.g. news.example" } },
+                "required": ["site"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "forget_site",
             "description": "Erase everything a site has stored in this browser: cookies (for the host and its subdomains), localStorage, IndexedDB, Cache Storage, service workers and other site storage. A cleared cookie can't then be restored from a copy elsewhere. This signs the user out of that site; only use it when asked.",
             "inputSchema": {
@@ -263,6 +278,30 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
                 _ => "not kept: the user chose \"Not now\". It stays on this page until it's loaded again".to_string(),
             };
             Ok(Output { structured: json!({ "site": k.site, "kept": k.kept, "waiting": k.waiting }), text, image: None })
+        }
+        "list_lenses" => {
+            let v = browser.list_lenses().await?;
+            let mut lines = Vec::new();
+            for k in v["kept"].as_array().into_iter().flatten() {
+                let fit = match (k["last_visit"]["matched"].as_u64(), k["last_visit"]["rules"].as_u64()) {
+                    (Some(0), Some(n)) if n > 0 => format!(" · none of its {n} rules matched on the last page: the site may have changed"),
+                    (Some(m), Some(n)) => format!(" · {m} of {n} rules matched on the last page"),
+                    _ => String::new(),
+                };
+                lines.push(format!("{}: {}{fit}", k["site"].as_str().unwrap_or("?"), k["does"].as_str().unwrap_or("?")));
+            }
+            for w in v["refused"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                lines.push(format!("not used: {}", crate::snapshot::sanitize(w)));
+            }
+            if lines.is_empty() {
+                lines.push("no kept remixes".into());
+            }
+            Ok(Output { text: lines.join("\n"), structured: v, image: None })
+        }
+        "forget_lens" => {
+            let site = arg(args, "site")?;
+            browser.forget_lens(site).await?;
+            Ok(Output { text: format!("forgotten: {site} looks like itself again from the next visit (remove_lens changes the open page back)"), structured: json!({ "site": site }), image: None })
         }
         "screenshot" => {
             let s = browser.screenshot().await?;

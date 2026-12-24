@@ -12,11 +12,11 @@
 //! only "Keep it" saves the file.
 
 use crate::cookies::Ask;
+use crate::marks;
 use cef::*;
 use morph_lens::{Kept, LENS_JS};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -83,28 +83,22 @@ fn script(kept: &[Kept]) -> String {
 /// page's navigation is over.
 pub fn install(browser: &Browser, fresh: bool) {
     let source = SCRIPT.lock().unwrap().clone();
-    if source.is_empty() && fresh {
-        return;
+    if fresh {
+        marks::watch(browser);
     }
-    let Some(host) = browser.host() else { return };
-    let send = |method: &str, params: Value| {
-        static ID: AtomicI32 = AtomicI32::new(1);
-        let msg = json!({ "id": ID.fetch_add(1, Ordering::Relaxed), "method": method, "params": params });
-        host.send_dev_tools_message(Some(msg.to_string().as_bytes()));
-    };
-    // Turning the page domain off drops the scripts this channel added.
-    send("Page.disable", json!({}));
-    if !source.is_empty() {
-        send("Page.enable", json!({}));
-        send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": source, "worldName": "morph", "runImmediately": fresh }));
-    }
+    marks::set_script(browser, (!source.is_empty()).then(|| json!({ "source": source, "worldName": "morph", "runImmediately": fresh })));
 }
 
 wrap_task! {
-    struct ReinstallTask;
+    // `site` was just kept or forgotten.
+    struct ReinstallTask {
+        site: String,
+        kept: bool,
+    }
 
     impl Task {
         fn execute(&self) {
+            marks::kept_changed(&self.site, self.kept);
             for b in crate::app::browsers() {
                 install(&b, false);
             }
@@ -112,10 +106,61 @@ wrap_task! {
     }
 }
 
+wrap_task! {
+    struct PressTask {
+        browser: i32,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            marks::press(self.browser);
+        }
+    }
+}
+
+/// Morph's own methods on the CDP hub. `reply` is called once, perhaps later
+/// and from another thread.
+pub fn call(method: &str, params: &Value, reply: impl FnOnce(Result<Value, String>) + Send + 'static) {
+    let Some(s) = SETTINGS.get() else { return reply(Err("not ready".into())) };
+    match method {
+        "Morph.keepLens" => ask(s, params, reply),
+        "Morph.listLenses" => reply(Ok(list(s))),
+        "Morph.forgetLens" => reply(forget(s, params["site"].as_str().unwrap_or_default())),
+        // Stands in for a click on the mark, which only a window has.
+        "Morph.testPressMark" if matches!(s.ask, Ask::Test(_)) => {
+            post_task(ThreadId::UI, Some(&mut PressTask::new(params["id"].as_i64().unwrap_or_default() as i32)));
+            reply(Ok(json!({})));
+        }
+        _ => reply(Err(format!("'{method}' wasn't found"))),
+    }
+}
+
+fn list(s: &Settings) -> Value {
+    let (kept, wrong) = Kept::load_all(&s.profile);
+    let kept: Vec<Value> = kept
+        .iter()
+        .map(|k| {
+            let fit = marks::fit(&k.site).map(|(total, matched)| json!({ "rules": total, "matched": matched }));
+            json!({ "site": k.site, "does": summary(k), "last_visit": fit })
+        })
+        .collect();
+    json!({ "kept": kept, "refused": wrong, "open": marks::open() })
+}
+
+/// The file is renamed, not deleted, so a mistake can be undone by hand.
+fn forget(s: &Settings, site: &str) -> Result<Value, String> {
+    if !Kept::forget(&s.profile, site) {
+        return Err(format!("no kept remix for {site:?}; list_lenses shows the sites"));
+    }
+    log!("morph: the remix on {site} is no longer kept");
+    load();
+    post_task(ThreadId::UI, Some(&mut ReinstallTask::new(site.to_string(), false)));
+    Ok(json!({ "site": site }))
+}
+
 /// `Morph.keepLens {site, calls}`: ask the person, save on their click, and
 /// call `reply` once with a CDP result or error. Never blocks the caller.
-pub fn ask(params: &Value, reply: impl FnOnce(Result<Value, String>) + Send + 'static) {
-    let Some(s) = SETTINGS.get() else { return reply(Err("not ready".into())) };
+fn ask(s: &'static Settings, params: &Value, reply: impl FnOnce(Result<Value, String>) + Send + 'static) {
     let lens = match Kept::new(params["site"].as_str().unwrap_or_default(), &params["calls"]) {
         Ok(k) => k,
         Err(e) => return reply(Err(format!("{e:#}"))),
@@ -177,7 +222,7 @@ fn decide(s: &Settings, lens: Kept) -> Result<Value, String> {
     lens.save(&s.profile).map_err(|e| format!("could not save it: {e:#}"))?;
     log!("morph: keeping the remix on {} (you chose \"Keep it\")", lens.site);
     load();
-    post_task(ThreadId::UI, Some(&mut ReinstallTask::new()));
+    post_task(ThreadId::UI, Some(&mut ReinstallTask::new(lens.site.clone(), true)));
     Ok(json!({ "kept": true, "waiting": false, "file": Kept::file(&s.profile, &lens.site) }))
 }
 

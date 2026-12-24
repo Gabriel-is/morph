@@ -5,11 +5,16 @@ use super::ProcessGuard;
 use crate::config::Surface;
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, define_class, extern_methods, msg_send,
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, extern_methods, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool, NSObjectProtocol},
+    sel,
 };
-use objc2_app_kit::{NSApp, NSApplication, NSApplicationActivationPolicy, NSEvent};
+use objc2_app_kit::{
+    NSApp, NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSControlSize,
+    NSEvent, NSFont, NSTextField, NSTitlePosition, NSView,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::cell::Cell;
 
 pub fn load_cef(helper: bool) -> ProcessGuard {
@@ -99,6 +104,85 @@ pub(super) fn prepare_surface_impl(surface: Surface) {
         Surface::Native => NSApplicationActivationPolicy::Regular,
     };
     NSApp(mtm).setActivationPolicy(policy);
+}
+
+thread_local! {
+    /// The mark on each browser's page, by browser id. UI thread only.
+    static SHOWN: std::cell::RefCell<std::collections::BTreeMap<i32, Retained<NSBox>>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+define_class!(
+    // The mark's button. Its tag is the browser id.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    struct MarkButton;
+
+    impl MarkButton {
+        #[unsafe(method(pressMark:))]
+        fn press_mark(&self, _sender: Option<&AnyObject>) {
+            crate::marks::press(self.tag() as i32);
+        }
+    }
+);
+
+/// Show `say` (words, button) over the bottom right of a browser's page, or
+/// nothing. It's part of the page's own native view, so it moves and hides
+/// with its tab, but it sits above everything the page draws. UI thread.
+pub fn show_mark(browser: i32, view: *mut std::ffi::c_void, say: Option<(&str, &str)>) {
+    drop_mark(browser);
+    let (Some(mtm), Some((words, action))) = (MainThreadMarker::new(), say) else { return };
+    // SAFETY: CEF gives the browser's NSView, or null off-screen; the view
+    // outlives this call, which runs on the UI thread like CEF's own.
+    let Some(page) = (unsafe { view.cast::<NSView>().as_ref() }) else { return };
+
+    let label = NSTextField::labelWithString(&NSString::from_str(words), mtm);
+    label.setFont(Some(&NSFont::boldSystemFontOfSize(12.0)));
+    label.sizeToFit();
+    // SAFETY: a plain init of an NSButton subclass that adds no state.
+    let button: Retained<MarkButton> = unsafe { msg_send![MarkButton::alloc(mtm), initWithFrame: NSRect::ZERO] };
+    button.setTitle(&NSString::from_str(action));
+    button.setBezelStyle(NSBezelStyle::Push);
+    button.setControlSize(NSControlSize::Small);
+    button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+    button.setTag(browser as isize);
+    // SAFETY: the target is the button itself, which has this method.
+    unsafe {
+        button.setTarget(Some(&button));
+        button.setAction(Some(sel!(pressMark:)));
+    }
+    button.sizeToFit();
+
+    let (text, press) = (label.frame().size, button.frame().size);
+    let (pad, gap) = (12.0, 10.0);
+    let size = NSSize::new(pad + text.width + gap + press.width + pad, 34.0);
+    label.setFrameOrigin(NSPoint::new(pad, ((size.height - text.height) / 2.0).round()));
+    button.setFrameOrigin(NSPoint::new(pad + text.width + gap, ((size.height - press.height) / 2.0).round()));
+
+    let area = page.bounds().size;
+    let y = if page.isFlipped() { area.height - size.height - 16.0 } else { 16.0 };
+    let pill = NSBox::initWithFrame(NSBox::alloc(mtm), NSRect::new(NSPoint::new(area.width - size.width - 20.0, y), size));
+    pill.setBoxType(NSBoxType::Custom);
+    pill.setTitlePosition(NSTitlePosition::NoTitle);
+    pill.setCornerRadius(size.height / 2.0);
+    pill.setBorderWidth(1.0);
+    pill.setBorderColor(&NSColor::separatorColor());
+    pill.setFillColor(&NSColor::windowBackgroundColor());
+    pill.setContentViewMargins(NSSize::new(0.0, 0.0));
+    if let Some(content) = pill.contentView() {
+        content.addSubview(&label);
+        content.addSubview(&button);
+    }
+    // Stay in that corner when the window is resized.
+    let below = if page.isFlipped() { NSAutoresizingMaskOptions::ViewMinYMargin } else { NSAutoresizingMaskOptions::ViewMaxYMargin };
+    pill.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | below);
+    page.addSubview(&pill);
+    SHOWN.with(|s| s.borrow_mut().insert(browser, pill));
+}
+
+pub fn drop_mark(browser: i32) {
+    if let Some(pill) = SHOWN.with(|s| s.borrow_mut().remove(&browser)) {
+        pill.removeFromSuperview();
+    }
 }
 
 /// Security S1: "<label> wants to control Morph. Allow?" as a native alert

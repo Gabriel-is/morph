@@ -75,6 +75,16 @@ test('kept by the person, it comes back after a restart, and can be undone for o
   };
   await first.page.reload();
   await remixed(first.page, 'the next load, without a restart');
+  // Keeping a changed one replaces it, in this tab too.
+  await mcp.tool('remove_lens');
+  await mcp.tool('apply_lens', { css: 'body { background: rgb(0, 9, 0) !important }' });
+  await mcp.tool('keep_lens');
+  await first.page.reload();
+  assert.equal(await background(first.page), 'rgb(0, 9, 0)');
+  assert.deepEqual(await visible(first.page, 'h1'), ['Daily Signal']);
+  await mcp.tool('remove_lens');
+  await mcp.tool('apply_lens', { css: RED, changes: [{ do: 'hide', selector: '#promo' }, { do: 'text', selector: 'h1', text: 'My paper' }] });
+  await mcp.tool('keep_lens');
   await first.page.goto(site.other('lens.html'));
   assert.equal(await background(first.page), 'rgb(255, 255, 255)', 'another site is left alone');
   await first.morph.close();
@@ -193,6 +203,36 @@ test('it follows a page that adds, rebuilds and restyles things', async (t) => {
   await page.evaluate(() => { new MutationObserver(() => { const h = document.querySelector('h1'); if (h.textContent !== 'Title') h.outerHTML = '<h1>Title</h1>'; }).observe(document.body, { childList: true, subtree: true }); document.querySelector('h1').outerHTML = '<h1>Title</h1>'; });
   await wait(500);
   assert.equal(await page.evaluate(() => 1 + 1), 2);
+});
+
+test('hiding tracks removals and attributes, and a move waits for its target', async (t) => {
+  const s = await serve(t, { '/': `<!doctype html><title>App</title><ul id="a"><li>1</li><li>2</li><li>3</li></ul><p class="x">P</p><p data-kind="ok">Q</p>
+    <div id="from"><i>one</i><i>two</i><button><i>in a button</i></button></div>` });
+  const profileDir = newProfile(t);
+  write(profileDir, s.site, [{ css: null, changes: [
+    { do: 'hide', selector: '#a li:last-child' }, { do: 'hide', selector: '.ad' }, { do: 'hide', selector: '[data-kind="ad"]' },
+    { do: 'move', selector: '#from i', to: 'start', target: '#late' },
+  ] }]);
+  const { morph, page } = await open(t, { url: s.url('/'), profileDir });
+  const change = async (f) => { await page.evaluate(f); await wait(400); };
+  assert.deepEqual(await visible(page, '#a li'), ['1', '2']);
+  await change(() => document.querySelector('#a li:last-child').remove());
+  assert.deepEqual(await visible(page, '#a li'), ['1']);
+  await change(() => { document.querySelector('.x').className = 'ad'; document.querySelector('[data-kind]').dataset.kind = 'ad'; });
+  assert.deepEqual(await visible(page, 'p'), []);
+  await change(() => { document.querySelector('.ad').className = 'x'; });
+  assert.deepEqual(await visible(page, 'p'), ['P']);
+
+  await change(() => { const d = document.createElement('div'); d.id = 'late'; d.append('L'); document.body.append(d); });
+  assert.deepEqual(await visible(page, '#late'), ['onetwoL'], 'moved once there was a target, in order');
+  assert.deepEqual(await visible(page, 'button'), ['in a button'], "one that can't be moved doesn't stop the rest");
+
+  // What an agent hid stays hidden when the kept lens lets go of it.
+  const mcp = await bridge(t, morph);
+  await mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '.x' }] });
+  await change(() => { document.querySelector('.x').classList.add('ad'); });
+  await change(() => { document.querySelector('.x').classList.remove('ad'); });
+  assert.deepEqual(await visible(page, 'p'), []);
 });
 
 test('a control keeps its words, and what a kept lens brings into view is still withheld from agents', async (t) => {
