@@ -184,6 +184,14 @@ test('after a crash during the restore, Morph asks instead of trying again', asy
   await saved('article.html');
   await no.showing('article.html');
   assert.ok(!existsSync(marker));
+  await no.morph.close();
+
+  // The only saved page was asked for anyway: nothing left to ask about.
+  writeFileSync(marker, '');
+  const same = await launch(site.url('article.html'));
+  await same.showing('article.html');
+  assert.ok(!existsSync(marker));
+  assert.doesNotMatch(same.morph.log(), /asking before/);
 });
 
 test('nothing lands in a private window, and one left open costs no tabs', async (t) => {

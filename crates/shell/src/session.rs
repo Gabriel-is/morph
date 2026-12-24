@@ -70,13 +70,16 @@ pub fn start(first: &Browser) {
     let (file, marker) = (config.profile_dir.join("morph-tabs.json"), config.profile_dir.join("morph-tabs-restoring"));
     let crashed = marker.exists();
     let owed = read(&file);
-    let count = owed.len();
     SESSION.with(|s| {
         *s.borrow_mut() = Some(Session { file, marker, owed, loading: HashMap::new(), saved: None, seen: None, since: None });
     });
     // First, so a saved page that's also asked for now opens only once.
     placed(first.identifier(), &config.url);
-    if crashed && count > 0 {
+    let count = SESSION.with(|s| s.borrow().as_ref().map_or(0, |s| s.owed.len()));
+    if count == 0 {
+        // Nothing to bring back, so nothing to ask about either.
+        SESSION.with(|s| if let Some(s) = s.borrow().as_ref() { let _ = std::fs::remove_file(&s.marker); });
+    } else if crashed {
         log!("morph: last time Morph stopped while bringing your tabs back; asking before trying again");
         std::thread::spawn(move || ask(count, answer));
     } else {
