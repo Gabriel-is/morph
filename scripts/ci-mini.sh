@@ -46,7 +46,10 @@ finish() {
   # The tests run in their own process group, so this stops all of them.
   [ -z "$tests" ] || kill -TERM -- "-$tests" 2>/dev/null || true
   # Interrupted or failed before a verdict: never leave the check waiting.
-  [ $reported = 1 ] || status error "stopped before the tests finished" || true
+  if [ $reported = 0 ]; then
+    status error "stopped before the tests finished" || true
+    [ -n "${CI_MINI_LOG:-}" ] || rm -f "$log"
+  fi
   rm -rf "$work" || { sleep 2; rm -rf "$work"; } # a dying test may still write
   git worktree prune
   exit "$code"
