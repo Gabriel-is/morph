@@ -2,7 +2,7 @@
 // call or patch it; a lens itself is only data (docs/design/lenses.md).
 // `refs` are the elements for changes that named a snapshot ref.
 (payload, ...refs) => {
-  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false, planted: new Set(), calls: [], kept: null, theirs: new Set(), marked: new Set() });
+  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false, planted: new Set(), calls: [], kept: null, theirs: new Set(), marked: new Set(), theme: null });
   const MAX = 1000;
   // Things a person acts on. A lens must not change what one says it does.
   const CONTROL = 'a, area, button, input, select, textarea, option, optgroup, label, legend, summary, output, meter, progress, [contenteditable]:not([contenteditable="false"]), '
@@ -201,11 +201,13 @@
     const had = state.active;
     // "Show original" can be taken back, unless a change belonged to a ref.
     const calls = state.calls;
-    state.shelved = payload.shelve && had && !calls.some((c) => c.changes.some((o) => o.ref)) ? calls : null;
+    state.shelved = payload.shelve && had && !calls.some((c) => c.changes?.some((o) => o.ref)) ? calls : null;
     state.fromFile &&= !!state.shelved; // what comes next is another lens
     state.active = false;
     state.kept?.stop();
     state.kept = null;
+    state.theme?.stop();
+    state.theme = null;
     state.calls = [];
     document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s));
     state.sheets.length = 0;
@@ -214,6 +216,10 @@
     report();
     return { had, lost: undoTo(0) };
   }
+
+  // A theme that ships inside Morph (themes in lib.rs). The payload only
+  // names it; Morph put the code in this world, where the page can't reach.
+  const wear = (name) => { state.theme ??= globalThis.__morphThemes[name](state); };
 
   const fail = (m) => { throw new Error(`lens: ${m}`); };
   const describe = (o) => `${o.do} ${o.ref ?? o.selector}${o.contains ? ` containing ${JSON.stringify(o.contains)}` : ''}`;
@@ -446,6 +452,7 @@
         document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
         state.sheets.push(sheet);
       }
+      for (const { theme } of calls) if (theme) wear(theme);
     } catch { clearIfUnused(); return; } // edited into something a lens may not do
     state.active = true;
     state.calls = structuredClone(calls);
@@ -599,6 +606,18 @@
     state.shelved = null;
     if (calls && !state.active) keep(calls);
     return;
+  }
+
+  if (payload.theme) {
+    if (state.theme) return { already: true };
+    guard();
+    wear(payload.theme);
+    state.active = true;
+    state.shelved = null;
+    state.calls.push({ theme: payload.theme });
+    state.fromFile &&= state.calls.length > 1;
+    report();
+    return { already: false };
   }
 
   const mark = state.undo.length;

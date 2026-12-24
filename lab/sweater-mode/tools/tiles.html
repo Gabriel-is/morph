@@ -1,0 +1,79 @@
+<!doctype html><meta charset=utf-8><title>Sweater tiles</title>
+<!-- Draws the see-through wool tiles that go over any colour. tiles.mjs saves them. -->
+<script>
+const rng = (seed) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const D = (a) => `rgba(38,22,14,${a})`, L = (a) => `rgba(255,250,240,${a})`;
+const wrap = (x, W, H, draw) => { for (const ox of [0, W, -W]) for (const oy of [0, H, -H]) { x.save(); x.translate(ox, oy); draw(); x.restore(); } };
+const canvas = (W, H) => { const c = document.createElement('canvas'); c.width = W; c.height = H; return [c, c.getContext('2d')]; };
+// Loose fibres: the fuzzy part.
+function fuzz(x, W, H, R, n, k = 1) {
+  for (let i = 0; i < n; i++) {
+    const X = R() * W, Y = R() * H, a = R() * 6.3, l = 5 + R() * 13, b = (R() - 0.5) * 1.8;
+    x.strokeStyle = R() < 0.62 ? L((0.12 + R() * 0.2) * k) : D((0.03 + R() * 0.05) * k); x.lineWidth = 0.6 + R() * 0.6;
+    wrap(x, W, H, () => { x.beginPath(); x.moveTo(X, Y); x.quadraticCurveTo(X + Math.cos(a) * l / 2 - Math.sin(a) * b * l / 3, Y + Math.sin(a) * l / 2 + Math.cos(a) * b * l / 3, X + Math.cos(a) * l, Y + Math.sin(a) * l); x.stroke(); });
+  }
+}
+// One leg of a stitch: a fat strand of two-ply yarn, light in the middle.
+function leg(x, cx, cy, B, A, lean, k) {
+  x.save(); x.translate(cx, cy); x.rotate(lean);
+  const shape = () => { x.beginPath(); x.moveTo(0, -A); x.bezierCurveTo(B * 1.25, -A * 0.75, B * 1.25, A * 0.55, 0, A); x.bezierCurveTo(-B * 1.25, A * 0.55, -B * 1.25, -A * 0.75, 0, -A); };
+  x.globalCompositeOperation = 'destination-out'; shape(); x.fill(); x.globalCompositeOperation = 'source-over';
+  const g = x.createLinearGradient(-B, 0, B, 0);
+  g.addColorStop(0, D(0.08 * k)); g.addColorStop(0.2, D(0)); g.addColorStop(0.42, L(0.34 * k)); g.addColorStop(0.64, L(0.08 * k)); g.addColorStop(0.82, D(0.03 * k)); g.addColorStop(1, D(0.13 * k));
+  x.fillStyle = g; shape(); x.fill(); shape(); x.clip(); x.lineWidth = 1.1;
+  for (let i = -5; i < 6; i++) { x.strokeStyle = D(0.05 * k); x.beginPath(); x.moveTo(-B, i * A * 0.3 + B * 0.8); x.quadraticCurveTo(0, i * A * 0.3, B, i * A * 0.3 - B * 0.8); x.stroke(); }
+  x.restore();
+}
+// Stockinette, the smooth side of a sweater: columns of Vs.
+function knit(W, H, cols, rows, seed, { k = 1, n = 300 } = {}) {
+  const [c, x] = canvas(W, H), R = rng(seed), cw = W / cols, rh = H / rows;
+  x.fillStyle = D(0.19 * k); x.fillRect(0, 0, W, H);
+  for (let j = rows; j >= 0; j--) for (let i = 0; i < cols; i++) {
+    const jx = (R() - 0.5) * cw * 0.05, jy = j === 0 || j === rows ? 0 : (R() - 0.5) * rh * 0.08;
+    for (const s of [1, -1]) for (const ox of [0, W, -W]) leg(x, (i + 0.5 - s * 0.235) * cw + (j % rows ? jx : 0) + ox, j * rh + jy, cw * 0.235, rh * 0.80, -s * 0.46, k);
+  }
+  fuzz(x, W, H, R, n, k);
+  return c;
+}
+// Ribbing, as on cuffs and collars.
+function rib(W, H, cols, rows, seed, k = 1) {
+  const [c, x] = canvas(W, H), R = rng(seed), cw = W / cols, rh = H / rows;
+  x.fillStyle = D(0.22 * k); x.fillRect(0, 0, W, H);
+  for (let j = rows; j >= 0; j--) for (let i = 0; i < cols; i++) for (const s of [1, -1]) leg(x, (i + 0.4 - s * 0.17) * cw, j * rh, cw * 0.19, rh * 0.80, -s * 0.40, k);
+  for (let i = 0; i < cols; i++) { const g = x.createLinearGradient((i + 0.68) * cw, 0, (i + 1.08) * cw, 0); g.addColorStop(0, D(0)); g.addColorStop(0.5, D(0.17 * k)); g.addColorStop(1, D(0)); x.fillStyle = g; x.fillRect((i + 0.68) * cw, 0, cw * 0.4, H); }
+  fuzz(x, W, H, R, 120, k);
+  return c;
+}
+const url = (c, q = 0.5) => c.toDataURL('image/webp', q);
+// Felt mat with a brass button in each corner, for photos (nine-slice, 28 px).
+function pin() {
+  const [c, x] = canvas(84, 84);
+  x.fillStyle = '#e9dcc3'; x.beginPath(); x.roundRect(3, 3, 78, 78, 9); x.fill();
+  x.strokeStyle = 'rgba(155,47,54,.9)'; x.lineWidth = 2; x.setLineDash([5, 4]); x.strokeRect(9, 9, 66, 66); x.setLineDash([]);
+  for (const [X, Y] of [[12, 12], [72, 12], [12, 72], [72, 72]]) {
+    x.fillStyle = 'rgba(38,22,14,.35)'; x.beginPath(); x.arc(X + 1, Y + 1.5, 10, 0, 7); x.fill();
+    const g = x.createRadialGradient(X - 3, Y - 4, 1, X, Y, 10); g.addColorStop(0, '#e8747a'); g.addColorStop(1, '#8c2730');
+    x.fillStyle = g; x.beginPath(); x.arc(X, Y, 9.5, 0, 7); x.fill();
+    x.fillStyle = '#3d1014'; for (const [a, b] of [[-3, -3], [3, -3], [-3, 3], [3, 3]]) { x.beginPath(); x.arc(X + a, Y + b, 1.5, 0, 7); x.fill(); }
+  }
+  return c;
+}
+// A Fair Isle band: diamonds and hearts, one V per cell.
+function isle() {
+  const rows = ['#.#.#.#.#.#.#.#.', '................', '...#.......#.#..', '..###.....#####.', '.##.##....#####.', '..###......###..', '...#........#...', '................', '#.#.#.#.#.#.#.#.'];
+  const u = 6, [c, x] = canvas(16 * u, rows.length * u);
+  x.fillStyle = '#f1e6d2'; x.fillRect(0, 0, c.width, c.height);
+  rows.forEach((r, j) => [...r].forEach((v, i) => {
+    x.strokeStyle = v === '#' ? (j < 1 || j > 7 ? '#265c4e' : i > 8 ? '#9b2f36' : '#2b4a79') : 'rgba(120,95,65,.18)'; x.lineWidth = v === '#' ? 2.6 : 1.4; x.lineCap = 'round';
+    x.beginPath(); x.moveTo(i * u + 1, j * u + 0.6); x.lineTo(i * u + 3, j * u + 4.6); x.lineTo(i * u + 5, j * u + 0.6); x.stroke();
+  }));
+  return c;
+}
+window.tiles = () => ({
+  knit: url(knit(256, 256, 8, 11, 7, { n: 420 })),
+  fine: url(knit(192, 192, 12, 16, 11, { k: 0.55, n: 170 })),
+  pin: url(pin(), 0.9),
+  isle: url(isle(), 0.9),
+  rib: url(rib(256, 116, 8, 5, 5)),
+});
+</script>

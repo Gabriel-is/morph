@@ -114,6 +114,19 @@ pub fn list() -> Value {
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
+            "name": "apply_theme",
+            "description": "Dress the page the user is looking at in one of Morph's own themes. sweater: the page as if knitted, with wool backgrounds in the site's own colours, stitched buttons and borders, and cross-stitched headings; photos stay photos. remove_lens takes it off, keep_lens asks the user whether to keep it for this site.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "theme": { "type": "string", "enum": morph_lens::THEMES },
+                    "observe": { "type": "string", "enum": ["diff", "full", "none"], "default": "diff", "description": "What to return about the page afterwards: only what changed since your last snapshot (diff), the whole snapshot (full), or nothing" }
+                },
+                "required": ["theme"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "remove_lens",
             "description": "Undo every apply_lens on this page, in place: the page isn't loaded again, so scroll position and typed text stay. A remix the user keeps comes back on the next visit.",
             "inputSchema": {
@@ -260,6 +273,15 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
                 out.structured["trust"]["untrusted"].as_array_mut().expect("trust lists fields").push(json!("hard_to_read"));
             }
             Ok(out)
+        }
+        "apply_theme" => {
+            let name = arg(args, "theme")?;
+            let url = browser.page_info().await?["url"].as_str().unwrap_or_default().to_ascii_lowercase();
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                bail!("refused: only http and https pages can be remixed");
+            }
+            let verb = if browser.wear_theme(name).await? { format!("the page now wears the {name} theme") } else { format!("the page already wears the {name} theme") };
+            act(browser, args, verb, browser.page_info().await?).await
         }
         "remove_lens" => {
             let r = browser.remove_lens().await?;

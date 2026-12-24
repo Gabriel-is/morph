@@ -14,7 +14,7 @@
 use crate::cookies::Ask;
 use crate::marks;
 use cef::*;
-use morph_lens::{Kept, LENS_JS};
+use morph_lens::{Kept, LENS_JS, lens_js_with_themes};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -67,10 +67,12 @@ fn script(kept: &[Kept]) -> String {
     if kept.is_empty() {
         return String::new();
     }
+    let themed = kept.iter().flat_map(|k| &k.calls).any(|c| c["theme"].is_string());
+    let js = if themed { lens_js_with_themes() } else { LENS_JS };
     let sites: Vec<Value> = kept.iter().map(|k| json!([k.site, k.calls])).collect();
     format!(
         "(() => {{ if (top !== self || !/^https?:$/.test(location.protocol)) return; \
-         const kept = new Map({}).get(location.host); if (kept) ({LENS_JS})({{ kept }}); }})()",
+         const kept = new Map({}).get(location.host); if (kept) ({js})({{ kept }}); }})()",
         Value::from(sites)
     )
 }
@@ -229,7 +231,7 @@ fn decide(s: &Settings, lens: Kept) -> Result<Value, String> {
 /// "new styling, 2 parts hidden, 1 part rewritten"
 fn summary(lens: &Kept) -> String {
     let count = |kind: &str| lens.calls.iter().flat_map(|c| c["changes"].as_array().into_iter().flatten()).filter(|c| c["do"] == kind).count();
-    let mut parts = Vec::new();
+    let mut parts: Vec<String> = lens.calls.iter().filter_map(|c| c["theme"].as_str()).map(|t| format!("the {t} theme")).collect();
     if lens.calls.iter().any(|c| c["css"].is_string()) {
         parts.push("new styling".to_string());
     }

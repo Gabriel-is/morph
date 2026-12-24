@@ -5,10 +5,56 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use std::path::{Path, PathBuf};
 
 /// Applies and undoes lenses; runs in Morph's isolated world.
 pub const LENS_JS: &str = include_str!("lens.js");
+
+/// Themes that ship inside Morph. An agent or a file can only name one; the
+/// look, pictures and font are compiled in. They may do what a lens may not
+/// (draw textures, use a font, look at the page), because they're our code.
+pub const THEMES: &[&str] = &["sweater"];
+
+/// `LENS_JS` that also knows the themes, for calls that put one on. The
+/// textures and font are 180 KB as text, so only those calls carry them.
+pub fn lens_js_with_themes() -> &'static str {
+    static JS: OnceLock<String> = OnceLock::new();
+    JS.get_or_init(|| {
+        let assets = json!({
+            "knit": base64(include_bytes!("sweater/knit.webp")),
+            "fine": base64(include_bytes!("sweater/fine.webp")),
+            "rib": base64(include_bytes!("sweater/rib.webp")),
+            "pin": base64(include_bytes!("sweater/pin.webp")),
+            "isle": base64(include_bytes!("sweater/isle.webp")),
+            "stitch": base64(include_bytes!("sweater/stitch.woff2")),
+        });
+        format!(
+            "(payload, ...refs) => {{ globalThis.__morphThemes ??= {{ sweater: (state) => ({})(state, {assets}) }}; return ({LENS_JS})(payload, ...refs); }}",
+            include_str!("sweater/sweater.js")
+        )
+    })
+}
+
+pub fn check_theme(name: &str) -> Result<()> {
+    if !THEMES.contains(&name) {
+        bail!("no theme called {name:?}; there is: {}", THEMES.join(", "));
+    }
+    Ok(())
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = c.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
 pub const MAX_CHANGES: usize = 100;
 const MAX_CSS: usize = 200_000;
 const MAX_TEXT: usize = 5_000;
@@ -117,6 +163,11 @@ impl Kept {
         let calls = calls.as_array().filter(|c| !c.is_empty() && c.len() <= MAX_CALLS).ok_or_else(|| anyhow!("a kept lens has 1 to {MAX_CALLS} calls"))?;
         let mut checked = Vec::new();
         for c in calls {
+            if let Some(name) = c["theme"].as_str() {
+                check_theme(name)?;
+                checked.push(json!({ "theme": name }));
+                continue;
+            }
             let css = c["css"].as_str();
             if let Some(css) = css {
                 check_css(css)?;
@@ -220,6 +271,20 @@ mod tests {
         ] {
             assert!(check_css(css).is_err(), "{css}");
         }
+    }
+
+    #[test]
+    fn base64_is_standard() {
+        for (raw, b64) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")] {
+            assert_eq!(base64(raw.as_bytes()), b64);
+        }
+    }
+
+    #[test]
+    fn a_theme_can_only_be_named() {
+        let k = Kept::new("a.b", &json!([{ "theme": "sweater", "css": "a { background: url(x) }", "code": "alert(1)" }])).unwrap();
+        assert_eq!(k.calls, [json!({ "theme": "sweater" })]);
+        assert!(Kept::new("a.b", &json!([{ "theme": "constructor" }])).is_err());
     }
 
     #[test]

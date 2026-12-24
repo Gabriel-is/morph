@@ -7,7 +7,7 @@
 
 use crate::browser::Browser;
 use anyhow::{Result, bail};
-use morph_lens::{Kept, LENS_JS, MAX_CHANGES, check_change, check_css};
+use morph_lens::{Kept, LENS_JS, MAX_CHANGES, check_change, check_css, check_theme, lens_js_with_themes};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -65,12 +65,13 @@ impl Browser {
     }
 
     async fn run_lens(&self, payload: Value, refs: Vec<String>) -> Result<Value> {
+        let js = if payload["theme"].is_string() { lens_js_with_themes() } else { LENS_JS };
         let mut args = vec![json!({ "value": payload })];
         args.extend(refs.into_iter().map(|id| json!({ "objectId": id })));
         let r = self
             .page_call(
                 "Runtime.callFunctionOn",
-                json!({ "executionContextId": self.world().await?, "functionDeclaration": LENS_JS, "arguments": args, "returnByValue": true }),
+                json!({ "executionContextId": self.world().await?, "functionDeclaration": js, "arguments": args, "returnByValue": true }),
             )
             .await?;
         if let Some(e) = r.get("exceptionDetails") {
@@ -121,6 +122,18 @@ impl Browser {
                 .map(|f| (f["text"].as_str().unwrap_or_default().to_string(), f["contrast"].as_f64().unwrap_or(0.0)))
                 .collect(),
         })
+    }
+
+    /// Dress the page in one of Morph's own themes. False if it already was.
+    pub async fn wear_theme(&self, name: &str) -> Result<bool> {
+        check_theme(name)?;
+        let document = self.document_id().await?;
+        let v = self.run_lens(json!({ "theme": name }), vec![]).await?;
+        if self.document_id().await? != document {
+            let _ = self.run_lens(json!({ "remove": true }), vec![]).await;
+            bail!("the page changed while it was being remixed; try again");
+        }
+        Ok(v["already"] != true)
     }
 
     /// Ask the person to keep what's on the page for every visit to its site.
