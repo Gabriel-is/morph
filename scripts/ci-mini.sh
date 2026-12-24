@@ -57,7 +57,8 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT TERM HUP
 
-status pending "testing on $(hostname -s)"
+# No machine name: statuses on a public repo are public.
+status pending "testing on our Mac"
 git worktree add -q --detach "$work/morph" "$sha"
 # What main would become: the branch with today's main merged in.
 if ! git -C "$work/morph" -c user.name=ci-mini -c user.email=ci-mini@localhost -c commit.gpgsign=false \
@@ -67,10 +68,13 @@ if ! git -C "$work/morph" -c user.name=ci-mini -c user.email=ci-mini@localhost -
   echo "ci-mini: $why" >&2
   exit 1
 fi
+base="$(git rev-parse --short=10 origin/main)"
 for d in .cef target; do
   if [ -d "$here/$d" ]; then /bin/cp -Rc "$here/$d" "$work/morph/$d"; fi
 done
 rm -rf "$work/morph/target/bundle" # must come from this commit
+# Newer than any build we copied, so cargo rebuilds what differs.
+git -C "$work/morph" ls-files -z | (cd "$work/morph" && xargs -0 touch -h)
 echo "ci-mini: testing ${sha:0:12} (log: $log)"
 started=$SECONDS
 set -m # own process group, and `wait` lets the traps above run at once
@@ -83,7 +87,7 @@ pass="$(sed -n 's/^ℹ pass //p' "$log" | tail -1)"
 fail="$(sed -n 's/^ℹ fail //p' "$log" | tail -1)"
 # test.sh passing without a test count would mean nothing ran.
 [ "${pass:-0}" -gt 0 ] || result=failure
-status "$result" "${pass:-0} passed, ${fail:-?} failed, $(((SECONDS - started) / 60)) min on $(hostname -s)"
+status "$result" "${pass:-0} passed, ${fail:-?} failed, $(((SECONDS - started) / 60)) min on our Mac, with main at $base"
 reported=1
 echo "ci-mini: $result: ${pass:-0} passed, ${fail:-?} failed in $((SECONDS - started)) s"
 if [ "$result" != success ]; then

@@ -39,7 +39,92 @@ fn is_user_page(t: &Value) -> bool {
             .is_some_and(|u| u.starts_with("chrome-extension://") || u.starts_with("devtools://"))
 }
 
+/// Does a field hold a password, card number or one-time code? All arguments
+/// in lower case. Used for snapshots and pictures alike.
+pub fn is_secret(ty: &str, autocomplete: &str, names: &[String]) -> bool {
+    const WORDS: [&str; 6] = ["passw", "passcode", "passphrase", "pwd", "cvv", "cvc"];
+    const JOINED: [&str; 7] = ["cardnum", "ccnum", "onetime", "securitycode", "verificationcode", "socialsecurity", "otpcode"];
+    // Too short to look for inside other words.
+    const WHOLE: [&str; 4] = ["otp", "pin", "csc", "ssn"];
+    ty == "password"
+        || autocomplete.split_whitespace().any(|t| t.starts_with("cc-") || t == "one-time-code" || t.ends_with("-password"))
+        || names.iter().any(|n| {
+            let joined = n.replace(['-', '_'], "");
+            n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| WHOLE.contains(&w)) || WORDS.iter().any(|w| n.contains(w)) || JOINED.iter().any(|w| joined.contains(w))
+        })
+}
+
+/// What only Chromium can find on a page: it sees into closed web components,
+/// where page scripts, and ours, can't. All by backend id, main document only.
+#[derive(Default)]
+pub struct Pierced {
+    pub fields_and_frames: Vec<i64>,
+    /// Text inside closed web components.
+    pub closed_text: Vec<i64>,
+}
+
+impl Pierced {
+    /// From `DOMSnapshot.captureSnapshot`: a flat list, so depth doesn't
+    /// matter (`DOM.getDocument` nests, and fails on deep pages).
+    fn from_snapshot(snap: &Value) -> Self {
+        let mut found = Pierced::default();
+        let string = |v: &Value| usize::try_from(v.as_i64().unwrap_or(-1)).ok().and_then(|i| snap["strings"][i].as_str()).unwrap_or_default();
+        // The first document is the page; the others are frames, and a frame is
+        // covered as a whole.
+        let nodes = &snap["documents"][0]["nodes"];
+        let parents: Vec<Option<usize>> = nodes["parentIndex"].as_array().into_iter().flatten().map(|p| p.as_u64().map(|p| p as usize)).collect();
+        // What kind of shadow root a node is, for the few that are one.
+        let rare = &nodes["shadowRootType"];
+        let roots: std::collections::HashMap<usize, &str> = rare["index"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .zip(rare["value"].as_array().into_iter().flatten())
+            .filter_map(|(i, v)| Some((i.as_u64()? as usize, string(v))))
+            .collect();
+        for n in 0..parents.len() {
+            let Some(id) = nodes["backendNodeId"][n].as_i64() else { continue };
+            let name = string(&nodes["nodeName"][n]);
+            let wanted = ["INPUT", "TEXTAREA", "IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"].iter().any(|w| name.eq_ignore_ascii_case(w));
+            let text = nodes["nodeType"][n] == 3 && !string(&nodes["nodeValue"][n]).trim().is_empty();
+            if !wanted && !text {
+                continue;
+            }
+            // The shadow roots it's in. Inside "user-agent" ones is Chromium's own.
+            let around: Vec<&str> = std::iter::successors(Some(n), |&n| parents[n]).filter_map(|n| roots.get(&n).copied()).collect();
+            if around.contains(&"user-agent") {
+                continue;
+            }
+            if wanted {
+                found.fields_and_frames.push(id);
+            } else if around.contains(&"closed") {
+                found.closed_text.push(id);
+            }
+        }
+        found
+    }
+}
+
 impl Browser {
+    pub async fn pierced(&self) -> Result<Pierced> {
+        let r = self.page_call("DOMSnapshot.captureSnapshot", json!({ "computedStyles": [] })).await?;
+        if !r["documents"][0]["nodes"]["backendNodeId"].is_array() {
+            anyhow::bail!("couldn't look through the page");
+        }
+        Ok(Pierced::from_snapshot(&r))
+    }
+
+    /// Handles to nodes in Morph's isolated world, for a script there.
+    pub async fn resolve_all(&self, backend_ids: &[i64]) -> Result<Vec<Value>> {
+        let ctx = self.world().await?;
+        let mut out = Vec::new();
+        for id in backend_ids {
+            let r = self.page_call("DOM.resolveNode", json!({ "backendNodeId": id, "executionContextId": ctx })).await?;
+            out.push(json!({ "objectId": r["object"]["objectId"] }));
+        }
+        Ok(out)
+    }
+
     pub fn new(cdp: Cdp) -> Self {
         Self { cdp, page: Mutex::new(None), refs: Mutex::new(RefMap::default()), baseline: Mutex::new(None), world: Mutex::new(None) }
     }
@@ -164,6 +249,8 @@ pub struct Snapshot {
     pub refs: usize,
     /// The page was still loading when the snapshot was taken (timed out).
     pub loading: bool,
+    /// A lens is on the page, so this isn't the site's own version.
+    pub remixed: bool,
 }
 
 /// How long a snapshot waits for a loading page before taking what's there.
@@ -198,10 +285,7 @@ impl Browser {
             let get = |k: &str| {
                 attrs.chunks(2).find(|c| c[0] == k).and_then(|c| c[1].as_str()).unwrap_or("").to_ascii_lowercase()
             };
-            let (ty, ac) = (get("type"), get("autocomplete"));
-            if ty == "password"
-                || ac.split_whitespace().any(|t| t.starts_with("cc-") || t == "one-time-code" || t.ends_with("-password"))
-            {
+            if is_secret(&get("type"), &get("autocomplete"), &[get("name"), get("id")]) {
                 out.insert(b);
             }
         }
@@ -322,14 +406,26 @@ impl Browser {
     async fn take(&self, mode: Mode, show_hidden: bool) -> Result<(Snapshot, String)> {
         let ready = self.wait_until_ready().await?;
         let doc = self.document_id().await?;
-        let nodes = self.raw_ax_tree().await?;
+        let mut nodes = self.raw_ax_tree().await?;
         let info = self.page_info().await?;
         let secrets = self.secret_fields(&nodes).await;
         // Only full mode shows free text, so only it needs the layout pass.
-        let hidden = if mode == Mode::Full { self.hidden_text().await } else { Default::default() };
+        let mut hidden = if mode == Mode::Full { self.hidden_text().await } else { Default::default() };
+        let remixed = self.is_remixed().await;
+        let mut withheld = Vec::new();
+        if remixed {
+            let revealed = match self.revealed_by_lens().await {
+                Ok(Some(ids)) => ids,
+                // Can't tell what the lens brought into view: call all of it hidden.
+                _ => nodes.iter().filter_map(|n| n["backendDOMNodeId"].as_i64()).collect(),
+            };
+            // Only these: text the lens made faint is the readability report's.
+            withheld = snapshot::withhold(&mut nodes, &revealed);
+            hidden.extend(revealed);
+        }
         let mut refs = self.refs.lock().await;
         refs.reset_for(&doc);
-        let text = snapshot::render(&nodes, &mut refs, mode, &secrets, &hidden, show_hidden);
+        let text = snapshot::render(&nodes, &mut refs, mode, &secrets, &hidden, show_hidden, withheld);
         let count = text.matches(" ref=").count();
         Ok((
             Snapshot {
@@ -338,8 +434,28 @@ impl Browser {
                 text,
                 refs: count,
                 loading: !ready,
+                remixed,
             },
             doc,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_secret;
+
+    #[test]
+    fn secret_fields_by_type_autocomplete_and_name() {
+        let named = |n: &str| is_secret("text", "", &[n.to_string()]);
+        assert!(is_secret("password", "", &[]));
+        assert!(is_secret("text", "section-a cc-number", &[]));
+        assert!(is_secret("text", "current-password", &[]));
+        for n in ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "cc-number", "cc_num", "one-time-code", "otp", "user[pin]", "card-csc", "ssn", "security-code"] {
+            assert!(named(n), "{n}");
+        }
+        for n in ["note", "email", "passenger", "discard", "compass", "phone", "shipping", "hotpink", "spinner"] {
+            assert!(!named(n), "{n}");
+        }
     }
 }
