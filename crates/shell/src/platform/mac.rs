@@ -96,14 +96,37 @@ pub fn install_application() {
     );
 }
 
-pub(super) fn prepare_surface_impl(surface: Surface) {
+pub(super) fn prepare_surface_impl(surface: Surface, background: bool) {
     let mtm = MainThreadMarker::new().expect("must run on the main thread");
     let policy = match surface {
         // Off-screen: no Dock icon, no menu bar, never steals focus.
         Surface::Offscreen => NSApplicationActivationPolicy::Prohibited,
+        Surface::Native if background => NSApplicationActivationPolicy::Prohibited,
         Surface::Native => NSApplicationActivationPolicy::Regular,
     };
     NSApp(mtm).setActivationPolicy(policy);
+}
+
+/// Say something in an alert before Chromium is running. Main thread.
+pub fn tell(message: &str, info: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    NSApp(mtm).setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let alert = objc2_app_kit::NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(message));
+    alert.setInformativeText(&NSString::from_str(info));
+    #[allow(deprecated)]
+    NSApp(mtm).activateIgnoringOtherApps(true);
+    alert.runModal();
+}
+
+/// Bring Morph's windows to the front (not in tests' background mode).
+pub fn come_forward() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApp(mtm);
+    if app.activationPolicy() == NSApplicationActivationPolicy::Regular {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
 }
 
 thread_local! {

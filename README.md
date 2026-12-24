@@ -26,9 +26,20 @@ target/bundle/morph.app/Contents/MacOS/morph --url=https://example.com
 ```
 
 Switches: `--url`, `--headed` (native window; default is off-screen), `--cdp-loopback` (see below),
-`--profile-dir` (default: fresh temp dir, removed on exit), `--adblock-lists=<dir>` (Morph blocks
+`--profile-dir` (see below), `--adblock-lists=<dir>` (Morph blocks
 ads and trackers with no flags; this uses the `*.txt` Adblock Plus lists in the folder instead of the
 bundled EasyList + EasyPrivacy). Run `./scripts/fetch-filters.sh` before bundling to include those lists. See `docs/design/` for design notes.
+
+**Profiles.** A window you open keeps its profile in `~/Library/Application Support/Morph/Profile`, so
+cookies on kept sites, history and bookmarks survive a restart. Opening Morph again adds a tab to the
+window that's running. Off-screen runs, and windows a program starts (`morph-mcp --launch`), get a
+temporary profile that's removed on exit; `--temp-profile` gives you one too. `--profile-dir=<dir>` picks
+any folder. Morph refuses one that other users can open.
+
+A kept profile's cookies and saved passwords are encrypted with a key in your login Keychain
+("MorphApp Safe Storage"), so macOS may ask you to allow Morph; choose "Always Allow". A build that isn't
+signed with a certificate asks again after every rebuild. `--insecure-mock-keychain` uses a public key instead, for tests.
+History and site storage are never encrypted by Chromium, whatever the key.
 
 Every page runs in Chromium's sandbox, so a hostile one can't read your files. `--no-sandbox` turns that
 off for debugging and prints a warning; never browse with it.

@@ -132,16 +132,8 @@ fn session_key(peer: &Peer) -> String {
 
 // ----------------------------------------------------- remembered answers ---
 
-/// `$MORPH_CONFIG_DIR`, or `~/Library/Application Support/Morph`.
-fn config_dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("MORPH_CONFIG_DIR") {
-        return Some(d.into());
-    }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/Morph"))
-}
-
 fn allow_file() -> Option<PathBuf> {
-    config_dir().map(|d| d.join("allowed-clients.json"))
+    crate::profile::config_dir().map(|d| d.join("allowed-clients.json"))
 }
 
 /// Remembered "Allow" answers. Ignored unless the file is ours and private.
@@ -162,7 +154,7 @@ fn remembered() -> Vec<String> {
 fn remember(key: &str) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let (Some(dir), Some(path)) = (config_dir(), allow_file()) else { return };
+    let (Some(dir), Some(path)) = (crate::profile::config_dir(), allow_file()) else { return };
     let mut list = remembered();
     if list.iter().any(|k| k == key) {
         return;
