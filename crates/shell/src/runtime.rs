@@ -72,7 +72,8 @@ fn new_token() -> Result<String, String> {
 
 /// Write this instance's discovery file. Generates the token.
 /// `loopback` is the `--cdp-loopback` WebSocket URL, if enabled.
-pub fn publish(dir: &Path, socket: &Path, surface: &str, profile: &Path, loopback: Option<&str>) -> Result<(), String> {
+/// `sandbox` is false only with `--no-sandbox`.
+pub fn publish(dir: &Path, socket: &Path, surface: &str, profile: &Path, loopback: Option<&str>, sandbox: bool) -> Result<(), String> {
     let token = new_token()?;
     let pid = std::process::id();
     let path = dir.join(format!("{pid}.json"));
@@ -82,7 +83,7 @@ pub fn publish(dir: &Path, socket: &Path, surface: &str, profile: &Path, loopbac
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let loopback = loopback.map(|u| format!(",\"loopback\":{}", json_str(u))).unwrap_or_default();
     let body = format!(
-        "{{\"pid\":{pid},\"socket\":{},\"token\":\"{token}\",\"surface\":\"{surface}\",\"profile\":{},\"started\":{started}{loopback}}}\n",
+        "{{\"pid\":{pid},\"socket\":{},\"token\":\"{token}\",\"surface\":\"{surface}\",\"profile\":{},\"started\":{started},\"sandbox\":{sandbox}{loopback}}}\n",
         json_str(&socket.to_string_lossy()),
         json_str(&profile.to_string_lossy()),
     );

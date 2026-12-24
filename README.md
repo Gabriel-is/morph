@@ -30,6 +30,9 @@ Switches: `--url`, `--headed` (native window; default is off-screen), `--cdp-loo
 ads and trackers with no flags; this uses the `*.txt` Adblock Plus lists in the folder instead of the
 bundled EasyList + EasyPrivacy). Run `./scripts/fetch-filters.sh` before bundling to include those lists. See `docs/design/` for design notes.
 
+Every page runs in Chromium's sandbox, so a hostile one can't read your files. `--no-sandbox` turns that
+off for debugging and prints a warning; never browse with it.
+
 Off-screen is the default so it runs headless in CI and on the Mini without a Dock icon.
 
 ## Agent bridge (MCP)

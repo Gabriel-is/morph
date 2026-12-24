@@ -121,7 +121,13 @@ fn main() {
     } else {
         None
     };
-    if let Err(e) = runtime::publish(&run_dir, &socket_path, surface, &config.profile_dir, loopback.as_deref()) {
+    // Chromium's own sandbox confines every page's process (security bite 10).
+    // `--no-sandbox` is for debugging only.
+    let sandbox = cmd.has_switch(Some(&CefString::from("no-sandbox"))) == 0;
+    if !sandbox {
+        log!("morph: WARNING: Chromium's sandbox is OFF (--no-sandbox); a hostile page could take over your account. Debugging only.");
+    }
+    if let Err(e) = runtime::publish(&run_dir, &socket_path, surface, &config.profile_dir, loopback.as_deref(), sandbox) {
         log!("morph: {e}");
         cdp_socket::cleanup();
         std::process::exit(2);
@@ -169,7 +175,7 @@ fn main() {
     }
 
     let settings = Settings {
-        no_sandbox: true as _,
+        no_sandbox: !sandbox as _,
         windowless_rendering_enabled: true as _,
         root_cache_path: CefString::from(config.profile_dir.to_string_lossy().as_ref()),
         cache_path: CefString::from(config.profile_dir.join("default").to_string_lossy().as_ref()),
