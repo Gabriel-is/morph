@@ -1,17 +1,46 @@
 name: ci
-# Runs only for main: pushes to main and PRs targeting main. Stacked PRs
-# (based on another branch) skip CI until they're retargeted to main.
+# Before a merge: the tests run on Gabe's Mac (scripts/ci-mini.sh), and the
+# "e2e" job here passes only if that Mac reported success for the exact commit.
+# After a merge: "e2e-macos" runs everything again on a clean GitHub-hosted
+# Mac. Those are often unavailable for hours, so nothing waits for them.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: read
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  e2e:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      statuses: read
+    steps:
+      - name: Wait for the Mac's result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Newest e2e-mini status by the repo's owner; anyone else's is ignored.
+          for _ in $(seq 240); do
+            read -r state text < <(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/statuses?per_page=100" \
+              -q "[.[] | select(.context == \"e2e-mini\" and .creator.login == \"$GITHUB_REPOSITORY_OWNER\")][0] | \"\(.state) \(.description)\"" || true) || true
+            case "$state" in
+              success) echo "e2e-mini: $text"; exit 0 ;;
+              failure | error) echo "::error::e2e-mini: $state, $text"; exit 1 ;;
+            esac
+            sleep 20
+          done
+          echo "::error::no e2e-mini result for $SHA. Run ./scripts/ci-mini.sh on the Mac (own branches only)."
+          exit 1
   e2e-macos:
+    if: github.event_name != 'pull_request'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
