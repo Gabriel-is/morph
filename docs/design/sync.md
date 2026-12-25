@@ -1,0 +1,156 @@
+# Design: the same Morph on every device (sync)
+
+Status: **draft, 2026-12-25. Design only; nothing is built.** Four questions for Gabe are at the end. Builds on decisions D1 (peer to peer) and P3 (iPhone: a native app), and on the iPhone spike (`lab/iphone/FINDING.md` on branch `lab/iphone`).
+
+## Scope and success
+You change how a site looks on one computer, and your phone shows it that way too. The same goes for notes, tab groups and the tabs you had open, across an iPhone and two or more computers.
+
+- **Carried:** morphs (looks, layouts, remixes), notes and research trails, tab groups and tucked-away tabs, open tabs, saved views, bookmarks, settings.
+- **Never carried:** cookies and sign-ins, anything from a private window, and anything that would weaken a device's safety (see "What stays on the device").
+- **Passwords:** not in this sync, in any form. See decision 6.
+- **Success:**
+  - two devices change different things while apart, meet, and end up the same, with nothing lost;
+  - whoever carries or stores the data can't read it, and a test looks for known text in what they hold;
+  - a removed device can't read anything written after its removal;
+  - Morph works fully with no connection at all.
+- **Out of scope:** sharing a morph with other people (idea 1), several people in one session (idea 8), driving a computer's tab from the phone (P3's second half). The last section says what they can reuse.
+
+## Decisions
+
+### 1. How changes travel
+D1 says peer to peer, with none of our servers in between. Idea 13 pictures a server that only stores blobs it can't read. They differ on one point: **what happens when two devices are never awake together.** iOS suspends an app soon after you leave it, so a phone and a laptop will often miss each other.
+
+| Option | Notes |
+|---|---|
+| (a) Peer to peer only | No server to run, pay for or trust. Works well if one computer is always on: it holds the changes for the others. Without one, devices can go days without meeting. |
+| (b) A blind mailbox on our server | Always works. We'd run it and pay for it, and it learns when each device syncs, from which address, and how much. |
+| (c) iCloud | No server of ours, but Apple only: no Windows. |
+| (d) **Peer to peer first, with the mailbox as an optional extra later** | Changes are sealed before they leave a device, so the route doesn't matter and either one can carry them. |
+
+**Proposed: (d).** Start with peer to peer, where an always-on computer passes changes along. It's what D1 decided, and it fits a setup that has such a computer. Add the mailbox before giving Morph to people who don't. Two devices behind strict routers can't connect directly even when both are awake; they need a relay that passes sealed traffic and stores nothing, or the mailbox (question 1).
+
+A library to try first: `iroh` (Rust; MIT or Apache-2.0). It connects devices by public key, finds a direct route where it can and otherwise uses a relay that can't read the traffic. The relay can be self-hosted. Its use from an iPhone app is unproven here; bite S0 checks it.
+
+### 2. What a change is, and two edits at once
+| Option | Notes |
+|---|---|
+| (a) Sync whole files, latest wins | Simple, and loses work: a note edited on two devices keeps one version. |
+| (b) Our own merge rules per kind | Full control, and years of subtle bugs in text merging. |
+| (c) **A proven merge library (a CRDT), one small document per item** | Edits made apart merge the same way on every device, in any order. Multiplayer (idea 8) needs the same thing. |
+
+**Proposed: (c),** in a shared Rust crate so the Mac, Windows and the iPhone run the same code. Candidates are Automerge, Loro and Yrs. S0 picks one by size on the phone, speed on a year of notes, licence and how well it works from Swift.
+
+A merge without errors can still be a bad result, so each kind has its own rule:
+
+| Kind | One item is | Two devices edit at once |
+|---|---|---|
+| **Morph** | one site's list of changes | Changes added on both are both kept, in a fixed order. The same change edited on both: the later one wins, and the other stays in the morph's history, one tap away. |
+| **Note** | one note, with its source link | Text merges, letter by letter. |
+| **Research trail** | a list that only grows | Both kept, in time order. |
+| **Open tabs** | one list per device, written only by that device | Can't happen. Others see "On your Mac" and open what they want. |
+| **Tab group, tucked tabs** | one group; each tab in it is an entry | Tabs added on both are both there. A tab moved to two groups lands in the later one. A group deleted here and added to there comes back, with the added tab. |
+| **Saved view** | one view, like a morph | As a morph. |
+| **Bookmark** | one bookmark or folder | As a tab in a group. A folder can't end up inside itself: the later move is dropped. |
+| **Setting** | one setting | The later one wins. |
+
+"Later" uses a clock that combines the time with a counter, so one device with a wrong clock can't win forever. Changes dated more than a day ahead are treated as made when they arrive.
+
+**Deleting** leaves a marker, so an old copy can't bring the item back. Markers are dropped once every paired device has seen them. A device not seen for 90 days stops counting; if it returns, it starts from a fresh copy, and anything it changed meanwhile is shown to you, not merged silently.
+
+### 3. What a tucked-away tab holds
+Each tab in a group is an address, a title, a scroll position and the addresses behind its Back button. That's enough to reopen it on any device. **You may have to sign in again there,** because sign-ins don't travel. WebKit's and Chromium's own saved page state can't be read by each other, so it stays on the device as a shortcut, for the device that made it.
+
+Addresses can hold secrets (reset links, one-time sign-in links). Known one-time parameters are removed before syncing, and there's a "don't sync this site" switch. That won't catch all of them; encryption covers the rest.
+
+### 4. Keys
+Nothing home-made: standard parts, used the usual way.
+
+- **One random vault key** seals everything. Each change is encrypted (XChaCha20-Poly1305) and signed by the device that made it (Ed25519). Each device numbers its changes, and each one names the one before, so a carrier that drops, repeats or reorders changes is noticed.
+- **Adding a device:** the computer shows a code, the phone scans it. The code holds the computer's public key and a one-time secret that expires in minutes. The two connect directly, both show the same short number, and the person confirms on the computer. Then the vault key is sent, sealed to the new device's key (HPKE).
+- **Keys live in the Keychain** of each device, marked never to leave it. Windows uses its own equivalent.
+- **Removing a device** makes a new vault key, given to every device that stays. The removed one keeps what it already had; nothing can take that back, and the window says so.
+- **All devices lost:** see question 3.
+
+| Option for pairing | Notes |
+|---|---|
+| (a) **Scan a code, confirm on the computer** | No account, nothing to remember, and someone in the middle can't fake it. |
+| (b) An account with a password | Familiar, but the password becomes the weak point, and we'd run accounts. |
+| (c) A key derived from Garden | Fits later (D4). One lost master would open everything, so it needs its own design. |
+
+**Proposed: (a).**
+
+### 5. What stays on the device
+A synced setting must never be a way around a question Morph asks the person. These don't sync, and arrive ignored if some other version sends them:
+- tracking exceptions and any setting that lowers blocking. H4 says an exception is typed by the person in the window;
+- which agents may control Morph (S1);
+- "keep me signed in" choices, since the cookies they protect don't travel;
+- file paths, window sizes and other facts about one machine.
+
+**A morph kept on one device is kept on all.** The click on "Keep it" was the person's, and the change is signed by a device they paired. Each device still checks it as if it were new (`crates/lens`), because a paired device can be hacked.
+
+### 6. Passwords
+| Option | Notes |
+|---|---|
+| (a) Put them in this sync, sealed like the rest | Works everywhere, but one mistake here exposes everything at once. |
+| (b) **Leave them to each system for now** | On the iPhone, Apple's own password filling. On the computer, Morph's existing store, filled by the CSV import. Two lists that can drift apart. |
+| (c) Store Morph's passwords in iCloud Keychain | Apple keeps them end-to-end encrypted. No Windows, and Morph on the Mac would have to stop using Chromium's store. |
+
+**Proposed: (b),** until Morph's password manager gets its own design. Two things need checking on a real phone first: whether Apple's password filling works in Morph without Apple's browser approval, and passkeys, which an Apple engineer says need that approval. Whatever comes later, passwords get their own key and their own review, and never travel unencrypted.
+
+## How it fits together
+- **`crates/sync`** (new): items, merging, sealing, the queue of changes still to send. No networking, so all of it can be tested without any.
+- **Carriers**, behind one small interface (`send`, `receive`, `what do you have?`): peer to peer first, the mailbox later, and an in-memory one for tests.
+- **Storage:** `<profile>/sync/`, owner only. Morphs stay the plain files they are today (`<profile>/lenses/<site>.json`), written from the synced copy. A file edited by hand is picked up as a change.
+- **In the window:** "Synced 2 min ago" per device, add and remove a device, what arrived, and undo for a morph that changed.
+- **Agents** can read and add notes through the bridge, marked as written by an agent. They can't pair, remove or read keys.
+
+## When things go wrong
+| Case | What happens |
+|---|---|
+| No connection for weeks | Everything works. Changes wait and merge later. |
+| The phone app is closed | It catches up when opened. iOS may allow a short refresh now and then; nothing depends on it. |
+| Devices run different Morph versions | A kind or field a device doesn't know is kept and passed on untouched, never dropped. |
+| A damaged or unsigned change | Refused and named in the log. The sender is asked for it again. |
+| The disk is full | Nothing is acknowledged until it's saved, so the sender keeps it. |
+| A huge note or a runaway agent | A size limit per item and per day, with a message. The other items go on. |
+| Phone and computer add the same morph while apart | Both sets of changes are kept. If the page comes out unreadable, the existing contrast check says so, and history has both versions. |
+
+## Red team
+- **The carrier is hostile.** It can't read or forge changes. It can hold them back: the numbering shows gaps, and each device says when it last heard from the others. It still sees when, from where and how much. Sizes are rounded up; the rest is the price of (b) and (d), and must be said plainly to users.
+- **A stolen, unlocked phone** can read what's synced. Remove it from another device; the next changes are out of its reach. An optional Face ID lock for notes is worth a bite.
+- **A hacked paired device** can write anything. So arriving morphs are checked like new ones, safety settings don't sync, links open only as `http` or `https`, and history can put things back.
+- **A page's text saved in a note, then read by an agent,** can carry planted instructions. Notes keep where each part came from, and the bridge marks web text as untrusted, as snapshots already do.
+- **Someone photographs the pairing code.** It works once, for minutes, and the short number has to match on both screens before the person confirms.
+- **An old copy is played back** to undo a removal or a delete. Each change names the vault key it belongs to, and older ones are refused after a removal.
+- **We're wrong about the cryptography.** Known libraries only, and an outside review before anyone but Gabe uses it. That may cost money, so it's his call when the time comes.
+
+## Tests
+- **Merging:** three pretend devices, thousands of random edits, splits and orders. All must end up identical, with no edit missing. Each row of the table above gets its own test.
+- **Blindness:** put known words in every kind of item, then search everything the carrier and the network saw. The control run, with sealing off, must find them.
+- **Hostile carrier:** drop, repeat, reorder, corrupt and replay changes. Each is noticed.
+- **Removal:** a removed device with every sealed change still can't read the later ones.
+- **Safety:** a hacked device sends a tracking exception, an agent approval and a morph with a script. None takes effect.
+- **End to end:** Morph on the Mac and the app in the simulator: keep a morph on one, see it on the other before the page first draws.
+
+## Bites (each at most half a day, one PR, own test)
+0. **S0, lab:** pick the merge library and try `iroh` between the Mac and the iPhone simulator. Ends in a finding, not code.
+1. **S1:** `crates/sync`: items, clock, merging, for morphs and settings. In memory only.
+2. **S2:** sealing, signing, numbering, and the blindness and hostile-carrier tests.
+3. **S3:** pairing and removing, first between two Morphs on one Mac.
+4. **S4:** peer to peer between two computers, with a computer passing changes on for a third device. **First useful point:** morphs follow you between computers.
+5. **S5:** open tabs and tab groups.
+6. **S6:** the iPhone app joins: pairing by camera, morphs, tabs.
+7. **S7:** notes and trails, once their own design exists (idea 6). Bookmarks. Saved views when idea 11 is built.
+8. **S8:** the mailbox, only if question 1 says so.
+
+Morphs go first because they're small, already files, and the thing no other browser syncs.
+
+## What later ideas can reuse
+- **Sharing a morph (idea 1)** is a copy, not sync: only the morph's changes, with no notes, addresses or vault key.
+- **Multiplayer (idea 8):** the same merge library for editing a morph together, but a separate key per room. Guests never get the vault key, and clicking or typing in someone's page isn't a synced item at all.
+
+## Questions for Gabe
+1. **A server of ours, or none?** Your D1 said none; idea 13 mentions one that can't read anything. **Recommended:** none for now. Your always-on computer passes changes along. Add the unreadable mailbox when other people start using Morph.
+2. **Should browsing history sync too?** It's the most private list Morph has, and it wasn't on yours. **Recommended:** no. Research trails cover what you chose to keep.
+3. **If every device is lost, should there be a way back?** A recovery code you print would do it, but whoever finds it can read everything they can also get a copy of. **Recommended:** offer it when pairing the first device, off unless you choose it.
+4. **Passwords: leave them to Apple on the phone for now?** **Recommended:** yes, until Morph's password manager has its own design.
