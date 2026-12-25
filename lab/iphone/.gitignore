@@ -1,0 +1,4 @@
+App/Rules/easy*
+*.xcodeproj
+build/
+rules/target/

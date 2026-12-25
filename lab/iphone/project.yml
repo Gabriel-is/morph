@@ -1,0 +1,37 @@
+name: MorphPhone
+options: { bundleIdPrefix: is.gabriel.lab, deploymentTarget: { iOS: "18.0" } }
+settings:
+  SWIFT_VERSION: "5.0"
+  CODE_SIGNING_ALLOWED: "NO" # simulator only
+targets:
+  MorphPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      # The Mac's script, not a copy.
+      - path: ../../crates/lens/src/lens.js
+        buildPhase: resources
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Morph
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true, NSAllowsLocalNetworking: true }
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+  MorphPhoneTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        excludes: ["*.mjs"]
+      - path: ../../crates/shell/src/history.sql
+        buildPhase: resources
+    settings: { GENERATE_INFOPLIST_FILE: "YES" }
+    dependencies: [{ target: MorphPhone }]
+schemes:
+  MorphPhone:
+    build: { targets: { MorphPhone: all, MorphPhoneTests: [test] } }
+    test: { targets: [MorphPhoneTests] }
