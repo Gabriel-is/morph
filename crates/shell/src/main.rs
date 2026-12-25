@@ -16,12 +16,14 @@ mod app;
 mod approval;
 mod cdp_socket;
 mod config;
+mod import;
 mod keychain;
 mod lenses;
 mod linkparams;
 mod cookies;
 mod loopback;
 mod marks;
+mod picker;
 mod platform;
 mod profile;
 mod runtime;
@@ -194,6 +196,29 @@ fn main() {
         }
         cdp_socket::cleanup();
         std::process::exit(2);
+    }
+
+    if !config.handing_over {
+        import::clean(&config.profile_dir);
+    }
+    if let Some(from) = &config.import_from {
+        // Looked at again: the Keychain question may have taken a while.
+        let done = if profile::in_use(&config.profile_dir) {
+            Err("Morph is running with this profile; quit it before importing".into())
+        } else {
+            import::run(from, &config.profile_dir)
+        };
+        match done {
+            Ok(n) => log!("morph: imported {} bookmarks and {} visits", n.bookmarks, n.visits),
+            Err(e) => {
+                log!("morph: import: {e}");
+                if config.surface == config::Surface::Native && !config.background {
+                    platform::tell("Morph couldn't import", &e);
+                }
+                cdp_socket::cleanup();
+                std::process::exit(2);
+            }
+        }
     }
 
     let settings = Settings {

@@ -45,6 +45,21 @@ users can open.
 Your tabs come back when you open Morph again, after a crash too (`--no-restore` starts without them, and leaves them for next time).
 Private windows are never saved.
 
+**Bringing bookmarks and history over.** Quit your old browser (Chrome or another Chromium one) and Morph,
+then start Morph once with its profile folder, which it shows as "Profile Path" on `chrome://version`:
+
+```sh
+~/Applications/Morph.app/Contents/MacOS/morph --headed \
+  --import-from="$HOME/Library/Application Support/Google/Chrome/Default"
+```
+
+Morph reads only the bookmarks and history there and changes nothing in that folder. Importing again adds
+only what's new.
+
+**Bringing passwords over.** Export them from your old browser as a CSV, open `chrome://password-manager/settings`
+in Morph and choose "Select file". The CSV holds your passwords in plain text: tick the box that deletes
+it when the import finishes.
+
 A kept profile's cookies and saved passwords are encrypted with a key in your login Keychain
 ("MorphApp Safe Storage"), so macOS may ask you to allow Morph; choose "Always Allow". A build that isn't
 signed with a certificate asks again after every rebuild. `--insecure-mock-keychain` uses a public key instead, for tests.

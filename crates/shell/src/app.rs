@@ -112,6 +112,7 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             allow_printing(self.config.surface != Surface::Offscreen);
+            crate::picker::configure(self.config.test_pick_file.clone());
             crate::tabs::configure(&self.config);
             crate::session::configure(&self.config);
             assert!(crate::surface::start(&self.config, &mut client(None)), "failed to create browser");
@@ -182,6 +183,10 @@ wrap_client! {
 
         fn render_handler(&self) -> Option<RenderHandler> {
             Some(self.render_handler.clone())
+        }
+
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            crate::picker::handler()
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
