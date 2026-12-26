@@ -75,6 +75,12 @@ pub enum Took {
     /// clocks is wrong. Not kept; it's asked for again next time, and goes in
     /// once the clocks agree.
     Ahead(Device),
+    /// This device already made another change with the same number. Only one
+    /// that's hacked, or was put back from an old copy, does that. Others may
+    /// have the other change, and then what's built on the two can't come
+    /// together, so such a device has to go. That's for B2 and B3, where
+    /// changes are signed and devices are removed.
+    TwoFaced(Device),
 }
 
 #[derive(Debug, Default)]
@@ -82,6 +88,7 @@ pub struct Report {
     pub new: usize,
     pub early: usize,
     pub ahead: BTreeSet<Device>,
+    pub two_faced: BTreeSet<Device>,
     pub refused: Vec<String>,
 }
 
@@ -354,6 +361,9 @@ impl Store {
                 Ok(Took::Ahead(d)) => {
                     report.ahead.insert(d);
                 }
+                Ok(Took::TwoFaced(d)) => {
+                    report.two_faced.insert(d);
+                }
                 Err(e) => report.refused.push(format!("{:?} {:?}: {e:#}", c.item.kind, c.item.name)),
             }
         }
@@ -361,8 +371,8 @@ impl Store {
         report
     }
 
-    /// Whether a change is refused never depends on what else is here, or two
-    /// devices could end up different.
+    /// Whether a change is refused must not depend on what else is here, or two
+    /// devices could end up different. The one exception is `TwoFaced`.
     pub fn take_one(&mut self, c: &Change, now: u64) -> Result<Took> {
         ensure!([&c.item.kind, &c.item.name].iter().all(|s| !s.is_empty() && s.len() <= MAX_NAME), "a bad name");
         size::check(&c.bytes)?;
@@ -388,6 +398,9 @@ impl Store {
         // Automerge counts on from what the change knew of. A made-up number
         // near the end of its range would make the next edit here panic.
         ensure!(raw.start_op().get() == last + 1, "numbered wrong");
+        if doc.get_changes_meta(&[]).iter().any(|c| c.seq == raw.seq() && *c.actor == *raw.actor_id()) {
+            return Ok(Took::TwoFaced(device(raw.actor_id().to_bytes())));
+        }
         // On a copy, so one that fails changes nothing.
         let doc = guarded(move || {
             doc.apply_changes([raw])?;
@@ -417,7 +430,9 @@ impl Store {
         next.last = times.filter(|t| !ahead(*t)).max().unwrap_or(0).max(0) as u64;
         let mut failed = vec![];
         for (item, doc) in &mut self.docs {
-            if !doc.get_changes_meta(&[]).iter().any(|c| ahead(c.timestamp)) {
+            // What this version doesn't know, it can't have made.
+            let ours = item.kind == "morph" || (item.kind == "setting" && SETTINGS.contains(&item.name.as_str()));
+            if !ours || !doc.get_changes_meta(&[]).iter().any(|c| ahead(c.timestamp)) {
                 continue;
             }
             if let Err(e) = next.redo(item, doc, now, ahead) {
