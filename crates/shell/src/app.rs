@@ -124,6 +124,7 @@ wrap_browser_process_handler! {
         fn on_context_initialized(&self) {
             allow_printing(self.config.surface != Surface::Offscreen);
             crate::picker::configure(self.config.test_pick_file.clone());
+            crate::applinks::configure(self.config.test_app_link);
             crate::tabs::configure(&self.config);
             crate::session::configure(&self.config);
             assert!(crate::surface::start(&self.config, &mut client(None)), "failed to create browser");

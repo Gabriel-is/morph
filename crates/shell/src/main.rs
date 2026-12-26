@@ -13,6 +13,7 @@ macro_rules! log {
 
 mod adblock;
 mod app;
+mod applinks;
 mod approval;
 mod cdp_socket;
 mod config;

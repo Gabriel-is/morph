@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Links to other apps</title>
+<a id="mail" href="mailto:someone@example.com">Email us</a>
+<a id="app" href="morphtest://join/1">Open in the app</a>
+<a id="tab" href="morphtest://join/2" target="_blank">Open in the app, new tab</a>
+<a id="share" href="smb://server/share">Files</a>
+<input id="note">
+<script>
+  // What a "join the meeting" page does, with no click.
+  if (location.search === '?auto') setTimeout(() => { location.href = 'morphtest://auto'; }, 300);
+  if (location.search === '?frame') document.body.append(Object.assign(document.createElement('iframe'), { src: 'morphtest://hidden' }));
+</script>

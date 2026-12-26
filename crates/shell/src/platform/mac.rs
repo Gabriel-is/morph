@@ -12,9 +12,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApp, NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSControlSize,
-    NSEvent, NSFont, NSTextField, NSTitlePosition, NSView,
+    NSEvent, NSFont, NSTextField, NSTitlePosition, NSView, NSWorkspace,
 };
-use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL};
 use std::cell::Cell;
 
 pub fn load_cef(helper: bool) -> ProcessGuard {
@@ -187,6 +187,21 @@ pub fn come_forward() {
     if app.activationPolicy() == NSApplicationActivationPolicy::Regular {
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
+    }
+}
+
+/// The app that opens this kind of link ("Mail"), unless it's Morph.
+pub fn app_for(url: &str) -> Option<String> {
+    let url = NSURL::URLWithString(&NSString::from_str(url))?;
+    let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?.path()?.to_string();
+    let me = std::env::current_exe().ok()?;
+    let name = app.trim_end_matches('/').rsplit('/').next()?.trim_end_matches(".app").to_string();
+    (!me.starts_with(&app) && !name.is_empty()).then_some(name)
+}
+
+pub fn open_in_app(url: &str) {
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
     }
 }
 
