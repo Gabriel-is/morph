@@ -155,8 +155,8 @@ Passwords come from Apple's own filling, as `sync.md` proposes. Whether that wor
 1. **I1, a browser (done 2026-12-26):** the `ios/` project, the bar, address and search, page errors, the tracker lists, tests in the merge check. `ios/install.sh` puts it on a plugged-in iPhone.
 2. **I2, tabs (done 2026-12-26):** the tabs screen, swiping, sleeping and waking, coming back after a restart, and windows a page opens as real tabs that can talk to it.
    - The tabs screen is a plain list. Pictures of pages would have to be kept somewhere, signed-in ones included.
-   - Back at the start of a window closes it and returns to the page that opened it. A page and the windows it opened are awake or asleep together, since they can only talk while both are awake.
-   - A page that answered a form asks before it's loaded again, so waking "Order placed" can't order twice. "No" leaves the page you were on, and the next Back goes past the form.
+   - Back at the start of a window closes it and returns to the page that opened it. A page and a window that can talk to it are awake or asleep together, since they only can while both are awake. Most links that open a tab don't allow talking, so those sleep on their own.
+   - A page that answered a form asks before it's loaded again, so waking "Order placed" can't order twice. "No" leaves the page you were on, and the next Back goes past the form. A tab that's sending a form doesn't go to sleep.
    - The tabs file can hold forms you sent, because WebKit keeps them for Back. It's encrypted while the phone is locked and never goes into a backup.
    - Known gaps: a tap that opens an ad window still opens it (the lists' pop-up rules don't convert), and a tab playing sound sleeps like any other.
 3. **I3, morphs:** the Morph sheet, the mark, hold for the original, keep and forget, the Rust checks. **First useful point:** as good as the lab app, and built to last.

@@ -57,7 +57,7 @@ import WebKit
         recent.removeAll { $0 == p.id }
         recent.append(p.id)
         p.wake()
-        rest(keeping: awake)
+        rest()
         save()
     }
 
@@ -78,13 +78,14 @@ import WebKit
         save()
     }
 
-    /// All but the last few seen go to sleep. Pages and the windows they opened
-    /// can only talk while all of them are awake, so they sleep together.
-    func rest(keeping n: Int) {
+    /// All but the last few seen go to sleep. A page and a window that
+    /// can talk to it only can while both are awake, so they sleep together.
+    func rest(keeping most: Int? = nil) {
+        let n = most ?? awake
         var keep = Set(recent.suffix(max(n, 1))), more = true
         while more {
             more = false
-            for p in all { if let o = p.opener, keep.contains(p.id) != keep.contains(o.id) { keep.formUnion([p.id, o.id]); more = true } }
+            for p in all { if p.talks, let o = p.opener, keep.contains(p.id) != keep.contains(o.id) { keep.formUnion([p.id, o.id]); more = true } }
         }
         for p in all where !keep.contains(p.id) { p.sleep() }
     }
