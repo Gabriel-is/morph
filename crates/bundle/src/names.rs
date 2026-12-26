@@ -7,65 +7,12 @@
 //! and terms pages, which aren't in these files. Only what's shown changes,
 //! not what sites are told.
 
+use crate::pak::Pak;
 use std::collections::BTreeSet;
 use std::path::Path;
 
 const THEIRS: &str = "Chromium";
 const OURS: &str = "Morph";
-const HEADER: usize = 12;
-const ENTRY: usize = 6;
-const ALIAS: usize = 4;
-
-/// A pak, version 5: header, (id, offset) entries with one more to mark the
-/// end, aliases (id, index of an entry), then the texts.
-struct Pak {
-    header: [u8; HEADER],
-    texts: Vec<(u16, Vec<u8>)>,
-    /// What the last entry says for an id.
-    end: u16,
-    aliases: Vec<u8>,
-}
-
-impl Pak {
-    fn read(d: &[u8]) -> Option<Self> {
-        let u16_at = |at: usize| Some(u16::from_le_bytes(d.get(at..at + 2)?.try_into().ok()?));
-        let header: [u8; HEADER] = d.get(..HEADER)?.try_into().ok()?;
-        // Version 5, texts in UTF-8.
-        if header[..5] != [5, 0, 0, 0, 1] {
-            return None;
-        }
-        let (count, aliases) = (u16_at(8)? as usize, u16_at(10)? as usize);
-        let entry = |i: usize| {
-            let at = HEADER + i * ENTRY;
-            Some((u16_at(at)?, u32::from_le_bytes(d.get(at + 2..at + 6)?.try_into().ok()?) as usize))
-        };
-        let table = HEADER + (count + 1) * ENTRY;
-        let texts = (0..count)
-            .map(|i| {
-                let ((id, from), (_, to)) = (entry(i)?, entry(i + 1)?);
-                Some((id, d.get(from..to)?.to_vec()))
-            })
-            .collect::<Option<_>>()?;
-        let pak = Pak { header, texts, end: entry(count)?.0, aliases: d.get(table..table + aliases * ALIAS)?.to_vec() };
-        // Nothing in it that we would lose.
-        (pak.write() == d).then_some(pak)
-    }
-
-    fn write(&self) -> Vec<u8> {
-        let mut at = HEADER + (self.texts.len() + 1) * ENTRY + self.aliases.len();
-        let mut out = self.header.to_vec();
-        for (id, text) in &self.texts {
-            out.extend(id.to_le_bytes());
-            out.extend((at as u32).to_le_bytes());
-            at += text.len();
-        }
-        out.extend(self.end.to_le_bytes());
-        out.extend((at as u32).to_le_bytes());
-        out.extend(&self.aliases);
-        self.texts.iter().for_each(|(_, text)| out.extend(text));
-        out
-    }
-}
 
 /// The texts, by id, that name Chromium's authors or link to Chromium. Ids are
 /// the same in every language, the words aren't.
@@ -100,17 +47,14 @@ fn rename(pak: &mut Pak, credits: &BTreeSet<u16>) -> usize {
 }
 
 pub fn say_morph(resources: &Path) -> anyhow::Result<()> {
-    let read = |path: &Path| {
-        Pak::read(&std::fs::read(path)?).ok_or_else(|| anyhow::anyhow!("{} isn't laid out as expected; see crates/bundle/src/names.rs", path.display()))
-    };
-    let credits = credits(&read(&resources.join("en.lproj/locale.pak"))?);
+    let credits = credits(&Pak::open(&resources.join("en.lproj/locale.pak"))?);
     anyhow::ensure!(!credits.is_empty(), "no credit to Chromium in its own texts; see crates/bundle/src/names.rs");
     for entry in std::fs::read_dir(resources)? {
         let path = entry?.path().join("locale.pak");
         if !path.is_file() {
             continue;
         }
-        let mut pak = read(&path)?;
+        let mut pak = Pak::open(&path)?;
         if rename(&mut pak, &credits) > 0 {
             std::fs::write(&path, pak.write())?;
         }
@@ -121,15 +65,7 @@ pub fn say_morph(resources: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn pak(texts: &[(u16, &str)]) -> Pak {
-        Pak {
-            header: [5, 0, 0, 0, 1, 0, 0, 0, texts.len() as u8, 0, 1, 0],
-            texts: texts.iter().map(|(id, t)| (*id, t.as_bytes().to_vec())).collect(),
-            end: 0,
-            aliases: vec![9, 0, 0, 0],
-        }
-    }
+    use crate::pak::tests::pak;
 
     #[test]
     fn says_morph_but_credits_chromium() {
@@ -143,14 +79,5 @@ mod tests {
             ["About Morph", "Copyright The Chromium Authors", "Morph is made possible by the <a href=\"$1\">Chromium</a> open source project.", "Chrome Web Store"]
         );
         assert_eq!(back.aliases, [9, 0, 0, 0]);
-    }
-
-    #[test]
-    fn refuses_what_it_does_not_know() {
-        let good = pak(&[(1, "a")]).write();
-        assert!(Pak::read(&good).is_some());
-        assert!(Pak::read(&good[..good.len() - 1]).is_none());
-        assert!(Pak::read(&[&[4], &good[1..]].concat()).is_none());
-        assert!(Pak::read(b"").is_none());
     }
 }

@@ -11,6 +11,8 @@ mod keychain;
 #[cfg(target_os = "macos")]
 mod names;
 #[cfg(target_os = "macos")]
+mod pak;
+#[cfg(target_os = "macos")]
 mod app;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod websockets;
