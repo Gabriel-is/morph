@@ -1,6 +1,6 @@
 # Design: Morph on the iPhone
 
-Status: **approved by Gabe, 2026-12-26,** with all four recommendations (see Decisions at the end). Building; I1 is done. The lab app and what it proved are in [`lab/iphone/FINDING.md`](https://github.com/Gabriel-is/morph/blob/lab/iphone/lab/iphone/FINDING.md) on branch `lab/iphone`.
+Status: **approved by Gabe, 2026-12-26,** with all four recommendations (see Decisions at the end). Building; I1 and I2 are done. The lab app and what it proved are in [`lab/iphone/FINDING.md`](https://github.com/Gabriel-is/morph/blob/lab/iphone/lab/iphone/FINDING.md) on branch `lab/iphone`.
 
 **What a real phone has shown so far (2026-12-26):** the lab app installs, signs in to a Google account with a password, and changes a big public site with the ready-made morphs. Two things got in the way: passkeys don't work without Apple's approval, and an article on that site put up a notice about ads not showing.
 
@@ -153,7 +153,11 @@ Passwords come from Apple's own filling, as `sync.md` proposes. Whether that wor
 ## Bites (each at most half a day, one PR, own test)
 0. **B0, on the phone, needs Gabe:** Apple's password filling, five everyday sites, memory and battery. "Continue with Google" waits for I2: many sites do it in a second window that has to talk to the first, and neither the lab app nor I1 has windows.
 1. **I1, a browser (done 2026-12-26):** the `ios/` project, the bar, address and search, page errors, the tracker lists, tests in the merge check. `ios/install.sh` puts it on a plugged-in iPhone.
-2. **I2, tabs:** the tabs screen, swiping, sleeping and waking, coming back after a restart, and windows a page opens as real tabs that can talk to it.
+2. **I2, tabs (done 2026-12-26):** the tabs screen, swiping, sleeping and waking, coming back after a restart, and windows a page opens as real tabs that can talk to it.
+   - The tabs screen is a plain list. Pictures of pages would have to be kept somewhere, signed-in ones included.
+   - Back at the start of a window closes it and returns to the page that opened it. A page and its window sleep only together with the link between them.
+   - A page that answered a form asks before it's loaded again, so waking "Order placed" can't order twice.
+   - Known gaps: a tap that opens an ad window still opens it (the lists' pop-up rules don't convert), and a tab playing sound sleeps like any other.
 3. **I3, morphs:** the Morph sheet, the mark, hold for the original, keep and forget, the Rust checks. **First useful point:** as good as the lab app, and built to last.
 4. **I4, pointing:** Hide, with Wider, Narrower and Undo.
 5. **I5, more pointing:** Bigger, Smaller, Move. **Notices:** the list on the phone, and unlocking a stuck page.

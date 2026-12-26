@@ -30,7 +30,7 @@ const site = https(tls, (req, res) => {
   const u = note(req, false);
   const html = (body) => res.writeHead(200, { 'content-type': TYPES['.html'] }).end(body);
   if (u.pathname === '/__redirect') return res.writeHead(302, { location: u.searchParams.get('to') }).end();
-  if (u.pathname === '/page') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><h1>${u.searchParams.get('t')}</h1><a id="new" target="_blank" href="https://slow.test/never">new window</a>`);
+  if (u.pathname === '/page') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><h1>${u.searchParams.get('t')}</h1>`);
   // A page as tall as a long article, and a shop's order form.
   if (u.pathname === '/tall') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><div style="height: 9000px">tall</div>`);
   if (u.pathname === '/form') return html('<!doctype html><title>Form</title><form method="post" action="/order"><input name="what" value="one"></form>');
