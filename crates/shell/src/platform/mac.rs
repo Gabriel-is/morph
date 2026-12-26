@@ -334,6 +334,7 @@ fn ask_on(sheet: Option<i32>, message: &str, info: &str, yes: &str, no: &str, ti
     let text = [message, info, yes, no].map(str::to_string);
     let mut task = ask::AskTask::new(text, sheet, std::sync::Arc::new(std::sync::Mutex::new(Some(tx))));
     cef::post_task(cef::ThreadId::UI, Some(&mut task));
+    drop(task); // it holds the sender: with no window to ask on, that ends the wait
     rx.recv_timeout(timeout).ok()
 }
 
