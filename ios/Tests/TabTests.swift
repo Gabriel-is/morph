@@ -185,6 +185,125 @@ import XCTest
         XCTAssertEqual(sent, ["/cart", "/cart", "/order", "/order", "/cart"], "the order went twice because we said so once")
     }
 
+    /// The same across two sites, where WebKit already counts the form as the
+    /// current page while the other site's is on screen.
+    func testBackToAnotherSitesForm() async throws {
+        let e = engine()
+        let t = tabs(e)
+        t.awake = 1
+        let p = t.current
+        let other = "other.morph.test"
+        func posts() async throws -> [String] { try await arrived().filter { $0.method == "POST" }.map { $0.host + $0.path } }
+        func bothAddresses() async throws -> [String] { [p.url?.host() ?? "", try await p.web!.callAsyncJavaScript("return location.hostname", arguments: [:], in: nil, contentWorld: .page) as? String ?? ""] }
+        func asleepAndBack(_ ready: () -> Bool) async throws {
+            try await Task.sleep(for: .seconds(1))
+            t.open()
+            XCTAssertNil(p.web)
+            await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+            t.show(p)
+            try await until("it to be back") { ready() }
+        }
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].submit()")
+        try await until("the order") { p.title == "/order" && !p.loading }
+        p.go("https://\(other)/page?t=B")
+        try await until("B") { p.title == "B" && !p.loading }
+        try await asleepAndBack { p.web != nil && p.title == "B" && !p.loading }
+
+        // The page goes somewhere that's down while the question is there.
+        p.back()
+        try await until("the question") { p.trouble == .sentForm(site) }
+        try await tell("__down")
+        try await js(p, "location = 'https://down.test/x'")
+        try await until("the reason") { p.trouble != nil && p.trouble != .sentForm(site) }
+        try await tell("__clear")
+        p.back()
+        XCTAssertNil(p.trouble)
+        var names = try await bothAddresses()
+        XCTAssertEqual(names, [other, other], "never one site under another's name")
+
+        // No, and then a dead link.
+        try await asleepAndBack { p.web != nil && p.title == "B" && !p.loading }
+        p.back()
+        try await until("the question") { p.trouble == .sentForm(site) }
+        try await Task.sleep(for: .milliseconds(200))
+        p.back()
+        XCTAssertNil(p.trouble)
+        try await tell("__down")
+        try await js(p, "location = 'https://down.test/x'")
+        try await until("the reason") { p.trouble != nil }
+        try await tell("__clear")
+        p.back()
+        names = try await bothAddresses()
+        XCTAssertEqual(names, [other, other])
+
+        // Yes: the form goes, once, and its page comes.
+        try await asleepAndBack { p.web != nil && p.title == "B" && !p.loading }
+        p.back()
+        try await until("the question") { p.trouble == .sentForm(site) }
+        p.reload()
+        try await until("the order") { p.title == "/order" && p.trouble == nil && !p.loading }
+        names = try await bothAddresses()
+        XCTAssertEqual(names, [site, site])
+        let sent = try await posts()
+        XCTAssertEqual(sent, ["\(site)/order"])
+    }
+
+    /// Leaving the tab doesn't stop a form halfway, or turn it into a visit.
+    func testATabSendingAFormStaysAwake() async throws {
+        let t = tabs(engine())
+        t.awake = 1
+        let p = t.current
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].action = '/never'; document.forms[0].submit()")
+        try await until("it to go out") { try await arrived().contains { $0.path == "/never" } }
+        XCTAssertEqual(p.url?.path(), "/form", "still the page on screen")
+        XCTAssertEqual(p.saved?.url.path(), "/form")
+        t.open()
+        t.rest(keeping: 1)
+        XCTAssertNotNil(p.web)
+        p.stop()
+        t.rest(keeping: 1)
+        XCTAssertNil(p.web)
+        t.show(p)
+        try await until("the form") { p.title == "Form" && !p.loading }
+        let all = try await arrived().filter { $0.path == "/never" }.map(\.method)
+        XCTAssertEqual(all, ["POST"])
+    }
+
+    /// Ordinary links that open a tab can't talk to it, so they don't keep each
+    /// other awake.
+    func testLinksThatOpenTabsDoNotKeepThemAllAwake() async throws {
+        let t = tabs(engine())
+        let p = t.current
+        try await opened(p, "/page?t=Start")
+        for i in 1...6 {
+            t.show(p)
+            try await until("the start") { p.web != nil && p.title == "Start" && !p.loading }
+            try await js(p, "const a = document.createElement('a'); a.href = '/page?t=N\(i)'; a.target = '_blank'; document.body.append(a); a.click()")
+            try await until("tab \(i)") { t.all.count == i + 1 && t.current.title == "N\(i)" && !t.current.loading }
+        }
+        try await until("four awake") { t.all.filter { $0.web != nil }.count <= 4 }
+        t.rest(keeping: 1)
+        XCTAssertEqual(t.all.filter { $0.web != nil }.count, 1)
+    }
+
+    /// Something a page made itself can't come back, but the page before can.
+    func testATabShowingSomethingAPageMadeKeepsItsHistory() async throws {
+        let t = tabs(engine())
+        let p = t.current
+        try await opened(p, "/page?t=A")
+        try await js(p, "location = URL.createObjectURL(new Blob(['<title>Made</title>'], { type: 'text/html' }))")
+        try await until("it") { p.title == "Made" && !p.loading }
+        XCTAssertEqual(p.saved?.url.query(), "t=A")
+        XCTAssertEqual(p.saved?.title, "A")
+        let s = try XCTUnwrap(p.saved)
+        let later = page(engine())
+        later.restore(s)
+        later.wake()
+        try await until("A") { later.title == "A" && !later.loading && later.url?.query() == "t=A" }
+    }
+
     /// A yes doesn't outlive the load it was for.
     func testSayingYesCountsOnce() async throws {
         let t = tabs(engine())

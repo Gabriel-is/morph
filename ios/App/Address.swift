@@ -58,8 +58,9 @@ enum Address {
 
     /// The site as morphs name it, the same as a page's `location.host`.
     static func host(_ url: URL?) -> String {
-        guard let url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host() else { return "" }
-        return host.lowercased() + (url.port.map { ":\($0)" } ?? "")
+        guard let url, let usual = ["http": 80, "https": 443][url.scheme?.lowercased() ?? ""], let host = url.host()?.lowercased() else { return "" }
+        let name = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return name + (url.port.flatMap { $0 == usual ? nil : ":\($0)" } ?? "")
     }
 
     static func warning(_ url: URL?) -> String { site(url).isEmpty || url?.scheme == "https" ? "" : "Not secure · " }
