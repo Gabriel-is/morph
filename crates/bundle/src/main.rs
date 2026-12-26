@@ -9,6 +9,8 @@ mod ios;
 #[cfg(target_os = "macos")]
 mod keychain;
 #[cfg(target_os = "macos")]
+mod names;
+#[cfg(target_os = "macos")]
 mod app;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod websockets;
@@ -48,6 +50,7 @@ fn main() -> anyhow::Result<()> {
     app::describe(&path.join("Contents/Info.plist"))?;
     app::reasons(&path.join("Contents"))?;
     keychain::rename(&path.join("Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"))?;
+    names::say_morph(&path.join("Contents/Frameworks/Chromium Embedded Framework.framework/Resources"))?;
     // Before signing: the signature covers Resources.
     blocking(&path.join("Contents/Resources"))?;
     sign(&path)?;
