@@ -56,14 +56,14 @@ pub struct Config {
     /// Test hook (`--test-only-no-keychain-prompt`): where macOS would ask
     /// about the Keychain, act as if the person refused.
     pub no_keychain_prompt: bool,
-    /// Test hook (`--test-only-app-link=open|stay`): see applinks.rs.
-    pub test_app_link: Option<bool>,
-    /// Test hook (`--test-only-pick-file`): see picker.rs.
-    pub test_pick_file: Option<String>,
     /// Test hook (`--test-only-quit-signal`): SIGUSR2 is Cmd-Q.
     pub quit_signal: bool,
     /// Test hook (`--test-only-stuck-windows`): windows ignore being closed.
     pub stuck_windows: bool,
+    /// Test hook (`--test-only-app-link=open|stay`): see applinks.rs.
+    pub test_app_link: Option<bool>,
+    /// Test hook (`--test-only-pick-file`): see picker.rs.
+    pub test_pick_file: Option<String>,
     /// Test hook (`--test-only-background`): a window that never takes the
     /// focus or a Dock icon, so tests don't interrupt whoever uses this Mac.
     pub background: bool,
