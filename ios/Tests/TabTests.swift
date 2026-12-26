@@ -340,6 +340,79 @@ import XCTest
         }
     }
 
+    /// A tab that wakes up to one form's question, and then goes back to
+    /// another's, sends the one it asked about last.
+    func testAWokenTabSendsTheFormItAskedAbout() async throws {
+        for same in [true, false] {
+            try await tell("__clear")
+            let e = engine()
+            let t = tabs(e)
+            t.awake = 1
+            let p = t.current
+            func sent() async throws -> [String] { try await arrived().filter { $0.method == "POST" }.map { same ? $0.body : $0.path } }
+            let names = same ? ["n=1", "n=2"] : ["/cart", "/order"]
+            func open(_ n: Int) async throws {
+                if same { try await js(p, "document.forms[0].n.value = '\(n)'") } else if n == 1 { try await js(p, "document.forms[0].action = '/cart'") }
+                try await js(p, "document.forms[0].submit()")
+                try await until(names[n - 1]) { p.title == names[n - 1] && !p.loading }
+            }
+            try await opened(p, "/page?t=Start")
+            try await opened(p, same ? "/step" : "/form")
+            let form = p.title
+            for n in [1, 2] { try await open(n) }
+            func nap() async throws {
+                try await Task.sleep(for: .seconds(1))
+                t.open()
+                await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+                t.show(p)
+                try await until("the question") { p.trouble == .sentForm(site) }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            func back() async throws {
+                p.back()
+                try await until("the next question") { p.trouble == .sentForm(site) }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            try await nap()
+            try await back()
+            p.reload()
+            try await until("the first form") { p.title == names[0] && p.trouble == nil && !p.loading }
+            try await Task.sleep(for: .milliseconds(300))
+            var log = try await sent()
+            XCTAssertEqual(log, names + [names[0]])
+
+            // And twice no gets past both.
+            try await open(2)
+            try await nap()
+            try await back()
+            p.back()
+            try await until("the page before the forms") { p.title == form && p.trouble == nil && !p.loading }
+            log = try await sent()
+            XCTAssertEqual(log, names + names)
+        }
+    }
+
+    /// The page under an error can't change what "Try again" opens.
+    func testTryAgainOpensTheAddressThatFailed() async throws {
+        let p = page(engine())
+        try await opened(p, "/page?t=Under")
+        try await tell("__down")
+        p.go("https://shop.test/page?t=Shop")
+        try await until("the error") { p.trouble != nil && !p.loading }
+        try await tell("__clear")
+        for path in ["/empty", "/never"] {
+            try await js(p, "location = '\(path)'")
+            try await until("the page under it to try") { try await arrived().contains { $0.path == path } }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        p.stop()
+        XCTAssertNotNil(p.trouble)
+        XCTAssertEqual(p.url?.host(), "shop.test")
+        p.reload()
+        try await until("the shop") { p.title == "Shop" && !p.loading }
+        XCTAssertEqual(p.url?.host(), "shop.test")
+    }
+
     /// A page that arrives while you're on the way elsewhere gets its own name.
     func testAPageCannotArriveUnderTheNameYouAskedFor() async throws {
         for (back, busy) in [(false, 1000), (true, 1000)] {
