@@ -98,7 +98,8 @@ test('passwords come in from a CSV, encrypted, and the page offers to delete the
   assert.ok(existsSync(csv), 'the file is still there until the person says so');
   await page.getByText('made-up.csv', { exact: false }).first().waitFor();
 
-  // Ticking its box deletes the plain-text file.
+  // Ticking its box deletes the plain-text file, within seconds: without
+  // STARTUP_DONE (app.rs) one in four took 3 minutes.
   await page.getByRole('checkbox').first().click();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await until('the CSV is gone', () => !existsSync(csv));

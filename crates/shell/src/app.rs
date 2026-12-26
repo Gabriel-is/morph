@@ -46,6 +46,7 @@ fn no_calls_home(cmd: &mut CommandLine) {
     // revoked certificates is as old as the CEF release Morph is built with.
     cmd.append_switch(Some(&CefString::from("disable-component-update")));
     disable_features(cmd, &CALLS_HOME);
+    add_features(cmd, "enable-features", &[STARTUP_DONE]);
 }
 
 /// Chromium's copy of the whole app for each running browser (macOS). It keeps
@@ -55,9 +56,19 @@ fn no_calls_home(cmd: &mut CommandLine) {
 /// app is rebuilt or removed, a copy holds about 390 MB of its own.
 const APP_COPY: &str = "MacAppCodeSignClone";
 
-/// Added to the list there is; a second switch would replace it.
+/// Chromium puts low-priority jobs off until it decides startup is done. In
+/// about one launch in four it never decides, and they wait for its fallback
+/// of 3 minutes; quit before that and they never run. One such job deletes the
+/// password file after an import when the person ticked the box for it.
+const STARTUP_DONE: &str = "ImprovedStartupBestEffortDelay:StartupDelayFailsafeTimeout/10s";
+
 fn disable_features(cmd: &mut CommandLine, features: &[&str]) {
-    let name = CefString::from("disable-features");
+    add_features(cmd, "disable-features", features);
+}
+
+/// Added to the list there is; a second switch would replace it.
+fn add_features(cmd: &mut CommandLine, switch: &str, features: &[&str]) {
+    let name = CefString::from(switch);
     let asked = CefString::from(&cmd.switch_value(Some(&name))).to_string();
     let all: Vec<&str> = asked.split(',').filter(|f| !f.is_empty()).chain(features.iter().copied()).collect();
     cmd.append_switch_with_value(Some(&name), Some(&CefString::from(all.join(",").as_str())));
