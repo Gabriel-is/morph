@@ -544,6 +544,23 @@ pub fn begin_shutdown(reason: &str) {
         return;
     }
     log!("morph: {reason}, shutting down");
+    if !arm_deadline().stall {
+        let mut task = ShutdownTask::new();
+        post_task(ThreadId::UI, Some(&mut task));
+    }
+}
+
+/// The last window has closed, and only CEF's own shutdown is left. That gets
+/// the deadline too, however the windows were closed.
+pub fn loop_ended() {
+    if arm_deadline().stall {
+        std::thread::sleep(std::time::Duration::MAX);
+    }
+}
+
+/// From the first call on, Morph ends within the deadline.
+fn arm_deadline() -> ShutdownPolicy {
+    static ARMED: std::sync::Once = std::sync::Once::new();
     let policy = POLICY.get().cloned().unwrap_or(ShutdownPolicy {
         scratch: None,
         deadline: std::time::Duration::from_secs(10),
@@ -551,15 +568,14 @@ pub fn begin_shutdown(reason: &str) {
     });
     let scratch = policy.scratch.clone();
     let deadline = policy.deadline;
-    std::thread::spawn(move || {
-        std::thread::sleep(deadline);
-        log!("morph: shutdown did not finish in {} ms; exiting with {} still open", deadline.as_millis(), OPEN.load(std::sync::atomic::Ordering::Relaxed));
-        hard_exit(1, &scratch);
+    ARMED.call_once(|| {
+        std::thread::spawn(move || {
+            std::thread::sleep(deadline);
+            log!("morph: shutdown did not finish in {} ms; exiting with {} still open", deadline.as_millis(), OPEN.load(std::sync::atomic::Ordering::Relaxed));
+            hard_exit(1, &scratch);
+        });
     });
-    if !policy.stall {
-        let mut task = ShutdownTask::new();
-        post_task(ThreadId::UI, Some(&mut task));
-    }
+    policy
 }
 
 /// Turn termination signals into an orderly CEF shutdown, so `main` gets to

@@ -54,9 +54,13 @@ test('an email link opens the mail app; others ask; the page stays', async (t) =
   await times('opening a morphtest: link', 2);
   for (let i = 0; i < 50 && (await count()) > 1; i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal(await count(), 1);
+  await page.click('#app', { modifiers: ['ControlOrMeta'] });
+  await times('opening a morphtest: link', 3);
+  for (let i = 0; i < 50 && (await count()) > 1; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(await count(), 1, 'nor a Cmd-clicked one');
   // A sign-in that ends by sending you to its app.
   await page.goto(`${new URL(page.url()).origin}/__redirect?to=morphtest://signed-in`).catch(() => {});
-  await times('opening a morphtest: link', 3);
+  await times('opening a morphtest: link', 4);
   await stayed();
 });
 

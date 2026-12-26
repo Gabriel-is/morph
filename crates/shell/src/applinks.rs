@@ -137,9 +137,12 @@ fn offered(browser: &Browser, frame: &Frame, url: &str, initiator: &str) {
     let main_frame = frame.is_main() != 0;
     let (mut page, mut over) = (page_of(browser), browser.identifier());
     // A tab opened only for this link has nothing in it: close it, and ask on
-    // the page that opened it.
-    if main_frame && page.is_empty() && browser.is_popup() != 0 {
-        if let Some(opener) = crate::app::browsers().iter().find(|b| b.identifier() == host.opener_identifier()) {
+    // the page that opened it. A Cmd-clicked one doesn't say which that is, so
+    // take one from the same site.
+    if main_frame && page.is_empty() && (browser.is_popup() != 0 || !site(initiator).is_empty()) {
+        let others: Vec<Browser> = crate::app::browsers().into_iter().filter(|b| b.identifier() != over).collect();
+        let opener = others.iter().find(|b| b.identifier() == host.opener_identifier());
+        if let Some(opener) = opener.or_else(|| others.iter().find(|b| site(&page_of(b)) == site(initiator))) {
             (page, over) = (page_of(opener), opener.identifier());
         }
         post_task(ThreadId::UI, Some(&mut CloseTask::new(host.clone())));

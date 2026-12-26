@@ -115,7 +115,7 @@ Constraint: Chromium's DevTools HTTP/WS server has **no auth**, and a random por
 
 ### 7. Process lifecycle
 The hung instance ignored both SIGTERMs. The second one calls `std::process::exit(130)`, which runs `__cxa_atexit` / C++ static destructors in the CEF framework while other threads hold locks, so a deadlock is likely.
-- **Signals:** after the first signal, post `ShutdownTask` **and** arm a 10 s deadline thread. A second signal, or the deadline, calls `libc::_exit(130 / 143)`. Neither path does work that can block. Scratch-profile removal moves to a **startup sweeper**: remove `$TMPDIR/morph-profile-<pid>-*` dirs that are owned by us, are 0700 and whose pid is dead. Cocoa `terminate:` gets the same deadline.
+- **Signals:** after the first signal, post `ShutdownTask` **and** arm a 10 s deadline thread. A second signal, or the deadline, calls `libc::_exit(130 / 143)`. Neither path does work that can block. Scratch-profile removal moves to a **startup sweeper**: remove `$TMPDIR/morph-profile-<pid>-*` dirs that are owned by us, are 0700 and whose pid is dead. Cocoa `terminate:` (Cmd-Q) first gives pages with unsaved work the time to ask, with no limit while a question is up (`quit.rs`); the deadline starts once the last window has closed.
 - **Orphan watchdog, options:**
   - (a) watch the parent pid with kqueue `EVFILT_PROC/NOTE_EXIT` (pid reuse, and it breaks under re-parenting via launchd);
   - (b) **a lifeline fd:** `--lifeline-fd=N` is an inherited pipe read end, and EOF triggers an orderly close plus the deadline. No pid races, and it works on every OS;

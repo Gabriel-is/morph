@@ -287,6 +287,7 @@ fn main() {
     log!("morph: {:?} surface, {cdp}, url {}", config.surface, config.url);
     run_message_loop();
     session::ended();
+    app::loop_ended();
     if adblock::enabled() {
         let (blocked, checked) = adblock::stats();
         log!("morph: adblock blocked {blocked} of {checked} requests");

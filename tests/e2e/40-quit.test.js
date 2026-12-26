@@ -60,13 +60,16 @@ test('Cmd-Q asks for a page with unsaved work; staying keeps every tab, leaving 
   await until('the quit is called off', () => morph.log().includes('not quitting'));
   assert.deepEqual(await pages(), before);
   assert.equal((await send('Runtime.evaluate', { expression: 'draft' }, sessionId)).result.value, 'half a letter');
+  // Tabs are remembered again: it stops only while quitting.
+  await send('Target.createTarget', { url: site.url('hello.html?3') });
+  await until('the new tab is saved', () => { try { return saved().includes('hello.html?3'); } catch { return false; } });
 
   quit();
   await until('the question again', () => asked() === 2);
   await answer(true).catch(() => {});
   assert.equal(await soon('quitting', exited, 5000), 0, morph.log());
   for (const page of before) assert.ok(saved().includes(site.url(new URL(page).pathname.slice(1))), 'all tabs come back next time');
-  assert.equal(JSON.parse(saved()).length ?? JSON.parse(saved()).tabs.length, before.length);
+  assert.equal(JSON.parse(saved()).length ?? JSON.parse(saved()).tabs.length, before.length + 1);
 });
 
 test('a signal closes at once, even with "Leave site?" on show', async (t) => {
@@ -150,4 +153,12 @@ test('windows that will not close go tab by tab, still asking, also after an ear
   assert.equal(await soon('quitting', exited, 5000), 0, morph.log());
   assert.match(morph.log(), /closing its tab by itself/);
   assert.doesNotMatch(morph.log(), /didn't close, shutting down/);
+});
+
+test('once the windows have closed, Morph is gone within the deadline', async (t) => {
+  const { send, sessionId, exited, quit, morph } = await start(t, { extraArgs: ['--test-only-stall-shutdown', '--shutdown-deadline-ms=1500'] });
+  await send('Runtime.evaluate', { expression: 'onbeforeunload = null; 0' }, sessionId);
+  quit();
+  assert.equal(await soon('quitting', exited, 6000), 1, morph.log());
+  assert.match(morph.log(), /did not finish in 1500 ms/);
 });
