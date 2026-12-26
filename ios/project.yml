@@ -1,0 +1,46 @@
+# The Xcode project is made from this by build.sh (xcodegen); it isn't committed.
+name: Morph
+options: { deploymentTarget: { iOS: "18.0" }, createIntermediateGroups: true }
+settings:
+  SWIFT_VERSION: "6.0"
+  TARGETED_DEVICE_FAMILY: "1"
+  CURRENT_PROJECT_VERSION: "1"
+  MARKETING_VERSION: "0.1.0"
+  CODE_SIGN_STYLE: Automatic # the team is given on the command line, never here
+targets:
+  Morph:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [Rules, Info.plist]
+      # The tracker lists, made by the bundler.
+      - path: App/Rules
+        type: folder
+        buildPhase: resources
+    settings: { PRODUCT_BUNDLE_IDENTIFIER: ai.my2b.morph }
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Morph
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # Pages may be http; Morph's own requests may not.
+        NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true }
+        # iOS ends an app that offers "Take Photo" without these.
+        NSCameraUsageDescription: For sites you let use the camera.
+        NSMicrophoneUsageDescription: For sites you let use the microphone.
+  MorphTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        excludes: ["*.mjs"]
+    settings: { GENERATE_INFOPLIST_FILE: "YES", PRODUCT_BUNDLE_IDENTIFIER: ai.my2b.morph.tests }
+    dependencies: [{ target: Morph }]
+schemes:
+  Morph:
+    build: { targets: { Morph: all, MorphTests: [test] } }
+    test: { targets: [MorphTests] }

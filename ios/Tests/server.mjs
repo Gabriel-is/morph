@@ -1,0 +1,59 @@
+// The Mac tests' fixtures for the simulator, and the witness of what arrived.
+// The app's tests send every request here as a proxy, so pages can use the
+// trackers' real addresses and nothing leaves the machine.
+//   node server.mjs    prints its port
+import { createServer as http } from 'node:http';
+import { createServer as https } from 'node:https';
+import { connect } from 'node:net';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { extname, join, normalize, sep } from 'node:path';
+
+const FIXTURES = join(import.meta.dirname, '../../tests/fixtures');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript' };
+let requests = [];
+let down = false;
+
+const dir = mkdtempSync(join(tmpdir(), 'morph-ios-'));
+const [k, c] = [join(dir, 'k.pem'), join(dir, 'c.pem')];
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30', '-subj', '/CN=morph-test', '-keyout', k, '-out', c], { stdio: 'ignore' });
+const tls = { key: readFileSync(k), cert: readFileSync(c) };
+rmSync(dir, { recursive: true, force: true });
+
+const note = (req, ws) => {
+  const u = new URL(req.url, 'http://x');
+  requests.push({ host: (req.headers.host ?? '').split(':')[0], path: u.pathname, query: u.search, ws });
+  return u;
+};
+const site = https(tls, (req, res) => {
+  const u = note(req, false);
+  const html = (body) => res.writeHead(200, { 'content-type': TYPES['.html'] }).end(body);
+  if (u.pathname === '/__redirect') return res.writeHead(302, { location: u.searchParams.get('to') }).end();
+  if (u.pathname === '/page') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><h1>${u.searchParams.get('t')}</h1><a id="new" target="_blank" href="https://slow.test/never">new window</a>`);
+  if (u.pathname === '/never') return; // no answer at all
+  const file = join(FIXTURES, normalize(u.pathname));
+  if (!file.startsWith(FIXTURES + sep) || !existsSync(file) || !extname(file)) return res.writeHead(404).end();
+  let body = readFileSync(file);
+  // iPhone apps that aren't approved browsers have no service workers; the
+  // fixture would stop at that line.
+  if (u.pathname.endsWith('reject-all.html')) body = String(body).replace('navigator.serviceWorker.register', 'navigator.serviceWorker?.register');
+  res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(body);
+});
+site.on('upgrade', (req, s) => { note(req, true); s.on('error', () => {}); s.end(); });
+site.on('tlsClientError', () => {});
+site.listen(0, '127.0.0.1');
+
+const proxy = http((req, res) => {
+  if (req.url === '/__log') return res.end(JSON.stringify(requests));
+  if (req.url === '/__clear') { requests = []; down = false; return res.end(); }
+  if (req.url === '/__down') { down = true; return res.end(); }
+  res.writeHead(404).end();
+});
+proxy.on('connect', (req, s, head) => {
+  s.on('error', () => {});
+  if (down) return s.destroy();
+  const to = connect(site.address().port, '127.0.0.1', () => { s.write('HTTP/1.1 200 OK\r\n\r\n'); to.write(head); s.pipe(to).pipe(s); });
+  for (const x of [s, to]) x.on('error', () => { s.destroy(); to.destroy(); });
+});
+proxy.listen(0, '127.0.0.1', () => console.log(proxy.address().port));

@@ -1,0 +1,77 @@
+// What every page shares: the tracker rules and where sites keep their data.
+import WebKit
+
+@MainActor final class Engine {
+    static let shared = Engine()
+
+    /// Morph's own list, then the public ones. Each is compiled on its own, so
+    /// an exception in one can't switch off another.
+    static let floor = "tracker-floor-network"
+    static let lists = [floor, "easylist-network", "easyprivacy-network", "easylist-cosmetic", "easyprivacy-cosmetic"]
+
+    let content = WKUserContentController()
+    let store: WKWebsiteDataStore
+    private(set) var timings: [(list: String, compiled: Bool, ms: Int)] = []
+    private(set) var missing: [String] = []
+    private let rules: URL?
+    private var starting: Task<Void, Never>?
+
+    init(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil), store: WKWebsiteDataStore = .default()) {
+        (self.rules, self.store) = (rules, store)
+    }
+
+    /// Loads the lists once; everyone who asks waits for the same work. False
+    /// when the built-in list isn't on, and then no page may load; asking again
+    /// tries again.
+    func ready() async -> Bool {
+        if starting == nil {
+            starting = Task {
+                let on = Set(timings.map(\.list))
+                missing = []
+                for name in Self.lists where !on.contains(name) {
+                    do { try await add(name) } catch {
+                        missing.append(name)
+                        print("morph: \(name) isn't on: \(error)")
+                    }
+                }
+                if missing.contains(Self.floor) { starting = nil }
+            }
+        }
+        await starting?.value
+        return timings.contains { $0.list == Self.floor }
+    }
+
+    private func add(_ name: String) async throws {
+        guard let rules else { throw CocoaError(.fileNoSuchFile) }
+        let began = ContinuousClock.now
+        let data = try Data(contentsOf: rules.appending(path: "\(name).json"))
+        // Compiled once per version of the list (about 3 s in all); WebKit
+        // keeps the result.
+        let id = "\(name)-\(data.count)-\(data.reduce(into: UInt64(5381)) { $0 = $0 &* 33 &+ UInt64($1) })"
+        let kept = WKContentRuleListStore.default()!
+        var list = try? await kept.contentRuleList(forIdentifier: id)
+        let compiled = list == nil
+        if compiled {
+            list = try await kept.compileContentRuleList(forIdentifier: id, encodedContentRuleList: String(decoding: data, as: UTF8.self))
+            // Earlier versions of this list are of no more use.
+            for old in await kept.availableIdentifiers() ?? [] where old.hasPrefix("\(name)-") && old != id {
+                try? await kept.removeContentRuleList(forIdentifier: old)
+            }
+        }
+        content.add(list!)
+        timings.append((name, compiled, Int((ContinuousClock.now - began) / .milliseconds(1))))
+    }
+
+    func webView() -> WKWebView {
+        let c = WKWebViewConfiguration()
+        c.userContentController = content
+        c.websiteDataStore = store
+        c.allowsInlineMediaPlayback = true
+        let w = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 700), configuration: c)
+        w.allowsBackForwardNavigationGestures = true
+        #if DEBUG
+            w.isInspectable = true
+        #endif
+        return w
+    }
+}

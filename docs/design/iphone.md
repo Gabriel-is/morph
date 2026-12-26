@@ -1,6 +1,6 @@
 # Design: Morph on the iPhone
 
-Status: **draft, 2026-12-26. Nothing here is built on main.** Four questions for Gabe are at the end. The lab app and what it proved are in [`lab/iphone/FINDING.md`](https://github.com/Gabriel-is/morph/blob/lab/iphone/lab/iphone/FINDING.md) on branch `lab/iphone`.
+Status: **approved by Gabe, 2026-12-26,** with all four recommendations (see Decisions at the end). Building; I1 is done. The lab app and what it proved are in [`lab/iphone/FINDING.md`](https://github.com/Gabriel-is/morph/blob/lab/iphone/lab/iphone/FINDING.md) on branch `lab/iphone`.
 
 **What a real phone has shown so far (2026-12-26):** the lab app installs, signs in to a Google account with a password, and changes a big public site with the ready-made morphs. Two things got in the way: passkeys don't work without Apple's approval, and an article on that site put up a notice about ads not showing.
 
@@ -68,8 +68,9 @@ Sites notice that their ads didn't load and say so. Some let you close the notic
 | (d) Let the site show ads | Goes against "tracking is off, and turning it on is deliberately hard" (`tracking.md`). The typed exception (H4) is there for anyone who wants it. |
 
 **Proposed: (b), on the phone and the Mac.** Details:
-- **It can't weaken blocking.** Lists like this may contain exceptions that let ad scripts load. On the iPhone each list is compiled on its own, so an exception in one can't switch off another. The Mac loads all lists into one engine, so there the exceptions that let requests through are dropped when the lists are bundled. Both get a test. The price is that notices which can only be avoided by loading the ad script will still show.
-- **Exceptions about hiding stay** (`#@#`, `$generichide`, `$elemhide`): they stop a list from hiding real content, and let no request through.
+- **On the Mac it only blocks scripts for now.** Morph there can't hide parts of a page from a list yet (`adblock.md`, bite 3). On the phone the list does both.
+- **It can't weaken blocking.** Lists like this contain exceptions that let ad scripts load. On the iPhone each list is compiled on its own, so an exception in one can't switch off another. On the Mac, Morph's built-in tracker list is checked first and on its own, but EasyList and EasyPrivacy share one engine, so the notice list gets a separate one there. Both get a test. The price is that notices which can only be avoided by loading the ad script will still show.
+- **Exceptions about hiding do have to reach the other lists** (`#@#`, `$generichide`, `$elemhide`): they stop EasyList from hiding the empty ad slots a site checks for, or real content, and they let no request through. Compiled on their own they'd do nothing, so the bundler applies them to every list before converting. The test puts the hiding rule in one list and the exception in another.
 - **For a notice the list misses:** point at it and choose Hide. If the page behind is locked in place, that Hide also lets it scroll again.
 - **Morph never opens a wall by itself.** Beyond the list, it does nothing on its own about paywalls, sign-in walls or sites that lock their content. Your own Hide works on whatever you point at, and Morph can't reliably tell a notice from a wall, so there it's your choice. Content the site never sent can't be shown either way.
 - **To check first:** that the list's rules convert, that they remove the notice on the site where it was seen (not tested yet), and the licence. The list's header points to EasyList's licence page (GPLv3 or CC BY-SA 3.0), but that page doesn't name this list.
@@ -144,27 +145,29 @@ Passwords come from Apple's own filling, as `sync.md` proposes. Whether that wor
 - **The typed exception** ends after 24 hours on a moved clock, and a page can't grant one.
 - **Forget this site** leaves nothing that brings an old ID back, with the Mac's fixture. **Link codes** never reach the server.
 - **Cookies:** a server sets one for 20 years; it's gone after 7 days on a moved clock, and stays on a kept site.
-- **Private tabs:** after closing, nothing of the visit is found in the app's files.
+- **Hiding a notice** lets a locked page scroll, and undo locks it again.
+- **"Keep me signed in"** can't be answered by a page. **`Sec-GPC`** arrives with the pages the app opens.
+- **Private tabs:** after closing, nothing of the visit is found in the app's files, and nothing can be kept from one.
 - **By hand, on a real phone, at the end of each bite:** five everyday sites, one sign-in, ten minutes.
 
 ## Bites (each at most half a day, one PR, own test)
-0. **B0, on the phone, needs Gabe:** "Continue with Google", Apple's password filling, five everyday sites, memory and battery with the lab app.
-1. **I1, a browser:** the `ios/` project, the bar, address and search, page errors, the tracker lists, tests in the merge check.
-2. **I2, tabs:** the tabs screen, swiping, sleeping and waking, coming back after a restart.
+0. **B0, on the phone, needs Gabe:** Apple's password filling, five everyday sites, memory and battery. "Continue with Google" waits for I2: many sites do it in a second window that has to talk to the first, and neither the lab app nor I1 has windows.
+1. **I1, a browser (done 2026-12-26):** the `ios/` project, the bar, address and search, page errors, the tracker lists, tests in the merge check. `ios/install.sh` puts it on a plugged-in iPhone.
+2. **I2, tabs:** the tabs screen, swiping, sleeping and waking, coming back after a restart, and windows a page opens as real tabs that can talk to it.
 3. **I3, morphs:** the Morph sheet, the mark, hold for the original, keep and forget, the Rust checks. **First useful point:** as good as the lab app, and built to last.
 4. **I4, pointing:** Hide, with Wider, Narrower and Undo.
 5. **I5, more pointing:** Bigger, Smaller, Move. **Notices:** the list on the phone, and unlocking a stuck page.
 6. **I6, sign-ins:** the 7-day limit, "Keep me signed in", forget this site, the passkey line.
-7. **I7, everyday things:** downloads, share, find on page, private tabs with the Face ID lock. Split if it's too big.
+7. **I7, everyday things:** a page's own questions (alert, confirm), mail and phone links, downloads, share, find on page, private tabs with the Face ID lock. Split if it's too big.
 8. **I8, the rest of tracking:** list updates, link codes, the typed exception.
 9. **I9, Apple:** the browser request and TestFlight. Needs Gabe, and the licence check first.
 
-**On the Mac, separately:** one bite adds the notice list to the bundle, without the exceptions that let requests through. It also corrects `NOTICE.txt`, which today says no rules were changed, and adds the new list's source.
+**On the Mac, separately:** one bite adds the notice list to the bundle, in an engine of its own, and its source to `NOTICE.txt`. The WebSocket rules are made from the same lists, so its exceptions have to be kept out of those.
 
 Then sync's B6 brings the Mac's morphs and tabs over.
 
-## Questions for Gabe
-1. **How should you change a page on the phone?** **Recommended:** point at things and choose Hide, Bigger, Smaller or Move, plus the ready-made looks. Asking an AI in words comes later: it costs money and sends the page to a company.
-2. **Should Morph remove "you're using an ad blocker" notices by itself?** **Recommended:** yes, on the phone and the Mac, using the public list. Beyond that list, Morph leaves paywalls and locked pages alone unless you point at something and hide it yourself.
-3. **One bar at the bottom, with the Morph button showing when a page is changed?** **Recommended:** yes, and hold the button to see the original.
-4. **Build this before the rest of the Mac's tracking work** (the typed exception, privacy signal and cookie banners)? **Recommended:** yes. The Mac already blocks trackers, and the phone is what you've said you want.
+## Decisions (Gabe, 2026-12-26)
+1. **Changing a page on the phone:** point at things and choose Hide, Bigger, Smaller or Move, plus the ready-made looks. Asking an AI in words comes later: it costs money and sends the page to a company.
+2. **"You're using an ad blocker" notices:** Morph removes them by itself with the public list, on the phone and the Mac (where it only blocks their scripts for now). Beyond that list, it leaves paywalls and locked pages alone unless you point at something and hide it yourself.
+3. **One bar at the bottom,** with the Morph button showing when a page is changed. Hold it to see the original.
+4. **This comes before the rest of the Mac's tracking work** (the typed exception, privacy signal and cookie banners).
