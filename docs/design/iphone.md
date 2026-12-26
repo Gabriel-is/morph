@@ -68,9 +68,10 @@ Sites notice that their ads didn't load and say so. Some let you close the notic
 | (d) Let the site show ads | Goes against "tracking is off, and turning it on is deliberately hard" (`tracking.md`). The typed exception (H4) is there for anyone who wants it. |
 
 **Proposed: (b), on the phone and the Mac.** Details:
-- **It can't weaken blocking.** Lists like this may contain exceptions that let ad scripts load. On the iPhone each list is compiled on its own, so an exception in one can't switch off another. The Mac loads all lists into one engine, so there its exceptions are dropped when the lists are bundled. Both get a test. The price is that notices which can only be avoided by loading the ad script will still show.
+- **It can't weaken blocking.** Lists like this may contain exceptions that let ad scripts load. On the iPhone each list is compiled on its own, so an exception in one can't switch off another. The Mac loads all lists into one engine, so there the exceptions that let requests through are dropped when the lists are bundled. Both get a test. The price is that notices which can only be avoided by loading the ad script will still show.
+- **Exceptions about hiding stay** (`#@#`, `$generichide`, `$elemhide`): they stop a list from hiding real content, and let no request through.
 - **For a notice the list misses:** point at it and choose Hide. If the page behind is locked in place, that Hide also lets it scroll again.
-- **A site that refuses to show its content stays refused.** Morph doesn't break into paywalls, sign-in walls or hard ad-block walls. It says what's happening and offers Back.
+- **Morph never opens a wall by itself.** Beyond the list, it does nothing on its own about paywalls, sign-in walls or sites that lock their content. Your own Hide works on whatever you point at, and Morph can't reliably tell a notice from a wall, so there it's your choice. Content the site never sent can't be shown either way.
 - **To check first:** that the list's rules convert, that they remove the notice on the site where it was seen (not tested yet), and the licence. The list's header points to EasyList's licence page (GPLv3 or CC BY-SA 3.0), but that page doesn't name this list.
 
 ### 4. Tracking
@@ -108,7 +109,7 @@ Passwords come from Apple's own filling, as `sync.md` proposes. Whether that wor
 **Proposed: (b).** SwiftUI for the app, `WKWebView` for pages.
 - **`lens.js` is shared** with the Mac, not copied. The Rust checks in `crates/lens` are compiled in as well, so a morph file is checked twice, as on the Mac.
 - **Lists** are converted by the bundling step that already makes the Mac's, and it fails if one of Morph's own rules doesn't convert.
-- **Files** move out of the folder the Files app can see (the lab app used it for convenience), encrypted while the phone is locked.
+- **Files** move out of the folder the Files app can see (the lab app used it for convenience). Tabs, history and morphs are encrypted while the phone is locked. Tracker lists are public, so they get the weaker setting that lets a background update open them on a locked phone.
 - **Tests** run in the simulator on our own machine, through the same check that gates merges today, and only when `ios/`, `crates/lens` or the lists change.
 - **The signing team** is never in the repository.
 
@@ -137,7 +138,11 @@ Passwords come from Apple's own filling, as `sync.md` proposes. Whether that wor
 - **Carried over from the lab:** its 12 tests, including the blocking run and its control.
 - **The bar:** the mark shows on every remixed page, also when the bar is small, and a page that tries to cover it can't.
 - **Pointing:** hide, resize and move on a fixture, then undo gives back the same page. Attempts on a password field, half a button and a form are refused. A page that listens for taps hears none.
-- **Notices:** a fixture that checks for ads and shows a notice: with the list it doesn't appear, without it it does. A list with an exception for a tracker doesn't let that tracker through, on either device.
+- **Notices:** a fixture that checks for ads and shows a notice: with the list it doesn't appear, without it it does. A list with an exception for a tracker doesn't let that tracker through, on either device. An exception that protects real content from being hidden still works.
+- **Lists:** a damaged download leaves the old one in use; without the built-in list no page opens; an update works while the phone is locked.
+- **Crashes:** a page that ends twice in a row stops at a Reload button.
+- **The typed exception** ends after 24 hours on a moved clock, and a page can't grant one.
+- **Forget this site** leaves nothing that brings an old ID back, with the Mac's fixture. **Link codes** never reach the server.
 - **Cookies:** a server sets one for 20 years; it's gone after 7 days on a moved clock, and stays on a kept site.
 - **Private tabs:** after closing, nothing of the visit is found in the app's files.
 - **By hand, on a real phone, at the end of each bite:** five everyday sites, one sign-in, ten minutes.
@@ -154,12 +159,12 @@ Passwords come from Apple's own filling, as `sync.md` proposes. Whether that wor
 8. **I8, the rest of tracking:** list updates, link codes, the typed exception.
 9. **I9, Apple:** the browser request and TestFlight. Needs Gabe, and the licence check first.
 
-**On the Mac, separately:** one bite adds the notice list to the bundle, without its exceptions.
+**On the Mac, separately:** one bite adds the notice list to the bundle, without the exceptions that let requests through. It also corrects `NOTICE.txt`, which today says no rules were changed, and adds the new list's source.
 
 Then sync's B6 brings the Mac's morphs and tabs over.
 
 ## Questions for Gabe
 1. **How should you change a page on the phone?** **Recommended:** point at things and choose Hide, Bigger, Smaller or Move, plus the ready-made looks. Asking an AI in words comes later: it costs money and sends the page to a company.
-2. **Should Morph remove "you're using an ad blocker" notices by itself?** **Recommended:** yes, on the phone and the Mac, using the public list. It won't break into sites that refuse to show their content.
+2. **Should Morph remove "you're using an ad blocker" notices by itself?** **Recommended:** yes, on the phone and the Mac, using the public list. Beyond that list, Morph leaves paywalls and locked pages alone unless you point at something and hide it yourself.
 3. **One bar at the bottom, with the Morph button showing when a page is changed?** **Recommended:** yes, and hold the button to see the original.
 4. **Build this before the rest of the Mac's tracking work** (the typed exception, privacy signal and cookie banners)? **Recommended:** yes. The Mac already blocks trackers, and the phone is what you've said you want.
