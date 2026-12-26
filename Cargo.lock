@@ -1190,6 +1190,7 @@ dependencies = [
  "automerge",
  "morph-lens",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

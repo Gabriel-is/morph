@@ -12,18 +12,26 @@
 //!   here but is still passed on.
 
 mod files;
+mod size;
 
 use anyhow::{Context, Result, bail, ensure};
 use automerge::transaction::{CommitOptions, Transactable};
 use automerge::{ActorId, AutoCommit, Change as Raw, ChangeHash, ObjId, ObjType, Prop, ROOT, ReadDoc, ScalarValue, Value as Stored};
 use morph_lens::Kept;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::OnceLock;
 
 /// A change dated further ahead than this comes from a wrong clock.
 const AHEAD: u64 = 24 * 3600 * 1000;
-const MAX_CHANGE: usize = 1024 * 1024;
 const MAX_NAME: usize = 300;
+/// Past this, one edit is split over several changes.
+const SPLIT_BYTES: usize = 512 * 1024;
+const SPLIT_OPS: usize = 1000;
+/// How far back to look for a version that fits, when the latest doesn't.
+const LOOK_BACK: usize = 50;
+/// A call that's there more often than this isn't compared any further.
+const MANY: usize = 100;
 
 /// The settings that may come from another device. A setting that makes this
 /// one less safe (a tracking exception, an agent's permission) must never be
@@ -59,10 +67,10 @@ pub type Have = BTreeMap<Item, Vec<ChangeHash>>;
 
 #[derive(Debug, PartialEq)]
 pub enum Took {
-    New,
+    New(ChangeHash),
     Known,
-    /// It builds on an edit that isn't here yet.
-    Early,
+    /// It builds on this one, which isn't here yet.
+    Early(ChangeHash),
     /// Dated more than a day ahead of this device's clock, so one of the two
     /// clocks is wrong. Not kept; it's asked for again next time, and goes in
     /// once the clocks agree.
@@ -97,14 +105,70 @@ pub struct Version {
 /// When and by whom: what "later" means. The hash only breaks ties.
 type When = (u64, Vec<u8>, ChangeHash);
 
+struct History {
+    when: BTreeMap<ChangeHash, When>,
+    after: HashMap<ChangeHash, Vec<ChangeHash>>,
+}
+
+impl History {
+    fn of(doc: &mut AutoCommit) -> Self {
+        let all = doc.get_changes_meta(&[]);
+        History {
+            when: all.iter().map(|c| (c.hash, (c.timestamp.max(0) as u64, c.actor.to_bytes().to_vec(), c.hash))).collect(),
+            after: all.iter().map(|c| (c.hash, c.deps.clone())).collect(),
+        }
+    }
+
+    /// Every change this one was made with knowledge of, and itself.
+    fn known_to(&self, change: ChangeHash) -> HashSet<ChangeHash> {
+        let (mut seen, mut todo) = (HashSet::new(), vec![change]);
+        while let Some(c) = todo.pop() {
+            if seen.insert(c) {
+                todo.extend(self.after.get(&c).into_iter().flatten());
+            }
+        }
+        seen
+    }
+
+    fn latest_first(&self) -> Vec<ChangeHash> {
+        let mut order: Vec<_> = self.when.values().collect();
+        order.sort_by(|a, b| b.cmp(a));
+        order.into_iter().map(|w| w.2).collect()
+    }
+}
+
 struct Row {
     call: Value,
     /// Where it is in the document. More than one when two devices added the
     /// same call.
     at: Vec<usize>,
-    by: Vec<u8>,
+    by: Vec<ChangeHash>,
 }
 
+/// An edit being made. A large one becomes several changes.
+struct Edit {
+    doc: AutoCommit,
+    at: u64,
+    bytes: usize,
+    ops: usize,
+}
+
+impl Edit {
+    fn room(&mut self, bytes: usize) {
+        if self.ops >= SPLIT_OPS || (self.ops > 0 && self.bytes + bytes > SPLIT_BYTES) {
+            self.commit();
+            self.at += 1;
+        }
+        self.ops += 1;
+        self.bytes += bytes;
+    }
+    fn commit(&mut self) {
+        self.doc.commit_with(CommitOptions::default().with_time(self.at as i64));
+        (self.bytes, self.ops) = (0, 0);
+    }
+}
+
+#[derive(Clone)]
 pub struct Store {
     me: Device,
     /// Changes when old edits are made again (`mend`), so that their numbers
@@ -126,25 +190,42 @@ impl Store {
     /// Make this site's morph exactly these calls.
     pub fn keep(&mut self, morph: &Kept, now: u64) -> Result<()> {
         let morph = Kept::new(&morph.site, &json!(morph.calls))?;
-        self.edit(Item::morph(&morph.site), now, |doc| {
-            let when = whens(doc);
-            let over = gone(doc, &when)?;
-            if forgotten(doc, &when)?.is_some() {
-                doc.put(ROOT, "gone", 0)?;
+        self.put_calls(&morph.site, &morph.calls, now)
+    }
+
+    fn put_calls(&mut self, site: &str, new: &[Value], now: u64) -> Result<()> {
+        self.edit(Item::morph(site), now, |e| {
+            let when = History::of(&mut e.doc);
+            let list = calls(&e.doc)?;
+            let over = gone(&e.doc, &when)?;
+            if forgotten(&e.doc, &when)?.is_some() {
+                e.room(0);
+                e.doc.put(ROOT, "gone", 0)?;
             }
-            let list = calls(doc)?;
             // A new morph after a forget. In the old calls' places, a change
             // made elsewhere to one of those could hide a new one.
             if over {
-                for i in (0..doc.length(&list)).rev() {
-                    doc.delete(&list, i)?;
+                for i in (0..e.doc.length(&list)).rev() {
+                    e.room(0);
+                    e.doc.delete(&list, i)?;
                 }
             }
-            for step in steps(&rows(doc, &when)?, &morph.calls) {
+            for step in steps(&rows(&e.doc, &when)?, new) {
                 match step {
-                    Step::Remove(i) => doc.delete(&list, i)?,
-                    Step::Replace(i, c) => doc.put(&list, i, c.to_string())?,
-                    Step::Insert(i, c) => doc.insert(&list, i, c.to_string())?,
+                    Step::Remove(i) => {
+                        e.room(0);
+                        e.doc.delete(&list, i)?;
+                    }
+                    Step::Replace(i, c) => {
+                        let c = c.to_string();
+                        e.room(c.len());
+                        e.doc.put(&list, i, c)?;
+                    }
+                    Step::Insert(i, c) => {
+                        let c = c.to_string();
+                        e.room(c.len());
+                        e.doc.insert(&list, i, c)?;
+                    }
                 }
             }
             Ok(())
@@ -158,39 +239,45 @@ impl Store {
         }
         // A time, not `true`: setting what's already there is no edit at all, so
         // forgetting it again would do nothing.
-        let at = now.max(self.last + 1) as i64;
-        self.edit(item, now, |doc| Ok(doc.put(ROOT, "gone", at)?))
+        self.edit(item, now, |e| Ok(e.doc.put(ROOT, "gone", e.at as i64)?))
     }
 
     pub fn set(&mut self, setting: &str, value: &Value, now: u64) -> Result<()> {
         ensure!(SETTINGS.contains(&setting), "{setting} stays on this device");
-        self.edit(Item::setting(setting), now, |doc| Ok(doc.put(ROOT, "value", value.to_string())?))
+        ensure!(fits(setting, value), "{setting} can't be {value}");
+        self.edit(Item::setting(setting), now, |e| Ok(e.doc.put(ROOT, "value", value.to_string())?))
     }
 
-    fn edit(&mut self, item: Item, now: u64, f: impl FnOnce(&mut AutoCommit) -> Result<()>) -> Result<()> {
+    fn edit(&mut self, item: Item, now: u64, f: impl FnOnce(&mut Edit) -> Result<()>) -> Result<()> {
         // Time and a counter in one: always after everything seen so far.
         let at = now.max(self.last + 1);
-        let actor = ActorId::from([&self.me[..], &self.round.to_be_bytes()].concat());
-        let mut doc = match self.docs.get(&item) {
-            Some(d) => d.clone(),
-            None => blank()?,
-        };
-        act_as(&mut doc, actor)?;
-        f(&mut doc)?;
-        doc.commit_with(CommitOptions::default().with_time(at as i64));
-        self.docs.insert(item, doc);
-        self.last = at;
+        let mut doc = self.docs.get(&item).cloned().unwrap_or_default();
+        if doc.get_change_by_hash(&blank().start.hash()).is_none() {
+            doc.apply_changes([blank().start.clone()])?;
+        }
+        act_as(&mut doc, ActorId::from([&self.me[..], &self.round.to_be_bytes()].concat()))?;
+        let before = doc.get_heads();
+        let mut e = Edit { doc, at, bytes: 0, ops: 0 };
+        f(&mut e)?;
+        e.commit();
+        // Never make what the others would refuse.
+        for c in e.doc.get_changes(&before) {
+            size::check(c.raw_bytes())?;
+        }
+        self.last = e.at;
+        self.docs.insert(item, e.doc);
         Ok(())
     }
 
     // ---- What it comes to ----
 
-    /// None: this site has no morph, or none this version may use.
+    /// None: this site has no morph, or none this version may use. An error:
+    /// there is something, but no version of it is usable.
     pub fn morph(&self, site: &str) -> Result<Option<Merged>> {
         let Some(doc) = self.docs.get(&Item::morph(site)) else { return Ok(None) };
         let mut doc = doc.clone();
-        let when = whens(&mut doc);
-        let now = visible(&mut doc, &when)?;
+        let when = History::of(&mut doc);
+        let now = visible(&doc, &when)?;
         if now.is_empty() {
             return Ok(None);
         }
@@ -198,25 +285,26 @@ impl Store {
             return Ok(Some(Merged { kept, choose: false }));
         }
         // Each call is fine, so together they're too many.
-        let mut order: Vec<_> = when.iter().collect();
-        order.sort_by(|a, b| b.1.cmp(a.1));
-        for (hash, _) in order {
-            let calls = visible(&mut doc.fork_at(&[*hash][..])?, &when)?;
+        for hash in when.latest_first().into_iter().take(LOOK_BACK) {
+            let calls = visible(&doc.fork_at(&[hash][..])?, &when)?;
             if !calls.is_empty() && let Ok(kept) = Kept::new(site, &json!(calls)) {
                 return Ok(Some(Merged { kept, choose: true }));
             }
         }
-        Ok(None)
+        bail!("too many changes, and no recent version that fits")
     }
 
     /// Every version there's been, oldest first, also the ones that lost.
     pub fn versions(&self, site: &str) -> Result<Vec<Version>> {
         let Some(doc) = self.docs.get(&Item::morph(site)) else { return Ok(vec![]) };
         let mut doc = doc.clone();
-        let when = whens(&mut doc);
-        let mut order: Vec<_> = when.iter().filter(|(_, w)| !w.1.is_empty()).collect();
-        order.sort_by(|a, b| a.1.cmp(b.1));
-        order.into_iter().map(|(hash, w)| Ok(Version { at: w.0, by: device(&w.1), calls: visible(&mut doc.fork_at(&[*hash][..])?, &when)? })).collect()
+        let when = History::of(&mut doc);
+        let mut all = vec![];
+        for hash in when.latest_first().into_iter().rev().filter(|h| *h != blank().start.hash()) {
+            let w = &when.when[&hash];
+            all.push(Version { at: w.0, by: device(&w.1), calls: visible(&doc.fork_at(&[hash][..])?, &when)? });
+        }
+        Ok(all)
     }
 
     pub fn morphs(&self) -> impl Iterator<Item = &str> {
@@ -229,8 +317,8 @@ impl Store {
         }
         let Some(doc) = self.docs.get(&Item::setting(name)) else { return Ok(None) };
         let mut doc = doc.clone();
-        let when = whens(&mut doc);
-        Ok(latest(&doc, &ROOT, "value", &when)?.and_then(|(v, _)| serde_json::from_str(v.as_str()?).ok()))
+        let when = History::of(&mut doc);
+        Ok(latest(&doc, &ROOT, "value", &when)?.and_then(|(v, _)| serde_json::from_str(v.as_str()?).ok()).filter(|v| fits(name, v)))
     }
 
     // ---- Between devices ----
@@ -253,104 +341,153 @@ impl Store {
     /// Take what arrived, whatever order it's in.
     pub fn take(&mut self, changes: Vec<Change>, now: u64) -> Report {
         let mut report = Report::default();
-        let mut left = changes;
-        loop {
-            let before = left.len();
-            left.retain(|c| match self.take_one(c, now) {
-                Ok(Took::Early) => true,
-                Ok(Took::New) => {
+        let mut waiting: HashMap<ChangeHash, Vec<Change>> = HashMap::new();
+        let mut todo: VecDeque<Change> = changes.into();
+        while let Some(c) = todo.pop_front() {
+            match self.take_one(&c, now) {
+                Ok(Took::New(hash)) => {
                     report.new += 1;
-                    false
+                    todo.extend(waiting.remove(&hash).into_iter().flatten());
                 }
-                Ok(Took::Known) => false,
+                Ok(Took::Known) => {}
+                Ok(Took::Early(needs)) => waiting.entry(needs).or_default().push(c),
                 Ok(Took::Ahead(d)) => {
                     report.ahead.insert(d);
-                    false
                 }
-                Err(e) => {
-                    report.refused.push(format!("{:?} {:?}: {e:#}", c.item.kind, c.item.name));
-                    false
-                }
-            });
-            if left.is_empty() || left.len() == before {
-                report.early = left.len();
-                return report;
+                Err(e) => report.refused.push(format!("{:?} {:?}: {e:#}", c.item.kind, c.item.name)),
             }
         }
+        report.early = waiting.values().map(Vec::len).sum();
+        report
     }
 
+    /// Whether a change is refused never depends on what else is here, or two
+    /// devices could end up different.
     pub fn take_one(&mut self, c: &Change, now: u64) -> Result<Took> {
-        ensure!(c.bytes.len() <= MAX_CHANGE, "larger than {MAX_CHANGE} bytes");
         ensure!([&c.item.kind, &c.item.name].iter().all(|s| !s.is_empty() && s.len() <= MAX_NAME), "a bad name");
-        let raw = Raw::from_bytes(c.bytes.clone()).context("damaged")?;
+        size::check(&c.bytes)?;
+        let raw = guarded(|| Raw::from_bytes(c.bytes.clone()).context("damaged"))?;
+        let hash = raw.hash();
+        // Nobody's: every device makes this one itself.
+        ensure!(raw.actor_id().to_bytes().iter().any(|b| *b != 0) || hash == blank().start.hash(), "a made-up start");
         let mut doc = self.docs.get(&c.item).cloned().unwrap_or_default();
-        if doc.get_change_by_hash(&raw.hash()).is_some() {
+        if doc.get_change_by_hash(&hash).is_some() {
             return Ok(Took::Known);
         }
         let at = u64::try_from(raw.timestamp()).context("dated before 1970")?;
         if at > now.saturating_add(AHEAD) {
             return Ok(Took::Ahead(device(raw.actor_id().to_bytes())));
         }
-        if raw.deps().iter().any(|d| doc.get_change_by_hash(d).is_none()) {
-            return Ok(Took::Early);
+        let mut last = 0;
+        for d in raw.deps() {
+            match doc.get_change_by_hash(d) {
+                Some(d) => last = last.max(d.max_op()),
+                None => return Ok(Took::Early(*d)),
+            }
         }
+        // Automerge counts on from what the change knew of. A made-up number
+        // near the end of its range would make the next edit here panic.
+        ensure!(raw.start_op().get() == last + 1, "numbered wrong");
         // On a copy, so one that fails changes nothing.
-        doc.apply_changes([raw])?;
+        let doc = guarded(move || {
+            doc.apply_changes([raw])?;
+            // The document must give it back as it came, to pass it on.
+            let back = doc.get_change_by_hash(&hash).context("lost")?;
+            ensure!(back.raw_bytes() == c.bytes, "written in an unusual way");
+            // Look at it once too, as `morph` will.
+            let when = History::of(&mut doc);
+            visible(&doc, &when)?;
+            Ok(doc)
+        })?;
         self.docs.insert(c.item.clone(), doc);
         self.last = self.last.max(at);
-        Ok(Took::New)
+        Ok(Took::New(hash))
     }
 
     /// This device's clock was ahead and is right again. The other devices
     /// refused what it made meanwhile, so make that again, dated now. Only for
     /// when they say so: a clock that's now behind would redo everything.
-    pub fn mend(&mut self, now: u64) -> Result<()> {
-        let ahead = |c: &Raw| c.timestamp() > now.saturating_add(AHEAD) as i64;
-        let mut again = vec![];
+    /// Returns the items it couldn't do; those stay as they were.
+    pub fn mend(&mut self, now: u64) -> Vec<String> {
+        let ahead = |at: i64| at > now.saturating_add(AHEAD) as i64;
+        // All of it on a copy.
+        let mut next = self.clone();
+        next.round += 1;
+        let times = next.docs.values_mut().flat_map(|d| d.get_changes_meta(&[]).iter().map(|c| c.timestamp).collect::<Vec<_>>());
+        next.last = times.filter(|t| !ahead(*t)).max().unwrap_or(0).max(0) as u64;
+        let mut failed = vec![];
         for (item, doc) in &mut self.docs {
-            let all = doc.get_changes(&[]);
-            if !all.iter().any(ahead) {
+            if !doc.get_changes_meta(&[]).iter().any(|c| ahead(c.timestamp)) {
                 continue;
             }
-            let morph = item.kind == "morph";
-            let when = whens(doc);
-            let was = if morph { visible(doc, &when)? } else { vec![] };
-            let value = latest(doc, &ROOT, "value", &when)?.map(|(v, _)| v);
-            let mut fresh = AutoCommit::new();
-            // In order, so what builds on a dropped one is dropped too.
-            for c in all.into_iter().filter(|c| !ahead(c)) {
-                if c.deps().iter().all(|d| fresh.get_change_by_hash(d).is_some()) {
-                    fresh.apply_changes([c])?;
-                }
-            }
-            *doc = fresh;
-            again.push((item.clone(), was, value));
-        }
-        self.round += 1;
-        self.last = self.docs.values_mut().flat_map(|d| d.get_changes(&[])).map(|c| c.timestamp().max(0) as u64).max().unwrap_or(0);
-        for (item, was, value) in again {
-            match item.kind.as_str() {
-                "morph" if was.is_empty() => self.forget(&item.name, now)?,
-                "morph" => self.keep(&Kept::new(&item.name, &json!(was))?, now)?,
-                _ => {
-                    if let Some(v) = value {
-                        self.edit(item, now, |doc| Ok(doc.put(ROOT, "value", v)?))?;
-                    }
-                }
+            if let Err(e) = next.redo(item, doc, now, ahead) {
+                next.docs.insert(item.clone(), doc.clone());
+                failed.push(format!("{:?} {:?}: {e:#}", item.kind, item.name));
             }
         }
-        Ok(())
+        *self = next;
+        failed
+    }
+
+    fn redo(&mut self, item: &Item, old: &mut AutoCommit, now: u64, ahead: impl Fn(i64) -> bool) -> Result<()> {
+        let mut fresh = AutoCommit::new();
+        // In order, so what builds on a dropped one is dropped too.
+        for c in old.get_changes(&[]).into_iter().filter(|c| !ahead(c.timestamp())) {
+            if c.deps().iter().all(|d| fresh.get_change_by_hash(d).is_some()) {
+                fresh.apply_changes([c])?;
+            }
+        }
+        self.docs.insert(item.clone(), fresh);
+        let when = History::of(old);
+        if item.kind == "morph" {
+            match visible(old, &when)? {
+                was if was.is_empty() => self.forget(&item.name, now),
+                was => self.put_calls(&item.name, &was, now),
+            }
+        } else if let Some((v, _)) = latest(old, &ROOT, "value", &when)? {
+            self.edit(item.clone(), now, |e| Ok(e.doc.put(ROOT, "value", v)?))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Automerge panics on some changes that only a hacked device would make
+/// (`broken_and_made_up_bytes_never_panic`). Whatever `f` works on is thrown
+/// away then. This needs panics that unwind: never build with `panic = "abort"`.
+fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| bail!("malformed"))
+}
+
+/// Whether a setting may have this value.
+fn fits(setting: &str, value: &Value) -> bool {
+    match setting {
+        "theme" => value.is_null() || value.as_str().is_some_and(|t| morph_lens::check_theme(t).is_ok()),
+        _ => false,
     }
 }
 
 /// What every item starts from. The same bytes on every device, so that two
 /// devices that both make a morph for a site add to one list.
-fn blank() -> Result<AutoCommit> {
-    let mut doc = AutoCommit::new();
-    act_as(&mut doc, ActorId::from(vec![0; 16]))?;
-    doc.put_object(ROOT, "calls", ObjType::List)?;
-    doc.commit_with(CommitOptions::default().with_time(0));
-    Ok(doc)
+struct Blank {
+    start: Raw,
+    /// The list, by its own name: it's there even if someone puts something
+    /// else at "calls".
+    calls: ObjId,
+}
+
+fn blank() -> &'static Blank {
+    static BLANK: OnceLock<Blank> = OnceLock::new();
+    BLANK.get_or_init(|| {
+        let make = || -> Result<Blank> {
+            let mut doc = AutoCommit::new();
+            act_as(&mut doc, ActorId::from(vec![0; 16]))?;
+            let calls = doc.put_object(ROOT, "calls", ObjType::List)?;
+            doc.commit_with(CommitOptions::default().with_time(0));
+            Ok(Blank { start: doc.get_changes(&[]).remove(0), calls })
+        };
+        make().expect("the same few bytes every time")
+    })
 }
 
 /// Automerge would rather number its actors itself, but then `blank` would
@@ -368,52 +505,61 @@ fn device(actor: &[u8]) -> Device {
     d
 }
 
-fn whens(doc: &mut AutoCommit) -> BTreeMap<ChangeHash, When> {
-    doc.get_changes_meta(&[]).iter().map(|c| (c.hash, (c.timestamp.max(0) as u64, c.actor.to_bytes().to_vec(), c.hash))).collect()
-}
-
 fn calls(doc: &AutoCommit) -> Result<ObjId> {
-    match doc.get(ROOT, "calls")? {
-        Some((Stored::Object(ObjType::List), id)) => Ok(id),
-        _ => bail!("not a morph"),
-    }
+    let list = &blank().calls;
+    ensure!(doc.object_type(list).is_ok_and(|t| t == ObjType::List), "not a morph");
+    Ok(list.clone())
 }
 
 /// Of the values set at the same place by devices that didn't know of each
 /// other, the later one.
-fn latest(doc: &AutoCommit, obj: &ObjId, at: impl Into<Prop>, when: &BTreeMap<ChangeHash, When>) -> Result<Option<(ScalarValue, When)>> {
+fn latest(doc: &AutoCommit, obj: &ObjId, at: impl Into<Prop>, when: &History) -> Result<Option<(ScalarValue, When)>> {
     let all = doc.get_all(obj, at)?;
     let scalars = all.into_iter().filter_map(|(v, id)| match v {
-        Stored::Scalar(s) => Some((s.into_owned(), when.get(&doc.hash_for_opid(&id)?)?.clone())),
+        Stored::Scalar(s) => Some((s.into_owned(), when.when.get(&doc.hash_for_opid(&id)?)?.clone())),
         Stored::Object(_) => None,
     });
     Ok(scalars.max_by(|a, b| a.1.cmp(&b.1)))
 }
 
 /// The calls that may be used, in order. One that fails the check is left out,
-/// not removed: a newer Morph may know what it is.
-fn rows(doc: &AutoCommit, when: &BTreeMap<ChangeHash, When>) -> Result<Vec<Row>> {
+/// not removed: a newer Morph may know what it is. The same call added on two
+/// devices that didn't know of each other's is one call; one that's repeated
+/// on purpose stays repeated.
+fn rows(doc: &AutoCommit, when: &History) -> Result<Vec<Row>> {
     let list = calls(doc)?;
     let mut rows: Vec<Row> = vec![];
+    let mut same: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut known: HashMap<ChangeHash, HashSet<ChangeHash>> = HashMap::new();
     for i in 0..doc.length(&list) {
         let Some((v, w)) = latest(doc, &list, i, when)? else { continue };
         let Some(call) = v.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()) else { continue };
         let Ok(checked) = Kept::new("any.site", &json!([call])) else { continue };
         let call = checked.calls[0].clone();
-        match rows.iter_mut().find(|r| r.call == call && r.by != w.1) {
-            Some(r) => r.at.push(i),
-            None => rows.push(Row { call, at: vec![i], by: w.1 }),
+        let places = same.entry(call.to_string()).or_default();
+        let mut apart = |a: ChangeHash, b: ChangeHash| {
+            a != b && [(a, b), (b, a)].iter().all(|(x, y)| !known.entry(*x).or_insert_with(|| when.known_to(*x)).contains(y))
+        };
+        match places.iter().take(MANY).find(|r| rows[**r].by.iter().all(|b| apart(*b, w.2))) {
+            Some(&r) => {
+                rows[r].at.push(i);
+                rows[r].by.push(w.2);
+            }
+            None => {
+                places.push(rows.len());
+                rows.push(Row { call, at: vec![i], by: vec![w.2] });
+            }
         }
     }
     Ok(rows)
 }
 
-fn forgotten(doc: &AutoCommit, when: &BTreeMap<ChangeHash, When>) -> Result<Option<When>> {
+fn forgotten(doc: &AutoCommit, when: &History) -> Result<Option<When>> {
     Ok(latest(doc, &ROOT, "gone", when)?.filter(|(v, _)| v.as_i64().is_some_and(|at| at > 0)).map(|(_, w)| w))
 }
 
 /// Forgotten, and not touched since.
-fn gone(doc: &AutoCommit, when: &BTreeMap<ChangeHash, When>) -> Result<bool> {
+fn gone(doc: &AutoCommit, when: &History) -> Result<bool> {
     let Some(forgotten) = forgotten(doc, when)? else { return Ok(false) };
     let list = calls(doc)?;
     for i in 0..doc.length(&list) {
@@ -424,7 +570,7 @@ fn gone(doc: &AutoCommit, when: &BTreeMap<ChangeHash, When>) -> Result<bool> {
     Ok(true)
 }
 
-fn visible(doc: &mut AutoCommit, when: &BTreeMap<ChangeHash, When>) -> Result<Vec<Value>> {
+fn visible(doc: &AutoCommit, when: &History) -> Result<Vec<Value>> {
     // Before the first edit arrives there may be no list yet.
     if calls(doc).is_err() || gone(doc, when)? {
         return Ok(vec![]);
