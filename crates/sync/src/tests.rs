@@ -352,7 +352,7 @@ fn sync(a: (&mut Store, &Folder), b: (&mut Store, &Folder), now: u64) {
     a.0.write(&a.1.0).unwrap();
     b.0.write(&b.1.0).unwrap();
 }
-fn file(f: &Folder) -> Vec<Value> {
+fn on_file(f: &Folder) -> Vec<Value> {
     Kept::load_all(&f.0).0.into_iter().find(|k| k.site == SITE).map(|k| k.calls).unwrap_or_default()
 }
 
@@ -362,17 +362,17 @@ fn two_profiles_end_up_with_the_same_files() {
     let (mut a, mut b) = (dev(1), dev(2));
     morph(&[css(1)]).save(&pa.0).unwrap();
     sync((&mut a, &pa), (&mut b, &pb), NOW);
-    assert_eq!(file(&pb), [css(1)]);
+    assert_eq!(on_file(&pb), [css(1)]);
     // Each changes its file while apart.
     morph(&[css(1), css("a")]).save(&pa.0).unwrap();
     morph(&[css("b"), css(1)]).save(&pb.0).unwrap();
     sync((&mut a, &pa), (&mut b, &pb), NOW + 1);
-    assert_eq!(file(&pa), [css("b"), css(1), css("a")]);
-    assert_eq!(file(&pb), file(&pa));
+    assert_eq!(on_file(&pa), [css("b"), css(1), css("a")]);
+    assert_eq!(on_file(&pb), on_file(&pa));
     assert_eq!(a.write(&pa.0).unwrap(), files::Wrote::default(), "nothing more to do");
     Kept::forget(&pb.0, SITE);
     sync((&mut a, &pa), (&mut b, &pb), NOW + 2);
-    assert!(file(&pa).is_empty());
+    assert!(on_file(&pa).is_empty());
     assert!(!Kept::file(&pa.0, SITE).exists());
 }
 
@@ -388,12 +388,12 @@ fn files_the_person_is_working_on_are_left_alone() {
     morph(&[css(1), css(2)]).save(&pa.0).unwrap();
     sync((&mut a, &pa), (&mut b, &pb), NOW + 1);
     assert_eq!(std::fs::read_to_string(Kept::file(&pb.0, SITE)).unwrap(), "{ half a fi");
-    assert_eq!(file(&pa), [css(1), css(2)]);
+    assert_eq!(on_file(&pa), [css(1), css(2)]);
     // Put right, with a change of its own: both changes are there.
     morph(&[css(1), css(3)]).save(&pb.0).unwrap();
     sync((&mut a, &pa), (&mut b, &pb), NOW + 2);
-    assert_eq!(file(&pa), [css(1), css(3), css(2)]);
-    assert_eq!(file(&pb), file(&pa));
+    assert_eq!(on_file(&pa), [css(1), css(3), css(2)]);
+    assert_eq!(on_file(&pb), on_file(&pa));
 }
 
 fn of(c: &str, n: usize) -> Vec<Value> {
@@ -600,4 +600,90 @@ fn a_folder_that_cannot_be_read_is_not_an_emptied_one() {
     assert!(a.absorb(&p.0, NOW + 1).is_err());
     assert!(a.write(&p.0).is_err());
     assert_eq!(shown(&a), [css(1)]);
+}
+
+#[test]
+fn a_device_that_says_two_things_is_named() {
+    let (mut a, mut b) = (dev(1), dev(2));
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    meet(&mut a, &mut b, NOW);
+    let [x, y] = ["x", "y"].map(|c| raw(&mut a, SITE, |d, l| d.insert(l, 0, css(c).to_string()).unwrap()));
+    assert_eq!((a.take(vec![x], NOW).new, b.take(vec![y], NOW).new), (1, 1));
+    let have = b.have();
+    let report = b.take(a.missing(&have), NOW);
+    assert_eq!(report.two_faced, BTreeSet::from([[9; 16]]), "{report:?}");
+}
+
+#[test]
+fn a_change_that_unpacks_to_gigabytes_is_refused() {
+    let mut a = dev(1);
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    let key = "k".repeat(2000);
+    let c = raw(&mut a, SITE, |d, _| (0..4000).for_each(|i| d.put(ROOT, key.as_str(), i as i64).unwrap()));
+    assert!(c.bytes.len() < 20_000, "8 MB in {}", c.bytes.len());
+    let report = a.take(vec![c], NOW);
+    assert!(report.refused[0].contains("once unpacked"), "{report:?}");
+}
+
+#[test]
+fn repeated_dependencies_and_endless_names_are_refused() {
+    let mut a = dev(1);
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    let c = raw(&mut a, SITE, |d, _| d.put(ROOT, "z", 1).unwrap());
+    let made = |f: &dyn Fn(&mut automerge::ExpandedChange)| {
+        let mut e = Raw::from_bytes(c.bytes.clone()).unwrap().decode();
+        f(&mut e);
+        e.hash = None;
+        Change { item: c.item.clone(), bytes: Raw::from(e).raw_bytes().to_vec() }
+    };
+    let twice = made(&|e| e.deps = vec![e.deps[0]; 2]);
+    let many = made(&|e| e.deps = (0..5000u32).map(|i| ChangeHash(sha2::Sha256::digest(i.to_be_bytes()).into())).collect());
+    let name = made(&|e| e.actor_id = ActorId::from(vec![9; 65]));
+    for (c, why) in [(twice, "repeated"), (many, "dependencies"), (name, "name")] {
+        let report = a.take(vec![c], NOW);
+        assert!(report.refused[0].contains(why), "{report:?}");
+    }
+}
+
+#[test]
+fn a_file_changed_before_the_others_changes_were_written_keeps_both() {
+    let c = |s: &str| s.chars().map(css).collect::<Vec<_>>();
+    // What the file was, what the person made of it, what another device made
+    // of it, and what it should come to.
+    for (base, file, there, want) in [
+        ("12", "121", "123", "1213"),
+        ("121", "12", "121", "12"),
+        ("121", "12", "1213", "123"),
+        ("12", "12a", "12a", "12a"),
+        ("12", "a12", "12b", "a12b"),
+        ("123", "1a3", "1234", "1a34"),
+        ("12", "2", "1b2", "b2"),
+    ] {
+        let p = Folder::new(&format!("g-{base}-{file}-{there}"));
+        let (mut a, mut b) = (dev(1), dev(2));
+        morph(&c(base)).save(&p.0).unwrap();
+        a.absorb(&p.0, NOW).unwrap();
+        meet(&mut a, &mut b, NOW);
+        if there != base {
+            b.keep(&morph(&c(there)), NOW + 1).unwrap();
+        }
+        meet(&mut a, &mut b, NOW);
+        morph(&c(file)).save(&p.0).unwrap();
+        a.absorb(&p.0, NOW + 5).unwrap();
+        a.write(&p.0).unwrap();
+        assert_eq!(on_file(&p), c(want), "{base} {file} {there}");
+    }
+}
+
+#[test]
+fn mending_leaves_what_it_does_not_know_alone() {
+    let mut a = dev(1);
+    let item = Item { kind: "hologram".into(), name: "x".into() };
+    let mut d = AutoCommit::new();
+    d.put(ROOT, "value", 5).unwrap();
+    d.commit_with(CommitOptions::default().with_time((NOW + 9 * DAY) as i64));
+    a.docs.insert(item, d);
+    let before = a.missing(&Have::new());
+    assert_eq!(a.mend(NOW), [""; 0]);
+    assert_eq!(a.missing(&Have::new()), before);
 }

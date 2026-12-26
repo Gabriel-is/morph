@@ -65,7 +65,7 @@ impl Store {
         let calls = match self.morph(site) {
             Ok(here) => {
                 let here = here.map(|m| m.kept.calls).unwrap_or_default();
-                if here == base { file.calls.clone() } else { redo(&base, &file.calls, here) }
+                if here == base { file.calls.clone() } else { redo(&base, &file.calls, &here) }
             }
             // What's here can't be used, and this can.
             Err(_) => file.calls.clone(),
@@ -112,19 +112,31 @@ impl Store {
 }
 
 /// The person turned `base` into `file`; do the same to `here`.
-fn redo(base: &[Value], file: &[Value], mut here: Vec<Value>) -> Vec<Value> {
-    let same = common(base, file);
-    for (i, call) in base.iter().enumerate() {
-        if !same.iter().any(|s| s.0 == i) && let Some(at) = here.iter().position(|c| c == call) {
-            here.remove(at);
-        }
-    }
+fn redo(base: &[Value], file: &[Value], here: &[Value]) -> Vec<Value> {
+    let kept = common(base, file);
+    let there = common(base, here);
+    let in_here = |b: usize| there.iter().find(|t| t.0 == b).map(|t| t.1);
+    let removed: Vec<usize> = (0..base.len()).filter(|b| !kept.iter().any(|k| k.0 == *b)).filter_map(in_here).collect();
+    // Calls another device added. One the person added too is one call.
+    let mut theirs: Vec<&Value> = here.iter().enumerate().filter(|(h, _)| !there.iter().any(|t| t.1 == *h)).map(|(_, c)| c).collect();
+    // What the person added, after the call it follows; 0 is the start.
+    let mut added: Vec<Vec<&Value>> = vec![vec![]; here.len() + 1];
+    let mut after = 0;
     for (j, call) in file.iter().enumerate() {
-        if same.iter().any(|s| s.1 == j) || here.contains(call) {
-            continue;
+        if let Some(k) = kept.iter().find(|k| k.1 == j) {
+            after = in_here(k.0).map_or(after, |h| h + 1);
+        } else if let Some(t) = theirs.iter().position(|c| *c == call) {
+            theirs.remove(t);
+        } else {
+            added[after].push(call);
         }
-        let after = j.checked_sub(1).and_then(|p| here.iter().position(|c| *c == file[p]));
-        here.insert(after.map_or(here.len(), |a| a + 1), call.clone());
     }
-    here
+    let mut out: Vec<Value> = added[0].iter().copied().cloned().collect();
+    for (h, call) in here.iter().enumerate() {
+        if !removed.contains(&h) {
+            out.push(call.clone());
+        }
+        out.extend(added[h + 1].iter().copied().cloned());
+    }
+    out
 }

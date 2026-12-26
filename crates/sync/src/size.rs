@@ -4,9 +4,12 @@
 //! The format: https://alexjg.github.io/automerge-storage-docs/#change-chunks
 
 use anyhow::{Context, Result, ensure};
+use std::collections::HashSet;
 
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_OPS: u64 = 4096;
+/// A device's name in a change: ours are 20 bytes.
+const MAX_ACTOR: u64 = 64;
 
 struct Bytes<'a>(&'a [u8]);
 
@@ -31,6 +34,11 @@ impl<'a> Bytes<'a> {
             }
         }
     }
+    fn actor(&mut self) -> Result<()> {
+        let n = self.unsigned()?;
+        ensure!(n <= MAX_ACTOR, "a name longer than {MAX_ACTOR} bytes");
+        self.take(n).map(|_| ())
+    }
     fn unsigned(&mut self) -> Result<u64> {
         Ok(self.number()?.0)
     }
@@ -46,17 +54,17 @@ pub fn check(bytes: &[u8]) -> Result<()> {
     let len = b.unsigned()?;
     let mut b = Bytes(b.take(len)?);
     let deps = b.unsigned()?;
-    b.take(deps.checked_mul(32).context("too many dependencies")?)?;
-    let actor = b.unsigned()?;
-    b.take(actor)?;
+    ensure!(deps <= MAX_OPS, "more than {MAX_OPS} dependencies");
+    let deps = b.take(deps * 32)?.chunks(32);
+    ensure!(deps.len() == deps.collect::<HashSet<_>>().len(), "a repeated dependency");
+    b.actor()?;
     b.unsigned()?; // its number
     b.unsigned()?; // the first operation's number
     b.number()?; // the time
     let message = b.unsigned()?;
     b.take(message)?;
     for _ in 0..b.unsigned()? {
-        let actor = b.unsigned()?;
-        b.take(actor)?;
+        b.actor()?;
     }
     let mut columns = vec![];
     for _ in 0..b.unsigned()? {
@@ -70,18 +78,19 @@ pub fn check(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The values in one column.
+/// The values in one column. A text counts by its length too: each time it's
+/// used, it's written out in full.
 fn count(mut b: Bytes, kind: u64) -> Result<u64> {
     // One value: how many it stands for. A group says how many follow in
     // other columns.
-    let one = |b: &mut Bytes| -> Result<u64> {
+    let one = |b: &mut Bytes| -> Result<(u64, u64)> {
         let v = b.unsigned()?;
         if kind == 5 {
             b.take(v)?;
         }
-        Ok(if kind == 0 { v.max(1) } else { 1 })
+        Ok((if kind == 0 { v.max(1) } else { 1 }, if kind == 5 { v } else { 0 }))
     };
-    let mut n = 0u64;
+    let (mut n, mut text) = (0u64, 0u64);
     while !b.0.is_empty() && n <= MAX_OPS {
         let more = match kind {
             7 => return Ok(0), // the values' own bytes
@@ -89,17 +98,24 @@ fn count(mut b: Bytes, kind: u64) -> Result<u64> {
             // A run of one value, that many single ones, or nothings.
             _ => match b.number()?.1 {
                 0 => b.unsigned()?,
-                run @ 1.. => one(&mut b)?.saturating_mul(run as u64),
+                run @ 1.. => {
+                    let (values, len) = one(&mut b)?;
+                    text = text.saturating_add(len.saturating_mul(run as u64));
+                    values.saturating_mul(run as u64)
+                }
                 single => {
                     let mut sum = 0u64;
                     for _ in 0..single.unsigned_abs() {
-                        sum = sum.saturating_add(one(&mut b)?);
+                        let (values, len) = one(&mut b)?;
+                        text = text.saturating_add(len);
+                        sum = sum.saturating_add(values);
                     }
                     sum
                 }
             },
         };
         n = n.saturating_add(more);
+        ensure!(text <= MAX_BYTES as u64, "more than {MAX_BYTES} bytes once unpacked");
     }
     Ok(n)
 }

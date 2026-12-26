@@ -142,7 +142,7 @@ A synced setting must never be a way around a question Morph asks the person. Th
 ## Bites (each at most half a day, one PR, own test)
 0. **B0, lab:** pick the merge library and try `iroh` between the Mac and the iPhone simulator. Ends in a finding, not code.
 1. **B1:** `crates/sync`: items, clock, merging, for morphs and settings. In memory only.
-2. **B2:** sealing, signing, numbering, and the blindness and hostile-carrier tests.
+2. **B2:** sealing, signing, numbering, and the blindness and hostile-carrier tests. Also a rule for a hacked device that tells two others different things under one number: B1 names it, but until it's removed and its changes are left out everywhere, those two can't share that item again.
 3. **B3:** pairing and removing, first between two Morphs on one Mac.
 4. **B4:** peer to peer between two computers, with a computer passing changes on for a third device. **First useful point:** morphs follow you between computers.
 5. **B5:** open tabs and tab groups.
