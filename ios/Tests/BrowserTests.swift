@@ -36,7 +36,7 @@ private let site = "news.morph.test"
 
     func until(_ what: String, _ seconds: Double = 20, _ ok: () async throws -> Bool) async throws {
         let end = Date().addingTimeInterval(seconds)
-        while Date() < end { if try await ok() { return }; try await Task.sleep(for: .milliseconds(50)) }
+        while Date() < end { if try await ok() { return }; try await Task.sleep(for: .milliseconds(10)) }
         XCTFail("waited \(seconds) s for \(what)")
         throw CancellationError()
     }
@@ -124,8 +124,38 @@ private let site = "news.morph.test"
         XCTAssertEqual(got, ["google-analytics.community/x", "www.facebook.com/translations"])
     }
 
+    /// hiding.json is what the bundler makes of a small list with every kind of
+    /// exception (crates/bundle/src/ios.rs).
+    func testHidingFollowsTheListsExceptions() async throws {
+        let e = engine()
+        let p = page(e)
+        _ = await e.ready()
+        e.content.removeAllContentRuleLists()
+        let rules = try String(contentsOf: Bundle(for: Self.self).url(forResource: "hiding", withExtension: "json")!, encoding: .utf8)
+        e.content.add(try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "test-hiding", encodedContentRuleList: rules)!)
+        for (host, hidden) in [
+            "www.other.test": "plain ad sponsor",
+            "news.test": "plain sponsor", "www.news.test": "plain sponsor",
+            "shop.test": "plain ad promo", "www.shop.test": "plain ad promo",
+            "www.quiet.test": "own",
+        ] {
+            p.go("https://\(host)/page?t=\(host)")
+            try await until(host) { p.title == host && !p.loading }
+            // The image comes from elsewhere, where other rules apply.
+            let got = try await p.web.callAsyncJavaScript("""
+                const all = ['plain', 'ad', 'sponsor', 'promo', 'own'];
+                document.body.insertAdjacentHTML('beforeend', all.map((c) => `<div class="${c}">x</div>`).join(''));
+                await new Promise((r) => { const i = new Image(); i.onload = i.onerror = r; i.src = 'https://img.test/x.png'; });
+                await new Promise((r) => setTimeout(r, 100));
+                return all.filter((c) => getComputedStyle(document.querySelector('.' + c)).display === 'none').join(' ');
+                """, arguments: [:], in: nil, contentWorld: .page) as? String
+            XCTAssertEqual(got, hidden, host)
+        }
+    }
+
     func testAdsLeaveNoHole() async throws {
-        let p = page(engine())
+        let e = engine()
+        let p = page(e)
         p.go("https://\(site)/page?t=A")
         try await until("A") { p.title == "A" && !p.loading }
         let seen = try await p.web.callAsyncJavaScript("""
@@ -133,6 +163,18 @@ private let site = "news.morph.test"
             return ['ad_banner', 'story'].map((id) => getComputedStyle(document.getElementById(id)).display).join();
             """, arguments: [:], in: nil, contentWorld: .page) as? String
         XCTAssertEqual(seen, "none,block")
+        // What a page load costs with and without the lists.
+        for lists in [true, false] {
+            if !lists { e.content.removeAllContentRuleLists() }
+            var ms: [Double] = []
+            for n in 0..<11 {
+                let began = Date()
+                p.go("https://\(site)/page?t=\(lists)\(n)")
+                try await until("page \(n)") { p.title == "\(lists)\(n)" && !p.loading }
+                ms.append(Date().timeIntervalSince(began) * 1000)
+            }
+            print("measured: a small page opens in \(Int(ms.sorted()[5])) ms \(lists ? "with" : "without") the lists")
+        }
     }
 
     func testATrackersOwnSiteStillOpensWhenYouGoThere() async throws {

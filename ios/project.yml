@@ -29,6 +29,9 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         # Pages may be http; Morph's own requests may not.
         NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true }
+        # iOS ends an app that offers "Take Photo" without these.
+        NSCameraUsageDescription: For sites you let use the camera.
+        NSMicrophoneUsageDescription: For sites you let use the microphone.
   MorphTests:
     type: bundle.unit-test
     platform: iOS

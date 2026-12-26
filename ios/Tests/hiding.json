@@ -1,0 +1,8 @@
+[
+  { "action": { "type": "css-display-none", "selector": ".plain" }, "trigger": { "url-filter": ".*", "resource-type": ["document"] } },
+  { "action": { "type": "css-display-none", "selector": ".ad" }, "trigger": { "url-filter": ".*", "unless-domain": ["*news.test"], "resource-type": ["document"] } },
+  { "action": { "type": "css-display-none", "selector": ".sponsor" }, "trigger": { "url-filter": ".*", "unless-domain": ["*shop.test"], "resource-type": ["document"] } },
+  { "action": { "type": "ignore-previous-rules" }, "trigger": { "url-filter": "^[^:]+:(//)?([^/]+\\.)?quiet\\.test[/:]", "resource-type": ["document"] } },
+  { "action": { "type": "css-display-none", "selector": ".promo" }, "trigger": { "url-filter": ".*", "if-domain": ["*shop.test"], "resource-type": ["document"] } },
+  { "action": { "type": "css-display-none", "selector": ".own" }, "trigger": { "url-filter": ".*", "if-domain": ["*quiet.test"], "resource-type": ["document"] } }
+]
