@@ -7,7 +7,10 @@ import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { launchMorph, serveFixtures, connectBridge } from '../lib/harness.js';
+import { FIXTURES, launchMorph, serveFixtures, connectBridge } from '../lib/harness.js';
+
+// Without ad lists, whose hiding rules are a style list of Morph's too.
+const NO_LISTS = `--adblock-lists=${FIXTURES}/filters-none`;
 
 const YARN = '[data-morph-yarn]';
 const RED = 'h1 { letter-spacing: 7px !important }'; // an ordinary remix, easy to tell apart
@@ -60,7 +63,7 @@ test('put on by name, taken off without a trace, kept, and undone with "Show ori
   const site = await serveFixtures();
   t.after(() => site.close());
   const profileDir = newProfile(t);
-  const { mcp, pw, page } = await open(t, { url: site.url('lens.html'), profileDir, extraArgs: ['--themes', '--test-only-keep-answer=keep'] });
+  const { mcp, pw, page } = await open(t, { url: site.url('lens.html'), profileDir, extraArgs: ['--themes', '--test-only-keep-answer=keep', NO_LISTS] });
   const cdp = await pw.newBrowserCDPSession();
   const mark = async () => (await cdp.send('Morph.listLenses')).open[0];
   assert.deepEqual((await mcp.client.listTools()).tools.find((x) => x.name === 'apply_theme').inputSchema.properties.theme.enum, ['sweater']);

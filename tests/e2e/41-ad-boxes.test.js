@@ -52,6 +52,26 @@ test('a box that comes later is hidden, and a page can not drop the rules', asyn
   await settles([...REST, 'more news']);
 });
 
+test('a box named only later is hidden, and a form with awkward field names stops nothing', async (t) => {
+  const { page, settles } = await start(t, { path: 'adboxes.html?form' });
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<form><input name="classList"><input name="id"><input name="getAttribute"><input name="querySelectorAll"><input name="nodeType"></form><section><div>named later</div></section>');
+    document.querySelector('section div').className = 'late-ad';
+  });
+  await settles(REST);
+});
+
+test('the first page of a tab a link opens is covered too', async (t) => {
+  const { site, page } = await start(t, { extraArgs: ['--headed', '--test-only-background', '--test-only-approval=allow'] });
+  const context = page.context();
+  const opened = context.waitForEvent('page');
+  await page.evaluate((url) => { document.body.innerHTML = `<a href="${url}" target="_blank" style="position:fixed;inset:0">go</a>`; }, site.url('adboxes.html?2'));
+  await page.click('a');
+  const tab = await opened;
+  await tab.waitForSelector('.story');
+  await tab.waitForFunction(() => !document.querySelector('.house-ad').offsetHeight && !document.querySelector('.ad-box').offsetHeight, null, { timeout: 5000 });
+});
+
 test('a site the lists except from general rules keeps those boxes', async (t) => {
   const { settles } = await start(t, { other: true });
   await settles(['top', 'general, by class', 'general, inside', 'general, by attribute', 'kept on this site', 'for another site', 'the news']);

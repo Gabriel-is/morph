@@ -1,5 +1,5 @@
 // Hides what the ad lists say to hide (hide.rs). Runs in a world of its own
-// in each page. `css`: rules for this site; `general`: whether the lists'
+// in each page, though the page can see the rules it adds. `css`: rules for this site; `general`: whether the lists'
 // general rules apply too, which are looked up by the page's own class names
 // and ids as they appear, since there are too many to give every page.
 (css, general) => {
@@ -10,7 +10,8 @@
   let timer = 0;
   // A page that sets its own list drops ours.
   const put = () => {
-    if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets.push(sheet);
+    sheet.disabled = false;
+    if (sheet.cssRules.length && !document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets.push(sheet);
   };
   const tell = () => {
     timer = 0;
@@ -24,13 +25,15 @@
     names[kind].add(name);
     fresh[kind].push(name);
   };
+  // Not `el.id`: a form answers that with its field of that name.
+  const { getAttribute, querySelectorAll } = Element.prototype;
   const read = (el) => {
-    note('ids', el.id && String(el.id));
-    for (const c of el.classList) note('classes', c);
+    note('ids', getAttribute.call(el, 'id'));
+    for (const c of (getAttribute.call(el, 'class') || '').split(/\s+/)) note('classes', c);
   };
   const scan = (el) => {
     read(el);
-    if (el.firstElementChild) el.querySelectorAll('[class],[id]').forEach(read);
+    querySelectorAll.call(el, '[class],[id]').forEach(read);
   };
   const next = () => new Promise((done) => {
     wake = done;
@@ -48,10 +51,13 @@
   new MutationObserver((changes) => {
     put();
     if (!general) return;
-    for (const { addedNodes } of changes) for (const n of addedNodes) if (n.nodeType === 1) scan(n);
+    for (const { type, target, addedNodes } of changes) {
+      if (type === 'attributes') read(target);
+      else for (const n of addedNodes) if (n instanceof Element) scan(n);
+    }
     // At once for the first names, then in groups.
     timer ||= setTimeout(tell, names.classes.size > 200 ? 100 : 0);
-  }).observe(document, { childList: true, subtree: true });
+  }).observe(document, { childList: true, subtree: true, attributeFilter: ['class', 'id'] });
   if (general && document.documentElement) scan(document.documentElement);
   const first = globalThis.__morphHide.add(css);
   return general ? first : null;
