@@ -73,6 +73,10 @@ struct Found: Sendable {
 
     func add(_ url: URL, _ name: String) throws { try change { $0.append(Bookmark(name: name.isEmpty ? Address.site(url) : name, url: url)) } }
 
+    func toggle(_ url: URL, _ name: String) {
+        do { if has(url) { try remove { $0.url == url } } else { try add(url, name) } } catch { said = error.localizedDescription }
+    }
+
     func remove(where bad: (Bookmark) -> Bool) throws {
         func without(_ all: [Bookmark]) -> [Bookmark] { all.filter { !bad($0) }.map { var b = $0; b.children = b.children.map(without); return b } }
         try change { $0 = without($0) }
@@ -101,7 +105,7 @@ struct Found: Sendable {
 
     /// Nil while the phone is locked.
     private func database() -> Database? {
-        // One that's damaged is put aside, once.
+        // One that's damaged is replaced, once.
         for _ in 0..<2 where opened == nil {
             do {
                 try FileManager.default.createDirectory(at: past, withIntermediateDirectories: true)
@@ -111,11 +115,11 @@ struct Found: Sendable {
                 let db = try Database(past.appending(path: Self.file))
                 try db.run("CREATE TABLE IF NOT EXISTS visits (url TEXT PRIMARY KEY, title TEXT NOT NULL, last REAL NOT NULL, count INTEGER NOT NULL) WITHOUT ROWID")
                 try db.run("CREATE INDEX IF NOT EXISTS by_time ON visits (last)")
-                try db.run("DELETE FROM visits WHERE last < ?", [Date.now.timeIntervalSince1970 - Self.remembers])
+                swept = .distantPast
                 opened = db
             } catch {
                 print("morph: no history: \(error)")
-                if !putAside(error) { break }
+                if !startAgain(error) { break }
             }
         }
         return opened
@@ -123,29 +127,38 @@ struct Found: Sendable {
     private static let file = "history"
 
     /// Only a file SQLite can't make sense of, never one that's just locked.
-    private func putAside(_ e: Error) -> Bool {
+    /// It isn't kept: nobody could open it, and it has pages you may have
+    /// removed since.
+    private func startAgain(_ e: Error) -> Bool {
         guard (e as? Database.Failed)?.damaged == true else { return false }
         opened = nil
-        let f = past.appending(path: Self.file), aside = f.appendingPathExtension("damaged")
-        try? FileManager.default.removeItem(at: aside)
         try? FileManager.default.removeItem(at: past.appending(path: Self.file + "-journal"))
-        return (try? FileManager.default.moveItem(at: f, to: aside)) != nil
+        return (try? FileManager.default.removeItem(at: past.appending(path: Self.file))) != nil
     }
 
     private func write(_ go: (Database) throws -> Void) {
         guard let db = database() else { return }
         do { try go(db) } catch {
             print("morph: history wasn't written: \(error)")
-            _ = putAside(error)
+            _ = startAgain(error)
         }
         turns += 1
     }
 
-    static func isPage(_ u: URL) -> Bool { ["http", "https"].contains(u.scheme?.lowercased() ?? "") }
+    /// A page can give itself an address of megabytes; the import has the same limit.
+    static func isPage(_ u: URL) -> Bool { ["http", "https"].contains(u.scheme?.lowercased() ?? "") && u.absoluteString.utf8.count < 20_000 }
+
+    /// When pages from too long ago were last deleted.
+    @ObservationIgnored var swept = Date.distantPast
 
     func visited(_ url: URL) {
         guard Self.isPage(url) else { return }
-        write { try $0.run("INSERT INTO visits VALUES (?, '', ?, 1) ON CONFLICT (url) DO UPDATE SET last = excluded.last, count = count + 1", [url.absoluteString, Date.now.timeIntervalSince1970]) }
+        write {
+            try $0.run("INSERT INTO visits VALUES (?, '', ?, 1) ON CONFLICT (url) DO UPDATE SET last = excluded.last, count = count + 1", [url.absoluteString, Date.now.timeIntervalSince1970])
+            guard abs(swept.timeIntervalSinceNow) > 86_400 else { return }
+            try $0.run("DELETE FROM visits WHERE last < ?", [Date.now.timeIntervalSince1970 - Self.remembers])
+            swept = .now
+        }
     }
 
     func named(_ url: URL, _ title: String) {
@@ -167,7 +180,7 @@ struct Found: Sendable {
             try database()?.run("SELECT url, title, last, count FROM visits WHERE \(match) last > ? ORDER BY last DESC LIMIT \(limit)", values + [Date.now.timeIntervalSince1970 - Self.remembers]) { r in
                 if let u = URL(string: r.text(0)) { out.append(Visit(url: u, title: r.text(1), last: Date(timeIntervalSince1970: r.number(2)), count: r.whole(3))) }
             }
-        } catch { _ = putAside(error) }
+        } catch { _ = startAgain(error) }
         return out
     }
 
@@ -199,7 +212,6 @@ struct Found: Sendable {
     func forget(_ url: URL) { write { try $0.run("DELETE FROM visits WHERE url = ?", [url.absoluteString]) } }
     func forgetAll() {
         write { try $0.run("DELETE FROM visits"); try $0.run("VACUUM") }
-        try? FileManager.default.removeItem(at: past.appending(path: Self.file + ".damaged"))
     }
 
     // ---- Bringing them over ----

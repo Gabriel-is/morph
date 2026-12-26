@@ -9,7 +9,7 @@ struct Browser: View {
     @State private var changing = false
 
     var body: some View {
-        let page = tabs.current
+        let page = tabs.current, library = page.engine.library
         VStack(spacing: 0) {
             ZStack {
                 Color(.systemBackground)
@@ -28,6 +28,8 @@ struct Browser: View {
             MorphSheet(page: page).presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .onChange(of: page.id) { changing = false }
+        // The tabs screen shows it itself.
+        .alert(library.said ?? "", isPresented: Binding { !choosing && library.said != nil } set: { if !$0 { library.said = nil } }) {}
     }
 }
 
@@ -104,9 +106,7 @@ private struct Bar: View {
             Button("New tab", systemImage: "plus") { tabs.open() }
             if let u = page.url, Library.isPage(u) {
                 let library = page.engine.library, has = library.has(u)
-                Button(has ? "Remove bookmark" : "Bookmark this page", systemImage: has ? "bookmark.slash" : "bookmark") {
-                    do { if has { try library.remove { $0.url == u } } else { try library.add(u, page.title) } } catch { print("morph: the bookmark: \(error)") }
-                }
+                Button(has ? "Remove bookmark" : "Bookmark this page", systemImage: has ? "bookmark.slash" : "bookmark") { library.toggle(u, page.name(of: u)) }
             }
             if page.url != nil { Button("Close this tab", systemImage: "xmark", role: .destructive) { tabs.close(page) } }
         } label: {

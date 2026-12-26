@@ -56,6 +56,67 @@ import XCTest
         XCTAssertLessThanOrEqual(e.library.history().first?.title.count ?? 0, 300)
     }
 
+    /// An element named "title" hides the page's own title from scripts.
+    func testAPageCannotHideItsAddress() async throws {
+        let e = engine(), p = page(e)
+        p.go("https://\(site)/page?t=First")
+        try await until("the page") { p.title == "First" && !p.loading }
+        try await js(p, "document.body.insertAdjacentHTML('beforeend', '<form name=title></form><img name=title>'); history.pushState(null, '', '/moved')")
+        try await until("its new address") { p.url?.path() == "/moved" }
+        XCTAssertEqual(e.library.history().first?.url.path(), "/moved")
+    }
+
+    func testAnEndlessAddressIsNotRemembered() async throws {
+        let e = engine(), p = page(e)
+        p.go("https://\(site)/page?t=First")
+        try await until("the page") { p.title == "First" && !p.loading }
+        try await js(p, "history.pushState(null, '', '/' + 'x'.repeat(1000000))")
+        try await until("it") { (p.url?.path().count ?? 0) > 1000 }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(e.library.history().count, 1)
+        XCTAssertEqual(e.library.history().first?.title, "First")
+    }
+
+    /// While the next page loads, the bar has its address and not yet its name.
+    func testABookmarkHasTheRightName() async throws {
+        let e = engine(), p = page(e), l = e.library
+        p.go("https://\(site)/page?t=First")
+        try await until("the page") { p.title == "First" && !p.loading }
+        l.toggle(p.url!, p.name(of: p.url!))
+        p.go("https://slow.test/never")
+        l.toggle(p.url!, p.name(of: p.url!))
+        p.stop()
+        XCTAssertEqual(l.bookmarks.map(\.name), ["First", "slow.test"])
+        l.toggle(url("https://slow.test/never"), "")
+        XCTAssertEqual(l.bookmarks.count, 1)
+        XCTAssertNil(l.said)
+    }
+
+    func testABookmarkThatFailsSaysSo() throws {
+        let dir = folder(), f = dir.appending(path: "Morph/bookmarks.json")
+        try library(dir).add(url("https://a.test/"), "A")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.path)
+        let l = library(dir)
+        l.toggle(url("https://b.test/"), "B")
+        XCTAssertNotNil(l.said)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.path)
+        l.load()
+        XCTAssertEqual(l.bookmarks.map(\.name), ["A"])
+    }
+
+    /// Also in an app that's never closed.
+    func testOldPagesAreDeleted() throws {
+        let dir = folder(), l = library(dir)
+        l.visited(url("https://new.test/"))
+        let db = try Database(dir.appending(path: "History/history"))
+        try db.run("INSERT INTO visits VALUES ('https://old.test/', '', ?, 1)", [Date.now.timeIntervalSince1970 - 91 * 86_400])
+        l.visited(url("https://new.test/"))
+        XCTAssertEqual(try db.count("visits"), 2, "once a day is enough")
+        l.swept = .now - 90_000
+        l.visited(url("https://new.test/"))
+        XCTAssertEqual(try db.count("visits"), 1)
+    }
+
     func testOtherAlphabets() {
         let l = library()
         l.visited(url("https://a.test/")); l.named(url("https://a.test/"), "Мій Київ")
@@ -67,7 +128,7 @@ import XCTest
         XCTAssertEqual(l.history("CAFÉ").count, 1)
     }
 
-    /// A damaged file is put aside, and history goes on.
+    /// A damaged file is replaced, and history goes on.
     func testDamagedHistoryStartsAgain() throws {
         let dir = folder(), f = dir.appending(path: "History/history"), a = url("https://a.test/")
         try FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -75,9 +136,6 @@ import XCTest
         let l = library(dir)
         l.visited(a)
         XCTAssertEqual(l.history().count, 1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: f.path + ".damaged"))
-        l.forgetAll()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: f.path + ".damaged"))
         // One that just can't be opened now is left alone.
         l.visited(a)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.path)

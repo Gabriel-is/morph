@@ -120,6 +120,7 @@ import XCTest
         try await until("the question") { p.trouble == .sentForm(site) }
         var n = try await orders()
         XCTAssertEqual(n, 1)
+        try await Task.sleep(for: .milliseconds(600)) // whatever still asks the empty page
         XCTAssertEqual(p.url?.path(), "/order")
         p.reload() // "Send again"
         try await until("the page") { p.trouble == nil && p.title == "/order" && !p.loading && p.web?.url != nil }
@@ -587,6 +588,22 @@ import XCTest
         try await until("it to go out") { try await arrived().contains { $0.host == "slow.test" } }
         p.stop()
         XCTAssertEqual(p.url?.host(), "slow.test")
+    }
+
+    /// iOS ends a page, and loading it again takes long: its address stays.
+    func testAnEndedPageKeepsItsAddress() async throws {
+        let p = page(engine())
+        p.go("https://slow.test/once")
+        try await until("the page") { p.title == "Once" && !p.loading }
+        let pid = try XCTUnwrap(p.web?.value(forKey: "_webProcessIdentifier") as? pid_t)
+        XCTAssertGreaterThan(pid, 1)
+        XCTAssertEqual(kill(pid, SIGKILL), 0)
+        try await until("the second request") { try await arrived().filter { $0.path == "/once" }.count == 2 }
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(p.url?.absoluteString, "https://slow.test/once")
+        p.stop()
+        XCTAssertEqual(p.url?.absoluteString, "https://slow.test/once")
+        XCTAssertEqual(p.saved?.url.absoluteString, "https://slow.test/once")
     }
 
     /// Trying again, the page underneath stays out of sight whatever it does.

@@ -14,6 +14,10 @@ use std::path::Path;
 // memory, and iOS ends an app that takes too much.
 const MAX_FILE: u64 = 64 << 20;
 const MAX_UNPACKED: usize = 64 << 20;
+/// Each thing in a file takes some 600 bytes once it's read, however little it
+/// says in the file. These are far more than years of browsing.
+const MAX_ITEMS: usize = 500_000;
+const MAX_PARTS: usize = 5_000_000;
 /// Longer than any name; also how far to look for the end of one.
 const MAX_NAME: usize = 2048;
 /// Folders deeper than this end up in the one above.
@@ -27,19 +31,25 @@ struct Found {
     history: Vec<Value>,
     /// Bookmarks that aren't web pages, such as scripts.
     skipped: usize,
+    items: usize,
+    parts: usize,
 }
+
+const TOO_BIG: &str = "This file is too big.";
 
 pub fn read(file: &Path) -> Result<Value, String> {
     let size = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
     if size > MAX_FILE {
-        return Err("This file is too big.".into());
+        return Err(TOO_BIG.into());
     }
     let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
     let mut found = Found::default();
     if bytes.starts_with(b"PK") {
         for f in unzip(&bytes)? {
             // One damaged file doesn't stop the others.
-            let _ = found.add(&f);
+            if found.add(&f).is_err_and(|e| e == TOO_BIG) {
+                return Err(TOO_BIG.into());
+            }
         }
         if found.bookmarks.is_empty() && found.history.is_empty() {
             return Err("There are no bookmarks or history in this export.".into());
@@ -53,6 +63,13 @@ pub fn read(file: &Path) -> Result<Value, String> {
 impl Found {
     fn add(&mut self, bytes: &[u8]) -> Result<(), String> {
         let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes));
+        for b in text.bytes() {
+            self.items += usize::from(matches!(b, b'{' | b'<'));
+            self.parts += usize::from(matches!(b, b',' | b'['));
+        }
+        if self.items > MAX_ITEMS || self.parts > MAX_PARTS {
+            return Err(TOO_BIG.into());
+        }
         let unknown = || "This isn't a bookmarks or history file that Morph can read.".to_string();
         if text.trim_start().starts_with('<') {
             if !starts_with(text.trim_start(), "<!doctype netscape-bookmark-file") {
@@ -425,12 +442,21 @@ mod tests {
     #[test]
     fn floods_end_soon() {
         for flood in ["<a>", "<h3>", "<a href=http://a.test/>", "&", "<a href='", "<a =", "<b", "<dl>", "<a>&&&&&&&&&&&&&&&&"] {
-            let page = format!("<!DOCTYPE NETSCAPE-Bookmark-file-1>{}", flood.repeat(3_000_000 / flood.len()));
+            let times = (3_000_000 / flood.len()).min((MAX_ITEMS - 1) / flood.matches('<').count().max(1));
+            let page = format!("<!DOCTYPE NETSCAPE-Bookmark-file-1>{}", flood.repeat(times));
             let began = std::time::Instant::now();
-            let _ = from(page.as_bytes());
+            assert_ne!(from(page.as_bytes()).err().as_deref(), Some(TOO_BIG));
             let took = began.elapsed();
             println!("{flood}: {took:?}");
             assert!(took.as_secs() < 10, "{flood}: {took:?}");
+        }
+    }
+
+    /// Little in the file, a lot in memory.
+    #[test]
+    fn too_many_tiny_things() {
+        for (start, one) in [("<!DOCTYPE NETSCAPE-Bookmark-file-1>", "<a>"), ("{\"history\":[", "{},"), ("{\"history\":[", "1,"), ("", "[")] {
+            assert_eq!(from(format!("{start}{}", one.repeat(6_000_000)).as_bytes()).unwrap_err(), TOO_BIG);
         }
     }
 

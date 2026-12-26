@@ -27,6 +27,9 @@ import WebKit
         return former.contains(where: same) && !kept.values.contains(where: same)
     }
 
+    /// You want it again, if only to try.
+    func trying(_ m: Morphed) { former.removeAll { $0.site == m.site && m.has($0.calls) } }
+
     nonisolated static func ask(_ q: [String: Any]) throws -> Any {
         let q = String(decoding: try JSONSerialization.data(withJSONObject: q), as: UTF8.self)
         guard let p = morph_ask(q) else { throw Failed(why: "Morph's own code failed.") }

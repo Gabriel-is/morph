@@ -266,6 +266,22 @@ import XCTest
         }
     }
 
+    /// The same one, stopped and then tried again, is one you want.
+    func testBackLeavesWhatYouAreTryingAgain() async throws {
+        let e = engine()
+        let p = try await opened(e, "lens.html")
+        _ = await p.add(red, on: site)
+        try await p.keep(on: site)
+        try await p.forget(on: site)
+        _ = await p.add(red, on: site)
+        try await go(p, "tall")
+        p.back()
+        try await until("the first page") { p.url?.path() == "/lens.html" && !p.loading }
+        try await Task.sleep(for: .milliseconds(500))
+        let now = try await bg(p)
+        XCTAssertEqual(now, "rgb(9, 0, 0)")
+    }
+
     /// Asleep again before the page could say what's on it.
     func testAMorphSurvivesFallingAsleepWhileWaking() async throws {
         let p = try await opened(engine(), "lens.html")

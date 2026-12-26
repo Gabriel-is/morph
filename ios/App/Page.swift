@@ -78,7 +78,7 @@ import WebKit
         watching = [
             // For a page that changes its own address (pushState). It can also be
             // where the page is going, so only the page can say.
-            w.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { if self?.shown != nil { self?.ask() } } },
+            w.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.ask() } },
             w.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.titled(w.title ?? "") } },
             w.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { self?.loading = w.isLoading } },
             w.observe(\.estimatedProgress) { [weak self] w, _ in MainActor.assumeIsolated { self?.progress = w.estimatedProgress } },
@@ -159,7 +159,7 @@ import WebKit
     }
 
     private func titled(_ t: String) {
-        title = t
+        title = String(t.prefix(300))
         // Only the page knows which address this name is for: one that moves
         // on by itself changes both. At most a few times a second.
         guard naming == nil, web != nil else { return }
@@ -170,6 +170,10 @@ import WebKit
         }
     }
     @ObservationIgnored private var naming: Task<Void, Never>?
+
+    /// What the page at this address is called. While another loads, the bar is
+    /// ahead of the name.
+    func name(of u: URL) -> String { u == shown ? title : "" }
 
     // ---- Sleeping and waking ----
 
@@ -283,7 +287,11 @@ import WebKit
 
     /// Adds a look. Returns why not, if it can't.
     /// The page itself checks that it's still the site this was meant for.
-    func add(_ look: Look, on site: String) async -> String? { await lens(["site": site, "css": look.css, "changes": look.changes])?["error"] as? String }
+    func add(_ look: Look, on site: String) async -> String? {
+        if let why = await lens(["site": site, "css": look.css, "changes": look.changes])?["error"] as? String { return why }
+        if let now = await lens(["state": true]).map(Morphed.init) { engine.morphs.trying(now) }
+        return nil
+    }
 
     /// Gives the page these changes and no others. Returns why not, if it can't.
     @discardableResult func wear(_ calls: [Any], on site: String) async -> String? { await lens(["site": site, "again": calls])?["error"] as? String }
@@ -383,9 +391,14 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         ask()
     }
 
+    /// An element named "title" takes the place of the page's own.
+    private static let `where` = "[location.href, opener !== null, typeof document.title === 'string' ? document.title.slice(0, 300) : '']"
+
     func ask() {
+        // Until a page has arrived, only an empty one could answer.
+        guard shown != nil else { return }
         let asked = arrivals
-        web?.evaluateJavaScript("[location.href, opener !== null, document.title.slice(0, 300)]", in: nil, in: .defaultClient) { [weak self] r in
+        web?.evaluateJavaScript(Self.where, in: nil, in: .defaultClient) { [weak self] r in
             // A busy page can answer after the next one has taken its place.
             guard let self, arrivals == asked, case .success(let v) = r, let v = v as? [Any], v.count == 3 else { return }
             arrived(at: Address.said(v[0]))
