@@ -74,10 +74,15 @@ struct Look: Identifiable {
     var icon = "", css: String
     var changes: [[String: Any]] = []
 
+    /// What usually lies over the page: it needs a background of its own.
+    private static let over = "body :is(header, nav, dialog, menu, [role=dialog], [role=alertdialog], [role=menu], [role=listbox], [role=banner], [aria-modal=true])"
+    /// Text inside other text doesn't grow twice.
+    private static let text = "p, li, td, dd, blockquote"
+
     @MainActor static let all = [
-        Look(id: "Dark", icon: "moon", css: "html, body { background: #14161a !important } body * { background-color: transparent !important; color: #e8e6e3 !important; border-color: #3a3d42 !important } a, a * { color: #8ab4f8 !important } img, video { filter: brightness(.85) }"),
-        Look(id: "Paper", icon: "book", css: "html, body { background: #f4ecd8 !important } body * { background-color: transparent !important; color: #43382b !important; font-family: Georgia, serif !important; line-height: 1.65 !important } a, a * { color: #8a4b14 !important }"),
-        Look(id: "Bigger text", icon: "textformat.size", css: "body p, body li, body td, body a, body span { font-size: 1.15em !important; line-height: 1.6 !important }"),
+        Look(id: "Dark", icon: "moon", css: "html, body, \(over) { background: #14161a !important } body * { background-color: transparent !important; color: #e8e6e3 !important; border-color: #3a3d42 !important } a, a * { color: #8ab4f8 !important } img, video { filter: brightness(.85) }"),
+        Look(id: "Paper", icon: "book", css: "html, body, \(over) { background: #f4ecd8 !important } body * { background-color: transparent !important; color: #43382b !important; font-family: Georgia, serif !important; line-height: 1.65 !important } a, a * { color: #8a4b14 !important }"),
+        Look(id: "Bigger text", icon: "textformat.size", css: "body :is(\(text)) { font-size: 1.15em !important; line-height: 1.6 !important } body :is(\(text)) :is(\(text)) { font-size: 1em !important }"),
         Look(id: "Less clutter", icon: "rectangle.portrait", css: "main, article { max-width: 100% !important }", changes: ["aside", "footer", "[role=\"complementary\"]", "[role=\"contentinfo\"]"].map { ["do": "hide", "selector": $0] }),
     ]
 

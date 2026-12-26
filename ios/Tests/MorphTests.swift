@@ -27,12 +27,12 @@ import XCTest
         let why = await p.add(Look(id: "x", css: red.css, changes: [
             ["do": "hide", "selector": "#promo"], ["do": "text", "selector": "h1", "text": "My paper"],
             ["do": "move", "selector": "#stories li", "contains": "ai", "to": "end", "target": "#stories"],
-        ]))
+        ]), on: site)
         XCTAssertNil(why)
         let during = try await value(p, "[\(color), document.querySelector('h1').textContent, document.querySelector('#promo').checkVisibility(), document.querySelector('#stories').lastChild.textContent].join('|')") as? String
         XCTAssertEqual(during, "rgb(9, 0, 0)|My paper|false|Second story about AI")
         try await until("the mark") { p.morph.on && p.morph.calls.count == 1 }
-        await p.wear([])
+        await p.wear([], on: site)
         try await until("no mark") { !p.morph.on && !p.morph.again }
         let after = try await value(p, "document.body.innerHTML") as? String
         XCTAssertEqual(after, before)
@@ -49,7 +49,7 @@ import XCTest
             Look(id: "", css: "", changes: [["do": "text", "selector": "#del b", "text": "Cancel"]]),
             Look(id: "", css: "", changes: [["do": "hide", "selector": "#del b"]]),
         ] {
-            let why = await p.add(bad)
+            let why = await p.add(bad, on: site)
             XCTAssertNotNil(why, "\(bad)")
         }
         let evil = try await arrived().filter { $0.host == "evil.test" }
@@ -59,7 +59,7 @@ import XCTest
 
     func testThePageCannotSeeOrFakeAMorph() async throws {
         let p = try await opened(engine(), "lens.html")
-        _ = await p.add(red)
+        _ = await p.add(red, on: site)
         try await until("the mark") { p.morph.on }
         let seen = try await value(p, "[typeof __morphLens, typeof __morphSays, typeof window.webkit?.messageHandlers?.morph].join()") as? String
         XCTAssertEqual(seen, "undefined,undefined,undefined")
@@ -70,7 +70,7 @@ import XCTest
         let p = try await opened(engine(), "lens.html")
         p.peek(true)
         p.peek(false)
-        _ = await p.add(red)
+        _ = await p.add(red, on: site)
         try await until("the mark") { p.morph.on }
         p.peek(true)
         try await until("the original") { p.morph.again && !p.morph.on }
@@ -98,18 +98,18 @@ import XCTest
     func testLooksGoOnAndOffOneByOne() async throws {
         let p = try await opened(engine(), "lens.html")
         for l in Look.all {
-            let why = await p.add(l)
+            let why = await p.add(l, on: site)
             XCTAssertNil(why, l.id)
         }
         try await until("all of them") { Look.all.allSatisfy { $0.isOn(p.morph) } }
-        await p.wear(p.morph.calls.filter { !Look.all[0].isOn(.init(["calls": [$0]])) })
+        await p.wear(p.morph.calls.filter { !Look.all[0].isOn(.init(["calls": [$0]])) }, on: site)
         try await until("one less") { Look.all.map { $0.isOn(p.morph) } == [false, true, true, true] }
     }
 
     /// Back brings a page as it was, mark included; the next page has none.
     func testTheMarkBelongsToThePage() async throws {
         let p = try await opened(engine(), "lens.html")
-        _ = await p.add(red)
+        _ = await p.add(red, on: site)
         try await until("the mark") { p.morph.on }
         try await go(p, "tall")
         try await until("no mark") { !p.morph.on }
@@ -148,7 +148,7 @@ import XCTest
     func testKeepAndStop() async throws {
         let home = folder(), e = engine(home: home)
         let p = try await opened(e, "lens.html")
-        _ = await p.add(red)
+        _ = await p.add(red, on: site)
         try await until("the mark") { p.morph.on }
         let kept = try Morphs.check(site: site, calls: p.morph.calls)
         XCTAssertEqual(kept.question, "Morph will change \(site) this way every time you visit: new styling. A remix can't run scripts or send anything.")
@@ -186,7 +186,7 @@ import XCTest
         t.awake = 1
         let p = t.current
         try await go(p, "lens.html")
-        _ = await p.add(red)
+        _ = await p.add(red, on: site)
         try await until("the mark") { p.morph.on }
         t.open(URL(string: "https://\(site)/tall?t=B"))
         XCTAssertNil(p.web)
@@ -196,11 +196,94 @@ import XCTest
         XCTAssertEqual(now, "rgb(9, 0, 0)")
     }
 
+    /// Also while the original is showing, and when iOS really ends the page.
+    func testAMorphYouWereTryingComesBackAsYouLeftIt() async throws {
+        let p = try await opened(engine(), "lens.html")
+        _ = await p.add(red, on: site)
+        try await until("the mark") { p.morph.on }
+        p.showOriginal(true)
+        try await until("the original") { p.morph.again }
+        p.sleep()
+        XCTAssertNil(p.web)
+        p.wake()
+        try await until("the original, with the morph at hand") { p.morph.again && !p.loading }
+        var now = try await bg(p)
+        XCTAssertEqual(now, "rgb(255, 255, 255)")
+        p.showOriginal(false)
+        try await until("the morph") { p.morph.on }
+        let pid = try XCTUnwrap(p.web!.value(forKey: "_webProcessIdentifier") as? pid_t)
+        XCTAssertGreaterThan(pid, 1)
+        kill(pid, SIGKILL)
+        try await until("the page to be gone") { !p.morph.on }
+        try await until("the morph again") { p.morph.on && !p.loading }
+        now = try await bg(p)
+        XCTAssertEqual(now, "rgb(9, 0, 0)")
+    }
+
+    /// Stopping or replacing a morph reaches the site's other tabs, awake or
+    /// asleep, and leaves alone what you're trying out there.
+    func testOtherTabsFollow() async throws {
+        let e = engine()
+        let t = Tabs { TestPage(e) }
+        addTeardownBlock { @MainActor in for p in t.all { p.end() } }
+        let a = t.current
+        try await go(a, "lens.html")
+        _ = await a.add(red, on: site)
+        try await a.keep(on: site)
+        func tab() async throws -> Page {
+            t.open(URL(string: "https://\(site)/lens.html"))
+            let p = t.current
+            try await until("the kept morph") { p.morph.on && !p.loading }
+            return p
+        }
+        let (awake, asleep, trying) = (try await tab(), try await tab(), try await tab())
+        _ = await trying.add(Look.all[1], on: site)
+        try await until("both") { trying.morph.calls.count == 2 }
+        asleep.sleep()
+
+        _ = await a.add(Look(id: "wide", css: "h1 { width: 50px }"), on: site)
+        try await a.keep(on: site)
+        try await until("the new one") { awake.morph.calls.count == 2 && awake.morph.has(e.morphs.kept[site]!.calls) }
+        XCTAssertTrue(Look.all[1].isOn(trying.morph))
+
+        try await a.forget(on: site)
+        try await until("the original") { !awake.morph.on && !awake.morph.again && !a.morph.on }
+        XCTAssertTrue(trying.morph.on)
+        t.show(asleep)
+        try await until("it to be back") { asleep.web != nil && asleep.title.contains("Lens") && !asleep.loading }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(asleep.morph.on)
+    }
+
+    /// What was meant for one site does nothing on another.
+    func testAMorphStaysOnItsSite() async throws {
+        let p = try await opened(engine(), "lens.html", host: "other.test")
+        let (added, worn) = (await p.add(red, on: site), await p.wear([["css": red.css, "changes": []]], on: site))
+        XCTAssertNotNil(added)
+        XCTAssertNotNil(worn)
+        let now = try await bg(p)
+        XCTAssertEqual(now, "rgb(255, 255, 255)")
+        XCTAssertFalse(p.morph.on)
+    }
+
+    /// A dialog can be read, and text in a list in a list doesn't keep growing.
+    func testTheLooksKeepAPageReadable() async throws {
+        let p = try await opened(engine(), "lens.html")
+        // iOS enlarges text itself on pages that aren't made for phones.
+        try await js(p, "document.documentElement.style.webkitTextSizeAdjust = '100%'; document.body.insertAdjacentHTML('beforeend', '<div role=\"dialog\" id=\"d\"><b>Sure?</b></div><ul style=\"font-size: 20px\"><li id=\"l1\">a<ul><li id=\"l2\"><p id=\"l3\">b <a>c</a></p></li></ul></li></ul>')")
+        _ = await p.add(Look.all[0], on: site)
+        let dialog = try await value(p, "getComputedStyle(document.querySelector('#d')).backgroundColor") as? String
+        XCTAssertEqual(dialog, "rgb(20, 22, 26)")
+        _ = await p.add(Look.all[2], on: site)
+        let sizes = try await value(p, "['l1', 'l2', 'l3'].map((i) => getComputedStyle(document.getElementById(i)).fontSize).join()") as? String
+        XCTAssertEqual(sizes, "23px,23px,23px")
+    }
+
     /// Nothing that listens to pages may hold on to them.
     func testASleepingPageReallyLeavesMemory() async throws {
         let e = engine()
         let p = try await opened(e, "lens.html")
-        _ = await p.add(red)
+        _ = await p.add(red, on: site)
         try await until("the mark") { p.morph.on }
         weak let web = p.web
         p.sleep()
