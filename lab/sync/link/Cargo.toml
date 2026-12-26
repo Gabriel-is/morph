@@ -1,0 +1,31 @@
+[package]
+name = "morph-lab-link"
+description = "Lab: two Morphs talking over iroh, from the Mac and from an iPhone app"
+edition = "2024"
+license = "AGPL-3.0-only"
+version = "0.0.0"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+iroh = "1.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
+anyhow = "1"
+iroh-relay = { version = "1.7", features = ["server"], optional = true }
+
+[features]
+mac = ["dep:iroh-relay"]
+
+[[bin]]
+name = "mac"
+required-features = ["mac"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

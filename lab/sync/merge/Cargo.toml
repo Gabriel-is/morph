@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "morph-lab-merge"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1"
+automerge = { version = "0.13", optional = true }
+loro = { version = "1.21", optional = true }
+yrs = { version = "0.28", optional = true }
+
+[[bin]]
+name = "none"
+[[bin]]
+name = "am"
+required-features = ["automerge"]
+[[bin]]
+name = "lo"
+required-features = ["loro"]
+[[bin]]
+name = "yr"
+required-features = ["yrs"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

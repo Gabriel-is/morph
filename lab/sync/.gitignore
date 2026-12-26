@@ -1,0 +1,4 @@
+target/
+phone/build/
+*.xcodeproj
+Info.plist

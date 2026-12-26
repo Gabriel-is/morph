@@ -1,0 +1,24 @@
+name: Link
+options: { bundleIdPrefix: is.gabriel.lab, deploymentTarget: { iOS: "18.0" } }
+settings:
+  SWIFT_VERSION: "6.0"
+  CODE_SIGNING_ALLOWED: "NO" # simulator only
+  SWIFT_OBJC_BRIDGING_HEADER: link.h
+  LIBRARY_SEARCH_PATHS: $(SRCROOT)/../link/target/aarch64-apple-ios-sim/release
+  OTHER_LDFLAGS: [-lmorph_lab_link, -lresolv, -framework, SystemConfiguration, -framework, Security, -framework, Network]
+targets:
+  Link:
+    type: application
+    platform: iOS
+    sources: [App.swift]
+    info: { path: Info.plist, properties: { UILaunchScreen: {} } }
+  LinkTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [LinkTests.swift]
+    settings: { GENERATE_INFOPLIST_FILE: "YES" }
+    dependencies: [{ target: Link }]
+schemes:
+  Link:
+    build: { targets: { Link: all, LinkTests: [test] } }
+    test: { targets: [LinkTests] }
