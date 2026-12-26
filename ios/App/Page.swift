@@ -227,7 +227,7 @@ import WebKit
         showOriginal(on)
     }
 
-    func showOriginal(_ original: Bool) { Task { await lens(original ? ["remove": true, "shelve": true] : ["again": true]) } }
+    func showOriginal(_ original: Bool) { Task { _ = await lens(original ? ["remove": true, "shelve": true] : ["again": true]) } }
 
     /// Only your own tap calls this. `site` is the one that was on the button.
     func keep(on site: String) async throws {
@@ -255,7 +255,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         if waiting == nil { url = w.url }
         (trouble, resend) = (nil, false)
         (morph, peeking) = (Morphed(), false)
-        if let w = worn, w.site == Address.host(shown) { Task { await wear(w.calls) } }
+        if let w = worn, w.site == Address.host(shown) { Task { _ = await wear(w.calls) } }
         worn = nil
         lookAgain()
         bar = Shrink()

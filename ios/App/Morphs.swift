@@ -74,7 +74,7 @@ struct Look: Identifiable {
     var icon = "", css: String
     var changes: [[String: Any]] = []
 
-    static let all = [
+    @MainActor static let all = [
         Look(id: "Dark", icon: "moon", css: "html, body { background: #14161a !important } body * { background-color: transparent !important; color: #e8e6e3 !important; border-color: #3a3d42 !important } a, a * { color: #8ab4f8 !important } img, video { filter: brightness(.85) }"),
         Look(id: "Paper", icon: "book", css: "html, body { background: #f4ecd8 !important } body * { background-color: transparent !important; color: #43382b !important; font-family: Georgia, serif !important; line-height: 1.65 !important } a, a * { color: #8a4b14 !important }"),
         Look(id: "Bigger text", icon: "textformat.size", css: "body p, body li, body td, body a, body span { font-size: 1.15em !important; line-height: 1.6 !important }"),

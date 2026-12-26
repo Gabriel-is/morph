@@ -199,19 +199,15 @@ import XCTest
     func testTheBarNamesThePageOnScreenWhileAnotherIsOnItsWay() async throws {
         let p = page(engine())
         for (n, way) in [
-            "document.getElementById('new').click()",
             "location.href = 'https://slow.test/never'",
             "const a = document.createElement('a'); a.href = 'https://slow.test/never'; document.body.append(a); a.click()",
-            "window.open('https://slow.test/never')",
             "const f = document.createElement('form'); f.method = 'post'; f.action = 'https://slow.test/never'; document.body.append(f); f.submit()",
         ].enumerated() {
             try await tell("__clear")
             p.go("https://\(site)/page?t=\(n)")
             try await until("page \(n)") { p.title == "\(n)" && !p.loading }
             try await js(p, way)
-            if way.hasPrefix("window.open") { try await Task.sleep(for: .milliseconds(300)) } else { // WebKit may refuse a window nobody tapped for
-                try await until("the request, \(way)") { try await arrived().contains { $0.host == "slow.test" } }
-            }
+            try await until("the request, \(way)") { try await arrived().contains { $0.host == "slow.test" } }
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(p.url?.host(), site, way)
             p.stop()

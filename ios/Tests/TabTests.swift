@@ -15,7 +15,7 @@ import XCTest
 
     func opened(_ p: Page, _ path: String, host: String = site) async throws {
         p.go("https://\(host)\(path)")
-        try await until(path) { p.url?.absoluteString.hasSuffix(path) == true && !p.loading && p.web != nil && !p.title.isEmpty }
+        try await until(path) { p.web?.url?.host() == host && p.web?.url?.absoluteString.hasSuffix(path) == true && !p.loading && !p.title.isEmpty }
     }
 
     // ---- Sleeping ----
@@ -29,7 +29,8 @@ import XCTest
         try await opened(one, "/page?t=A")
         try await opened(one, "/tall?t=B")
         try await js(one, "scrollTo(0, 2000)")
-        try await until("the scroll") { one.web!.scrollView.contentOffset.y > 1900 }
+        try await until("the scroll") { one.web!.scrollView.contentOffset.y > 100 }
+        try await Task.sleep(for: .seconds(1)) // WebKit notes the place within about half of one
         let two = t.open(URL(string: "https://\(site)/page?t=C"))
         XCTAssertNil(one.web, "a tab that isn't seen leaves memory")
         XCTAssertEqual(one.title, "B")
@@ -49,7 +50,10 @@ import XCTest
         let loaded = try await arrived()
         XCTAssertFalse(loaded.contains { $0.query.contains("t=B") })
         later.show(back)
-        try await until("its place") { (back.web?.scrollView.contentOffset.y ?? 0) > 1900 }
+        try await until("its place") {
+            guard back.web != nil, let y = try await value(back, "scrollY") as? Double else { return false }
+            return y > 1900
+        }
         XCTAssertTrue(back.hasBack)
         back.back()
         try await until("A") { back.title == "A" }
@@ -287,11 +291,11 @@ import XCTest
         try await opened(t.current, "/cookie", host: "shop.test")
         try await opened(t.current, "/page?t=A")
         try await js(t.current, "const a = document.createElement('a'); a.target = '_blank'; a.href = 'https://shop.test/page?t=Shop'; document.body.append(a); a.click()")
-        try await until("the shop") { t.all.count == 2 && t.current.title == "Shop" }
-        let there = try await arrived().last { $0.host == "shop.test" && $0.path == "/page" }
+        try await until("the shop") { t.all.count == 2 && t.current.title == "Shop" && !t.current.loading }
+        let there = try await arrived().last { $0.query == "?t=Shop" }
         XCTAssertEqual(there?.cookie, "")
         try await opened(t.current, "/page?t=Typed", host: "shop.test")
-        let typed = try await arrived().last { $0.query.contains("Typed") }
+        let typed = try await arrived().last { $0.query == "?t=Typed" }
         XCTAssertEqual(typed?.cookie, "strict=1", "typed, it goes along")
     }
 
