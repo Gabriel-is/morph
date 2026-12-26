@@ -109,7 +109,9 @@ pub(super) fn prepare_surface_impl(surface: Surface, background: bool) {
     let policy = match surface {
         // Off-screen: no Dock icon, no menu bar, never steals focus.
         Surface::Offscreen => NSApplicationActivationPolicy::Prohibited,
-        Surface::Native if background => NSApplicationActivationPolicy::Prohibited,
+        // Windows, but no Dock icon and no focus. (With `Prohibited`, macOS now
+        // and then never put the window on screen, so its page got no clicks.)
+        Surface::Native if background => NSApplicationActivationPolicy::Accessory,
         Surface::Native => NSApplicationActivationPolicy::Regular,
     };
     NSApp(mtm).setActivationPolicy(policy);
