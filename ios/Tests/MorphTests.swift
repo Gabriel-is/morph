@@ -270,13 +270,13 @@ import XCTest
     func testTheLooksKeepAPageReadable() async throws {
         let p = try await opened(engine(), "lens.html")
         // iOS enlarges text itself on pages that aren't made for phones.
-        try await js(p, "document.documentElement.style.webkitTextSizeAdjust = '100%'; document.body.insertAdjacentHTML('beforeend', '<div role=\"dialog\" id=\"d\"><b>Sure?</b></div><ul style=\"font-size: 20px\"><li id=\"l1\">a<ul><li id=\"l2\"><p id=\"l3\">b <a>c</a></p></li></ul></li></ul>')")
+        try await js(p, "document.documentElement.style.webkitTextSizeAdjust = '100%'; document.body.insertAdjacentHTML('beforeend', '<div role=\"dialog\" id=\"d\"><b>Sure?</b></div><ul><li id=\"l1\">a<ul><li id=\"l2\"><p id=\"l3\">b <a>c</a></p></li></ul></li></ul>')")
         _ = await p.add(Look.all[0], on: site)
         let dialog = try await value(p, "getComputedStyle(document.querySelector('#d')).backgroundColor") as? String
         XCTAssertEqual(dialog, "rgb(20, 22, 26)")
         _ = await p.add(Look.all[2], on: site)
         let sizes = try await value(p, "['l1', 'l2', 'l3'].map((i) => getComputedStyle(document.getElementById(i)).fontSize).join()") as? String
-        XCTAssertEqual(sizes, "23px,23px,23px")
+        XCTAssertEqual(sizes, "18.4px,18.4px,18.4px")
     }
 
     /// Nothing that listens to pages may hold on to them.
