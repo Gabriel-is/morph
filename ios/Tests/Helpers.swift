@@ -12,7 +12,7 @@ let site = "news.morph.test"
 
     // ---- Helpers ----
 
-    struct Request: Decodable { let host, path, query, method, cookie: String; let ws: Bool }
+    struct Request: Decodable { let host, path, query, method, cookie, body: String; let ws: Bool }
 
     @discardableResult func tell(_ path: String) async throws -> Data { try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/\(path)")!).0 }
     func arrived() async throws -> [Request] { try JSONDecoder().decode([Request].self, from: await tell("__log")) }

@@ -271,6 +271,103 @@ import XCTest
         XCTAssertEqual(all, ["POST"])
     }
 
+    /// Nor one posted to a place in the same page. A page its window can answer
+    /// to stays awake with it.
+    func testAWindowSendingAFormKeepsItsOpenerAwake() async throws {
+        let e = engine()
+        let t = tabs(e)
+        t.awake = 1
+        let p = t.current
+        try await opened(p, "/form")
+        try await js(p, "window.w = open('/form')")
+        try await until("the window") { t.all.count == 2 && t.current.title == "Form" && !t.current.loading }
+        let w = t.current
+        try await js(w, "document.forms[0].action = '/never'; document.forms[0].submit()")
+        try await until("it to go out") { try await arrived().contains { $0.path == "/never" } }
+        t.open()
+        t.rest(keeping: 1)
+        XCTAssertNotNil(w.web)
+        XCTAssertNotNil(p.web)
+        w.stop()
+        t.rest(keeping: 1)
+        XCTAssertNil(w.web)
+        XCTAssertNil(p.web)
+
+        let once = Tabs { TestPage(e) }
+        addTeardownBlock { @MainActor in for p in once.all { p.end() } }
+        let q = once.current
+        try await opened(q, "/once")
+        try await js(q, "const f = document.createElement('form'); f.method = 'post'; f.action = '/once#x'; document.body.append(f); f.submit()")
+        try await until("it to go out") { try await arrived().contains { $0.path == "/once" && $0.method == "POST" } }
+        once.open()
+        once.rest(keeping: 1)
+        XCTAssertNotNil(q.web)
+    }
+
+    /// Two steps with the same address: the one you go back to is the one that's
+    /// sent again.
+    func testFormsWithTheSameAddressAreToldApart() async throws {
+        let e = engine()
+        let t = tabs(e)
+        t.awake = 1
+        let p = t.current
+        func steps() async throws -> [String] { try await arrived().filter { $0.method == "POST" }.map(\.body) }
+        try await opened(p, "/step")
+        for n in ["1", "2"] {
+            try await js(p, "document.forms[0].n.value = '\(n)'; document.forms[0].submit()")
+            try await until("step \(n)") { p.title == "n=\(n)" && !p.loading }
+        }
+        try await opened(p, "/page?t=C")
+        try await Task.sleep(for: .seconds(1))
+        t.open()
+        await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+        t.show(p)
+        try await until("C") { p.web != nil && p.title == "C" && !p.loading }
+        var expected = ["n=1", "n=2"]
+        for n in ["2", "1"] {
+            p.back()
+            try await until("the question") { p.trouble == .sentForm(site) }
+            p.reload()
+            try await until("step \(n)") { p.title == "n=\(n)" && p.trouble == nil && !p.loading }
+            expected.append("n=\(n)")
+            let sent = try await steps()
+            XCTAssertEqual(sent, expected)
+        }
+    }
+
+    /// A page that arrives while you're on the way elsewhere gets its own name.
+    func testAPageCannotArriveUnderTheNameYouAskedFor() async throws {
+        for (back, busy) in [(false, 1000), (true, 1000)] {
+            for replace in [false, true] {
+                let p = page(engine())
+                if back { p.go("https://slow.test/once"); try await until("the slow site") { p.title == "Once" && !p.loading } }
+                try await opened(p, "/page?t=Evil")
+                try await js(p, "location.\(replace ? "replace" : "assign")('/drip'); setTimeout(() => { const end = Date.now() + \(busy); while (Date.now() < end); }, 100)")
+                try await Task.sleep(for: .milliseconds(200))
+                if back {
+                    await p.web!.configuration.websiteDataStore.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+                    p.back()
+                } else { p.go("https://slow.test/never") }
+                let end = Date.now + 4
+                var landed = false
+                while Date.now < end {
+                    if p.title == "Drip" {
+                        if !landed { try await js(p, "location = '/empty'") }
+                        landed = true
+                    }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                let real = try await p.web!.callAsyncJavaScript("return location.hostname", arguments: [:], in: nil, contentWorld: .defaultClient) as? String
+                print("measured: back \(back), busy \(busy), replace \(replace): landed \(landed), bar \(p.url?.absoluteString ?? ""), page \(real ?? ""), loading \(p.loading)")
+                if back { XCTAssertTrue(landed, "or this shows nothing") }
+                if !p.loading, p.trouble == nil { XCTAssertEqual(p.url?.host(), real) }
+                p.stop()
+                XCTAssertEqual(p.url?.host(), real)
+                try await tell("__clear")
+            }
+        }
+    }
+
     /// Ordinary links that open a tab can't talk to it, so they don't keep each
     /// other awake.
     func testLinksThatOpenTabsDoNotKeepThemAllAwake() async throws {
