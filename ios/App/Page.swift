@@ -32,6 +32,8 @@ import WebKit
     /// page asks for another one; a page could ask for your bank's address,
     /// never get an answer, and sit under the bank's name.
     @ObservationIgnored private var shown: URL?
+    /// How many pages have arrived here.
+    @ObservationIgnored private var arrivals = 0
     /// The load you asked for last. The bar already has its name.
     @ObservationIgnored private var asked: WKNavigation?
     /// An address that waits for the tracker rules. What the page on screen
@@ -64,10 +66,10 @@ import WebKit
         w.uiDelegate = self
         web = w
         watching = [
-            // Only for a page that changes its own address (pushState). Any other
-            // site's address waits for its page to arrive.
-            w.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { if let u = w.url { self?.moved(to: u) } } },
-            w.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? ""; self?.tabs?.save() } },
+            // For a page that changes its own address (pushState). It can also be
+            // where the page is going, so only the page can say.
+            w.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { if self?.shown != nil { self?.ask() } } },
+            w.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? "" } },
             w.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { self?.loading = w.isLoading } },
             w.observe(\.estimatedProgress) { [weak self] w, _ in MainActor.assumeIsolated { self?.progress = w.estimatedProgress } },
             w.observe(\.canGoBack) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoBack = w.canGoBack } },
@@ -142,15 +144,6 @@ import WebKit
         web?.stopLoading()
         (leaving, step) = (nil, nil)
         if let shown { url = shown }
-    }
-
-    private func moved(to u: URL) {
-        // While the page is on its way elsewhere, this may be where to.
-        if leaving != nil { return ask() }
-        guard let s = shown, u.scheme == s.scheme, u.host() == s.host(), u.port == s.port else { return }
-        shown = u
-        if waiting == nil, trouble == nil { url = u }
-        tabs?.save()
     }
 
     // ---- Sleeping and waking ----
@@ -248,6 +241,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ w: WKWebView, didCommit _: WKNavigation!) {
+        arrivals += 1
         // Only a first guess: see `arrived`.
         (shown, leaving, step) = (w.backForwardList.currentItem?.url ?? w.url, nil, nil)
         if waiting == nil { url = shown }
@@ -259,9 +253,11 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         ask()
     }
 
-    private func ask() {
+    func ask() {
+        let asked = arrivals
         web?.evaluateJavaScript("[location.href, opener !== null]", in: nil, in: .defaultClient) { [weak self] r in
-            guard let self, case .success(let v) = r, let v = v as? [Any], v.count == 2 else { return }
+            // A busy page can answer after the next one has taken its place.
+            guard let self, arrivals == asked, case .success(let v) = r, let v = v as? [Any], v.count == 2 else { return }
             if let s = v[0] as? String, let u = URL(string: s) { arrived(at: u) }
             if talks, v[1] as? Bool == false { talks = false; tabs?.rest() }
         }
@@ -278,7 +274,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
-        covered = false
+        if n === asked || !w.isLoading { covered = false }
         // Another load that gives up says nothing about this one.
         if leaving?.load === n || (leaving?.load == nil && started !== n) { leaving = nil }
         // Going back, WebKit may look for a copy first, give up on that, and

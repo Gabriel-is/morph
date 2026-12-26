@@ -424,6 +424,42 @@ import XCTest
         }
     }
 
+    /// A page that's busy as you leave could answer late, when the next is here.
+    /// In the simulator the next one waits for it, so this passes without
+    /// `arrivals` too; on a Mac it doesn't wait.
+    func testALateAnswerDoesNotRenameTheNextPage() async throws {
+        let p = page(engine())
+        try await opened(p, "/page?t=Mail")
+        p.web!.evaluateJavaScript("{ const end = Date.now() + 1000; while (Date.now() < end); }", completionHandler: nil)
+        p.ask()
+        p.go("https://other.morph.test/page?t=Next")
+        try await until("the next page") { p.title == "Next" && !p.loading }
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertEqual(p.url?.host(), "other.morph.test")
+        XCTAssertEqual(p.saved?.url.host(), "other.morph.test")
+    }
+
+    /// Trying again, the page underneath stays out of sight whatever it does.
+    func testThePageUnderneathStaysCoveredDuringARetry() async throws {
+        let p = page(engine())
+        try await opened(p, "/page?t=Under")
+        try await tell("__down")
+        p.go("https://bank.morph.test/never")
+        try await until("the reason") { p.trouble != nil }
+        try await tell("__clear")
+        try await js(p, "location = '/never'")
+        try await until("its own load") { try await arrived().contains { $0.host == site } }
+        p.reload()
+        try await until("the retry") { try await arrived().contains { $0.host == "bank.morph.test" } }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(p.loading)
+        XCTAssertTrue(p.covered)
+        XCTAssertEqual(p.url?.host(), "bank.morph.test")
+        p.stop()
+        XCTAssertFalse(p.covered)
+        XCTAssertEqual(p.url?.host(), site)
+    }
+
     /// A redirect that never gets anywhere leaves you where you were.
     func testBackFromARedirectThatFails() async throws {
         let p = page(engine())
@@ -432,6 +468,12 @@ import XCTest
         try await until("the redirect") { try await arrived().contains { $0.path == "/never" } }
         XCTAssertEqual(p.saved?.url.query(), "t=A")
         XCTAssertEqual(p.url?.query(), "t=A")
+        p.stop()
+        p.go("https://\(site)/never?typed")
+        try await until("it to go out") { try await arrived().contains { $0.query == "?typed" } }
+        XCTAssertEqual(p.url?.query(), "typed", "the bar keeps what you typed")
+        p.stop()
+        XCTAssertEqual(p.url?.query(), "t=A", "until you give up on it")
     }
 
     func testAWindowMayCloseItselfAfterItsOpenerIsGone() async throws {
