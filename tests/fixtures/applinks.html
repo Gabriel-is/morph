@@ -12,4 +12,7 @@
   // What a "join the meeting" page does, with no click.
   if (location.search === '?auto') setTimeout(() => { location.href = 'morphtest://auto'; }, 300);
   if (location.search === '?frame') document.body.append(Object.assign(document.createElement('iframe'), { src: 'morphtest://hidden' }));
+  // An ad, say: its click steers the page it's on.
+  if (location.search.startsWith('?steers')) document.body.innerHTML = `<a id="steer" target="_top" href="mailto:ad@example.com">Win</a>`;
+  if (location.search.startsWith('?holds')) document.body.append(Object.assign(document.createElement('iframe'), { src: new URLSearchParams(location.search).get('holds') }));
 </script>

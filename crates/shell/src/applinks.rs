@@ -6,9 +6,10 @@
 //! which a page can also try by itself (Zoom's "join" page does), it asks.
 
 use cef::*;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -35,11 +36,17 @@ const NEVER: [&str; 18] = [
 /// the question, and open nothing.
 static TEST: OnceLock<Option<bool>> = OnceLock::new();
 /// One question at a time, so a page can't bury the window in them.
-static ASKING: AtomicBool = AtomicBool::new(false);
+/// Its number, and the browser it's on.
+static ASKING: Mutex<Option<(u64, i32)>> = Mutex::new(None);
 /// Sites told no, and when: they may ask again only when a link is clicked.
 static REFUSED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
 /// When an email link last opened without a question.
 static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
+
+thread_local! {
+    /// The last link on its way to `offer`: browser, address, clicked. UI thread only.
+    static GOING: RefCell<Option<(i32, String, bool)>> = const { RefCell::new(None) };
+}
 
 pub fn configure(test: Option<bool>) {
     let _ = TEST.set(test);
@@ -71,29 +78,66 @@ struct Before {
     opened: Option<Duration>,
 }
 
-fn decide(url: &str, clicked: bool, main_frame: bool, before: Before) -> Next {
+/// Who wants the link opened, and from where.
+#[derive(Clone, Copy)]
+struct From {
+    /// The page was clicked just before.
+    clicked: bool,
+    main_frame: bool,
+    /// Started by the site whose page the person is looking at.
+    own: bool,
+}
+
+fn decide(url: &str, from: From, before: Before) -> Next {
+    let From { clicked, main_frame, own } = from;
     match scheme(url).as_deref() {
         None => Next::Nothing("not a link"),
         Some(s) if NEVER.contains(&s) => Next::Nothing("that kind is never handed on"),
         _ if !main_frame && !clicked => Next::Nothing("a frame tried it with no click"),
         _ if before.refused.is_some_and(|ago| !clicked || ago < ONE_CLICK) => Next::Nothing("you said no to this site"),
-        Some("mailto") if clicked && main_frame && before.refused.is_none() && before.opened.is_none_or(|ago| ago > ONE_CLICK) => Next::Open,
+        Some("mailto") if clicked && main_frame && own && before.refused.is_none() && before.opened.is_none_or(|ago| ago > ONE_CLICK) => Next::Open,
         _ => Next::Ask,
     }
 }
 
-/// A page went to `url`, which isn't Chromium's. The caller stops the
-/// navigation, so the page stays. UI thread.
-pub fn offer(browser: Option<&Browser>, frame: &Frame, url: &str, clicked: bool) {
+/// A page is going to `url`, which isn't Chromium's. `offer` comes next. UI thread.
+pub fn going(browser: Option<&Browser>, url: &str, clicked: bool) {
+    if let Some(b) = browser {
+        GOING.with(|g| *g.borrow_mut() = Some((b.identifier(), url.to_string(), clicked)));
+    }
+}
+
+/// The request for it, which the caller stops, so the page stays. `initiator`:
+/// the origin that started it, which needn't be the page's: one page can steer
+/// another's window or, from a frame, the page it's in. Any thread.
+pub fn offer(browser: &Browser, frame: &Frame, url: &str, initiator: &str) {
+    post_task(ThreadId::UI, Some(&mut OfferTask::new(browser.clone(), frame.clone(), url.to_string(), initiator.to_string())));
+}
+
+wrap_task! {
+    struct OfferTask {
+        browser: Browser,
+        frame: Frame,
+        url: String,
+        initiator: String,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            offered(&self.browser, &self.frame, &self.url, &self.initiator);
+        }
+    }
+}
+
+fn offered(browser: &Browser, frame: &Frame, url: &str, initiator: &str) {
     let kind = scheme(url).unwrap_or_default();
-    let Some((browser, host)) = browser.and_then(|b| b.host().map(|h| (b, h))) else { return };
-    let main_frame = frame.is_main() != 0;
+    let Some(host) = browser.host() else { return };
+    let clicked = GOING.with(|g| g.borrow_mut().take()).is_some_and(|(b, u, clicked)| b == browser.identifier() && u == url && clicked);
     let page_of = |b: &Browser| b.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
-    // Whose link it is: the frame's own site.
-    let mut page = Some(CefString::from(&frame.url()).to_string()).filter(|p| !site(p).is_empty()).unwrap_or_else(|| page_of(browser));
-    let mut over = browser.identifier();
-    // A tab opened only for this link has nothing in it: the page that opened
-    // it is the one asking.
+    let main_frame = frame.is_main() != 0;
+    let (mut page, mut over) = (page_of(browser), browser.identifier());
+    // A tab opened only for this link has nothing in it: close it, and ask on
+    // the page that opened it.
     if main_frame && page.is_empty() && browser.is_popup() != 0 {
         if let Some(opener) = crate::app::browsers().iter().find(|b| b.identifier() == host.opener_identifier()) {
             (page, over) = (page_of(opener), opener.identifier());
@@ -104,10 +148,15 @@ pub fn offer(browser: Option<&Browser>, frame: &Frame, url: &str, clicked: bool)
         log!("morph: a {kind}: link is for another app; nothing opened (no window)");
         return;
     }
-    let site = site(&page);
-    let before = Before { refused: REFUSED.lock().unwrap().get(&site).map(Instant::elapsed), opened: OPENED.lock().unwrap().map(|t| t.elapsed()) };
-    let next = decide(url, clicked, main_frame, before);
-    if let Next::Nothing(why) = next {
+    let who = site(initiator);
+    let from = From { clicked, main_frame, own: !who.is_empty() && who == site(&page) };
+    // Refused as a whole: a.example.com can send itself to b.example.com.
+    let key = crate::cookies::site_of(initiator).unwrap_or_else(|| who.clone());
+    let next = || {
+        let refused = REFUSED.lock().unwrap().get(&key).map(Instant::elapsed);
+        decide(url, from, Before { refused, opened: OPENED.lock().unwrap().map(|t| t.elapsed()) })
+    };
+    if let Next::Nothing(why) = next() {
         log!("morph: a {kind}: link was not opened: {why}");
         return;
     }
@@ -116,22 +165,32 @@ pub fn offer(browser: Option<&Browser>, frame: &Frame, url: &str, clicked: bool)
         log!("morph: no app on this computer opens {kind}: links");
         return;
     };
-    if next == Next::Open {
+    if next() == Next::Open {
         *OPENED.lock().unwrap() = Some(Instant::now());
         return open(url, &kind, &app);
     }
-    if ASKING.swap(true, Ordering::Relaxed) {
-        return;
+    static LAST: AtomicU64 = AtomicU64::new(1);
+    let question = LAST.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut asking = ASKING.lock().unwrap();
+        // Refused in the meantime?
+        if asking.is_some() || next() != Next::Ask {
+            log!("morph: a {kind}: link was not opened: another question is still up");
+            return;
+        }
+        *asking = Some((question, over));
+    }
+    if test.is_some() {
+        log!("morph: test: {who} asks, on {}", site(&page));
     }
     let url = url.to_string();
     // The dialog waits on its own thread; this one runs the browser.
     std::thread::spawn(move || {
         let yes = test.or_else(|| {
-            let who = if site.is_empty() { "This page" } else { site.as_str() };
             crate::platform::ask_over(
                 over,
                 &format!("Open this link in {app}?"),
-                &format!("{who} wants to open another app, with this link:\n{}", short(&url)),
+                &format!("{} wants to open another app, with this link:\n{}", if who.is_empty() { "A page" } else { who.as_str() }, short(&url)),
                 &format!("Open {app}"),
                 "Stay here",
                 ASK_TIMEOUT,
@@ -139,17 +198,28 @@ pub fn offer(browser: Option<&Browser>, frame: &Frame, url: &str, clicked: bool)
         });
         match yes {
             Some(true) => {
-                REFUSED.lock().unwrap().remove(&site);
+                REFUSED.lock().unwrap().remove(&key);
                 open(&url, &kind, &app);
             }
             Some(false) => {
-                REFUSED.lock().unwrap().insert(site, Instant::now());
+                REFUSED.lock().unwrap().insert(key, Instant::now());
                 log!("morph: a {kind}: link was not opened: you stayed on the page");
             }
             None => log!("morph: a {kind}: link was not opened: nobody answered"),
         }
-        ASKING.store(false, Ordering::Relaxed);
+        let mut asking = ASKING.lock().unwrap();
+        if asking.is_some_and(|(q, _)| q == question) {
+            *asking = None;
+        }
     });
+}
+
+/// A browser is gone, and any question on its window with it. UI thread.
+pub fn forget(browser: i32) {
+    let mut asking = ASKING.lock().unwrap();
+    if asking.is_some_and(|(_, b)| b == browser) {
+        *asking = None;
+    }
 }
 
 fn open(url: &str, kind: &str, app: &str) {
@@ -199,33 +269,38 @@ mod tests {
     }
 
     const SEC: Duration = Duration::from_secs(1);
+    /// A click on the page's own link, and variations.
+    const CLICK: From = From { clicked: true, main_frame: true, own: true };
+    const ALONE: From = From { clicked: false, ..CLICK };
+    const IN_A_FRAME: From = From { main_frame: false, ..CLICK };
 
     #[test]
-    fn asks_unless_an_email_link_was_clicked() {
+    fn asks_unless_the_pages_own_email_link_was_clicked() {
         let new = Before::default();
-        assert_eq!(decide("mailto:a@example.com", true, true, new), Next::Open);
-        assert_eq!(decide("mailto:a@example.com", false, true, new), Next::Ask);
-        assert_eq!(decide("mailto:a@example.com", true, false, new), Next::Ask, "in a frame, perhaps an ad's");
-        assert_eq!(decide("zoommtg://x", false, true, new), Next::Ask);
-        for (url, clicked, main) in [("smb://server/x", true, true), ("X-Man-Page://ls", true, true), ("zoommtg://x", false, false)] {
-            assert!(matches!(decide(url, clicked, main, new), Next::Nothing(_)), "{url} {clicked} {main}");
+        assert_eq!(decide("mailto:a@example.com", CLICK, new), Next::Open);
+        assert_eq!(decide("mailto:a@example.com", ALONE, new), Next::Ask);
+        assert_eq!(decide("mailto:a@example.com", IN_A_FRAME, new), Next::Ask, "perhaps an ad's");
+        assert_eq!(decide("mailto:a@example.com", From { own: false, ..CLICK }, new), Next::Ask, "an ad steering the page it's on");
+        assert_eq!(decide("zoommtg://x", ALONE, new), Next::Ask);
+        for (url, from) in [("smb://server/x", CLICK), ("X-Man-Page://ls", CLICK), ("zoommtg://x", From { clicked: false, ..IN_A_FRAME })] {
+            assert!(matches!(decide(url, from, new), Next::Nothing(_)), "{url}");
         }
     }
 
     #[test]
     fn one_click_opens_one_email() {
         let opened = |ago| Before { opened: Some(ago), ..Default::default() };
-        assert_eq!(decide("mailto:b@example.com", true, true, opened(SEC)), Next::Ask);
-        assert_eq!(decide("mailto:b@example.com", true, true, opened(ONE_CLICK * 2)), Next::Open);
+        assert_eq!(decide("mailto:b@example.com", CLICK, opened(SEC)), Next::Ask);
+        assert_eq!(decide("mailto:b@example.com", CLICK, opened(ONE_CLICK * 2)), Next::Open);
     }
 
     #[test]
     fn no_means_no_until_the_next_click() {
         let refused = |ago| Before { refused: Some(ago), ..Default::default() };
         for url in ["zoommtg://x", "mailto:a@example.com"] {
-            assert!(matches!(decide(url, false, true, refused(ONE_CLICK * 99)), Next::Nothing(_)));
-            assert!(matches!(decide(url, true, true, refused(SEC)), Next::Nothing(_)), "perhaps still the click before");
-            assert_eq!(decide(url, true, false, refused(ONE_CLICK * 2)), Next::Ask);
+            assert!(matches!(decide(url, ALONE, refused(ONE_CLICK * 99)), Next::Nothing(_)));
+            assert!(matches!(decide(url, CLICK, refused(SEC)), Next::Nothing(_)), "perhaps still the click before");
+            assert_eq!(decide(url, CLICK, refused(ONE_CLICK * 2)), Next::Ask);
         }
     }
 

@@ -312,6 +312,7 @@ wrap_life_span_handler! {
             let id = browser.map(|b| b.identifier());
             if let Some(id) = id {
                 crate::marks::forget(id);
+                crate::applinks::forget(id);
             }
             let empty = BROWSERS.with(|v| {
                 let mut v = v.borrow_mut();

@@ -313,7 +313,8 @@ pub fn ask(message: &str, info: &str, yes: &str, no: &str, sheet: bool, timeout:
     ask_on(sheet.then_some(0), message, info, yes, no, timeout)
 }
 
-/// `ask` with a sheet on this browser's own window.
+/// `ask` with a sheet on this browser's own window (no window, no answer), and
+/// Escape for `no`.
 pub fn ask_over(browser: i32, message: &str, info: &str, yes: &str, no: &str, timeout: std::time::Duration) -> Option<bool> {
     ask_on(Some(browser), message, info, yes, no, timeout)
 }
@@ -359,9 +360,14 @@ wrap_task! {
             let no = alert.addButtonWithTitle(&NSString::from_str(no));
             if let Some(browser) = self.sheet {
                 yes.setKeyEquivalent(&NSString::from_str(""));
-                no.setKeyEquivalent(&NSString::from_str("\u{1b}")); // Escape
+                // Nor Space, where the keyboard moves between buttons.
+                alert.window().setInitialFirstResponder(Some(&no));
+                if browser != 0 {
+                    no.setKeyEquivalent(&NSString::from_str("\u{1b}")); // Escape
+                }
                 let app = NSApp(mtm);
-                let Some(window) = window_of(browser).or_else(|| app.keyWindow()).or_else(|| app.mainWindow()).or_else(|| app.windows().firstObject()) else {
+                let front = || app.keyWindow().or_else(|| app.mainWindow()).or_else(|| app.windows().firstObject());
+                let Some(window) = (if browser == 0 { front() } else { window_of(browser) }) else {
                     return; // no window: the reply is dropped, so no answer
                 };
                 let reply = self.reply.clone();

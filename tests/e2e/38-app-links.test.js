@@ -35,7 +35,7 @@ async function start(t, extraArgs) {
     for (let i = 0; i < 50 && morph.log().split(what).length <= n; i++) await new Promise((r) => setTimeout(r, 100));
     assert.equal(morph.log().split(what).length - 1, n, `${what}:\n${morph.log()}`);
   };
-  return { morph, page, said, stayed, count, times };
+  return { site, morph, page, said, stayed, count, times };
 }
 
 test('an email link opens the mail app; others ask; the page stays', async (t) => {
@@ -81,6 +81,25 @@ test('after "Stay here", a page can only ask again when a link is clicked', asyn
   await new Promise((r) => setTimeout(r, 6500)); // the click it was may still count until then
   await page.click('#app');
   await times('you stayed on the page', 2);
+});
+
+test('the question names who started it, not whose page is showing', async (t) => {
+  const { site, page, said, stayed } = await start(t, [...WINDOW, '--test-only-app-link=stay']);
+  const [here, there] = [new URL(page.url()).host, new URL(site.other('')).host];
+  // A frame from another site steers the page it's in: no email opens by itself.
+  await page.goto(`${page.url()}?holds=${encodeURIComponent(site.other('applinks.html?steers'))}`);
+  await page.frameLocator('iframe').locator('#steer').click();
+  await said(`test: ${there} asks, on ${here}`);
+  await said('a mailto: link was not opened: you stayed on the page');
+  // A page steers another site's page in a window it opened.
+  await page.goto(site.url('applinks.html'));
+  const popped = page.waitForEvent('popup');
+  await page.evaluate((u) => { window.w = window.open(u); }, site.other('applinks.html'));
+  await (await popped).waitForSelector('#mail');
+  await page.evaluate(() => { window.w.location = 'morphtest://steered'; });
+  await said(`test: ${here} asks, on ${there}`);
+  await page.fill('#note', 'half a letter');
+  await stayed();
 });
 
 test('a link no app opens does nothing, and off-screen none of them do', async (t) => {
