@@ -45,9 +45,12 @@ import WebKit
     /// Coming back from sleep isn't going there again.
     @ObservationIgnored private var waking = false
     @ObservationIgnored private var peeking = false
-    /// Where the page on screen is on its way to, and how.
-    private struct Leaving { var to: URL?, sending: Bool, stepping: Bool }
+    /// Where the page on screen is on its way to, and whether with a form.
+    private struct Leaving { var to: URL?, sending: Bool, load: WKNavigation? = nil }
     @ObservationIgnored private var leaving: Leaving?
+    /// The page in the Back list it's on its way to. WebKit may try a copy
+    /// first, give up on that and start over, so this outlives a cancelled load.
+    @ObservationIgnored private var step: (item: WKBackForwardListItem?, to: URL?)?
     /// You said a form may be sent again: this one, until it's on its way.
     private enum Resend: Equatable { case no, yes(URL?), sent }
     @ObservationIgnored private var resend = Resend.no
@@ -128,7 +131,7 @@ import WebKit
         stopped = nil
         if case .sentForm = trouble {
             let (item, form) = (questioned, form)
-            (trouble, questioned, declined) = (nil, nil, nil)
+            (trouble, questioned, declined, step) = (nil, nil, nil, nil)
             // A page that was asleep never got as far as being one.
             if shown == nil { sleep() }
             resend = .yes(form)
@@ -142,7 +145,7 @@ import WebKit
     func stop() {
         (waiting, resend, covered) = (nil, .no, false)
         web?.stopLoading()
-        leaving = nil
+        (leaving, step) = (nil, nil)
         if let shown { url = shown }
     }
 
@@ -180,8 +183,12 @@ import WebKit
 
     /// Not while it's sending a form: that would stop it halfway, and nobody
     /// could tell whether the order went through.
+    var canSleep: Bool { leaving?.sending != true && url.map(Self.lasts) == true }
+
     func sleep() {
-        guard let w = web, leaving?.sending != true, let url, Self.lasts(url), let s = saved else { return }
+        guard canSleep else { return }
+        waiting = nil
+        guard let w = web, let s = saved else { return }
         // One that never loaded has nothing newer than what it woke up with.
         if shown != nil { state = s.state; rememberMorph() }
         leave(w)
@@ -203,7 +210,7 @@ import WebKit
         (loading, progress, bar, trouble) = (false, 1, Shrink(), nil)
         (morph, peeking) = (Morphed(), false)
         (resend, covered, questioned, declined) = (.no, false, nil, nil)
-        (leaving, form, talks, waking) = (nil, nil, false, false)
+        (leaving, step, form, talks, waking) = (nil, nil, nil, false, false)
     }
 
     func wake() {
@@ -227,7 +234,7 @@ import WebKit
     func back() {
         if asking, let shown {
             // Not sent, and the page that was there still is.
-            (trouble, declined, url) = (nil, questioned, shown)
+            (trouble, declined, url, step) = (nil, questioned, shown, nil)
         } else if trouble != nil, let u = under {
             trouble = nil
             url = u
@@ -297,11 +304,17 @@ import WebKit
 }
 
 extension Page: WKNavigationDelegate, WKUIDelegate {
+    func webView(_: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {
+        if leaving?.load == nil { leaving?.load = n }
+    }
+
     func webView(_ w: WKWebView, didCommit _: WKNavigation!) {
-        (shown, leaving) = (w.url, nil)
+        // `w.url` can be where you asked to go while an older page still
+        // arrives. The Back list has the one that did.
+        (shown, leaving, step) = (w.backForwardList.currentItem?.url ?? w.url, nil, nil)
+        if waiting == nil { url = shown }
         if !waking, let shown { engine.library.visited(shown) }
         waking = false
-        if waiting == nil { url = w.url }
         (morph, peeking) = (Morphed(), false)
         if let w = worn, w.site == Address.host(shown) { Task { _ = await wear(w.calls) } }
         worn = nil
@@ -319,7 +332,8 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
-        (covered, leaving) = (false, nil)
+        covered = false
+        if leaving?.load == nil || leaving?.load === n { leaving = nil }
         // Going back, WebKit may look for a copy first, give up on that, and
         // only then want to send.
         if case .yes = resend, (e as NSError).code == NSURLErrorCancelled {} else { resend = .no }
@@ -357,16 +371,19 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         if a.navigationType == .formResubmitted, resend != .sent {
             guard resend == .yes(u) else {
                 if main != false {
-                    // Going back, the list is already at the page it would go to.
-                    (questioned, form) = (leaving?.stepping == true && leaving?.to == u ? w.backForwardList.currentItem : nil, u)
+                    (questioned, form) = (step?.to == u ? step?.item : nil, u)
                     (trouble, leaving) = (.sentForm(Address.shown(u)), nil)
                 }
                 return .cancel
             }
             if main != false { resend = .sent }
         }
+        guard main == true else { return .allow }
+        // Going back, the list is already at the page it would go to.
+        if a.navigationType == .backForward { step = (w.backForwardList.currentItem, u) }
         // Moving within the page isn't leaving it.
-        if main == true, !(u?.fragment() != nil && Self.whole(u) == Self.whole(shown)) { leaving = Leaving(to: u, sending: a.request.httpMethod?.uppercased() == "POST", stepping: a.navigationType == .backForward) }
+        let sending = a.request.httpMethod?.uppercased() == "POST"
+        if sending || u?.fragment() == nil || Self.whole(u) != Self.whole(shown) { leaving = Leaving(to: u, sending: sending) }
         return .allow
     }
     private static func whole(_ u: URL?) -> Substring? { u?.absoluteString.prefix { $0 != "#" } }

@@ -80,7 +80,7 @@ import WebKit
     /// can talk to it only can while both are awake, so they sleep together.
     func rest(keeping most: Int? = nil) {
         let n = most ?? awake
-        var keep = Set(recent.suffix(max(n, 1))), more = true
+        var keep = Set(recent.suffix(max(n, 1)) + all.filter { $0.web != nil && !$0.canSleep }.map(\.id)), more = true
         while more {
             more = false
             for p in all { if p.talks, let o = p.opener, keep.contains(p.id) != keep.contains(o.id) { keep.formUnion([p.id, o.id]); more = true } }
