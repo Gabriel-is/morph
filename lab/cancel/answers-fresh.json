@@ -1,0 +1,22 @@
+{
+  "hellofresh": { "url": "https://www.hellofresh.com/",
+    "cancel": { "ok": ["Login", "Log in", "Can I skip a week of meal kit delivery?"] },
+    "contact": { "must": [["Contact"]], "ok": ["Help Center & FAQ", "Help Center"] },
+    "careers": { "must": [["Careers", "Working at HelloFresh"]] }, "complain": {} },
+  "dropbox": { "url": "https://help.dropbox.com/plans/downgrade-dropbox-individual-plans",
+    "cancel": { "must": [["the Billing tab", "dropbox.com/account/billing"]], "ok": ["How to cancel an individual Dropbox plan", "How to cancel your subscription by mail", "What if I can’t cancel online?", "Can’t cancel or downgrade?", "Cancel a Dropbox trial", "Cancel or leave a Family plan", "How to cancel a Dropbox subscription or trial purchased on a mobile device", "Learn how to cancel a subscription purchased on a mobile device.", "How to cancel a Dropbox team account free trial", "deleting your Dropbox account", "delete your individual Dropbox account", "cancel the trial before it ends so you won’t be charged", "cancel the free trial before it ends", "ask your family manager to arrange cancellation", "Billing", "the billing page of your account settings"] },
+    "contact": { "must": [["Contact support", "Contact us"]], "ok": ["Social media support", "Community", "Community forums", "Where to send mail"] },
+    "careers": { "must": [["Jobs"]] }, "complain": { "ok": ["Submit feedback", "unexpected charges from Dropbox"] } },
+  "peacock": { "url": "https://www.peacocktv.com/",
+    "cancel": { "must": [["Account"]] },
+    "contact": { "must": [["Help"]], "ok": ["Kids Help"] },
+    "careers": { "must": [["Careers"]] }, "complain": {} },
+  "tmobile": { "url": "https://www.t-mobile.com/contact-us",
+    "cancel": { "ok": ["My account", "Log in", "Back to my account"] },
+    "contact": { "must": [["1-800-937-8997", "800-937-8997", "1-800-T-MOBILE"]], "ok": ["1-844-275-9310", "1-844-783-4237", "1-505-998-3793", "Contact us", "Contact & support", "T-Life app", "T-Life", "Help & support", "Find a store", "Ask the Community"] },
+    "careers": { "must": [["Careers", "T-Mobile careers"]] }, "complain": {} },
+  "equinox": { "url": "https://www.equinox.com/",
+    "cancel": { "ok": ["MEMBER POLICIES", "Sign-in"] },
+    "contact": { "must": [["CONTACT US"]], "ok": ["FAQs", "Send Feedback", "Open Equinox Digital Concierge"] },
+    "careers": { "must": [["CAREERS"]] }, "complain": { "ok": ["Send Feedback"] } }
+}

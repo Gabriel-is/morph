@@ -1,0 +1,6 @@
+{
+  "adt": {"url":"https://www.adt.com/","cancel":{"ok":["Customer account"]},"contact":{"must":[["Contact Us"]],"ok":["Support","Open chat"]},"careers":{},"complain":{"must":[["Better Business Bureau Accredited Business badge"]]}},
+  "blueapron": {"url":"https://www.blueapron.com/","cancel":{"ok":["Login"]},"contact":{"must":[["Help Center & FAQ"]],"ok":["1-844-462-8299"]},"careers":{"must":[["Careers"]]},"complain":{}},
+  "hourfitness": {"url":"https://www.24hourfitness.com/","cancel":{"ok":["Member Services","Membership Policies","SIGN IN","Account Circle iconMy Account"]},"contact":{"must":[["Contact Us"]],"ok":["FAQ","Member Services"]},"careers":{"must":[["Careers"]]},"complain":{}},
+  "wapo": {"url":"https://helpcenter.washingtonpost.com/hc/en-us","cancel":{"must":[["Manage subscription Billing, subscription details, payment method Manage","Manage Your Subscription"]],"ok":["Manage","Account & Subscriptions Billing and account details, Saved Stories, home delivery","Update account info Password, personal details, comment settings Update"]},"contact":{"must":[["Contact Customer Care","Email"],["1-800-477-4679"]]},"careers":{"must":[["Careers"]],"ok":["Newspaper Delivery Positions How to apply to become a carrier"]},"complain":{}}
+}
