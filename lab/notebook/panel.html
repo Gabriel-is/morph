@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Notebook</title>
+<style>
+  :root { color-scheme: light dark; --ink: light-dark(#1d1d1f, #f2f2f3); --soft: light-dark(#66666b, #a3a3a9); --bg: light-dark(#f7f6f3, #1b1b1d); --card: light-dark(#fff, #28282b); --line: light-dark(#e3e0da, #3a3a3e); --mark: light-dark(#d9a514, #e0b84a); }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto 1fr auto; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, system-ui, sans-serif; }
+  header { padding: 14px 16px 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  nav { display: flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+  nav button { all: unset; padding: 3px 12px; border-radius: 6px; color: var(--soft); cursor: pointer; font-size: 13px; }
+  nav button[aria-pressed=true] { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px #0002; }
+  button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
+  main { overflow-y: auto; padding: 4px 16px 16px; }
+  section { margin-bottom: 20px; }
+  h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; line-height: 1.35; }
+  h2 span, .meta { font-weight: 400; color: var(--soft); font-size: 12px; }
+  h2 span { display: block; }
+  a { color: inherit; text-decoration: none; } a:hover { text-decoration: underline; }
+  .clip, .note { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
+  .clip p { margin: 0 0 6px; white-space: pre-line; } .note { white-space: pre-line; background: none; border-style: dashed; }
+  .meta { display: flex; justify-content: space-between; gap: 10px; }
+  .use { color: var(--ink); }
+  ol { list-style: none; margin: 0; padding: 0; }
+  .stop { display: grid; grid-template-columns: 42px 1fr auto; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+  .stop b { font-weight: 500; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stop > div { min-width: 0; }
+  .took { background: var(--mark); color: #1d1d1f; border-radius: 9px; padding: 0 7px; font-size: 12px; font-weight: 600; }
+  .empty { color: var(--soft); text-align: center; margin-top: 20vh; text-wrap: balance; }
+  form { border-top: 1px solid var(--line); padding: 10px 16px 14px; }
+  textarea { width: 100%; resize: none; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: block; }
+</style>
+<header><h1></h1><nav><button data-view="clips">Notes</button><button data-view="trail">Trail</button></nav></header>
+<main></main>
+<form><textarea rows="2" placeholder="Write a note" aria-label="Write a note"></textarea></form>
+<script>
+  // Lab only: what runs this fills `book` and hears `say(...)`.
+  let book = { name: 'Notebook', stops: [] }, view = 'clips';
+  const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k != null)); return e; };
+  const site = (u) => new URL(u).hostname.replace(/^www\./, '');
+  const link = (href, ...kids) => el('a', { href, onclick(e) { e.preventDefault(); say(JSON.stringify({ open: href })); } }, ...kids);
+  function draw() {
+    document.querySelector('h1').textContent = book.name;
+    for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-pressed', b.dataset.view === view);
+    const main = document.querySelector('main');
+    if (view === 'trail') {
+      const names = new Map(book.stops.map((s) => [s.id, s.title]));
+      main.replaceChildren(el('ol', {}, ...book.stops.map((s) => el('li', { className: 'stop' },
+        el('span', { className: 'meta' }, new Date(s.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/ [AP]M/, '')),
+        el('div', {}, link(s.url, el('b', {}, s.title || s.url)), el('span', { className: 'meta' }, site(s.url) + (s.from ? `, from ${names.get(s.from)}` : ''))),
+        s.took.length ? el('span', { className: 'took', title: 'Saved from this page' }, String(s.took.length)) : null))));
+      return;
+    }
+    const with_ = book.stops.filter((s) => s.took.length);
+    main.replaceChildren(...with_.map((s) => el('section', {}, el('h2', {}, link(s.url, s.title), el('span', {}, site(s.url))),
+      ...s.took.map((t) => t.kind === 'note' ? el('div', { className: 'note' }, t.text) : el('div', { className: 'clip' }, el('p', {}, t.text), el('div', { className: 'meta' }, link(t.link, t.part || 'Show on the page'), t.use ? el('span', { className: 'use' }, t.use) : null))))));
+    if (!with_.length) main.append(el('p', { className: 'empty' }, 'Select something on a page and save it. It lands here with its source.'));
+  }
+  document.querySelector('nav').onclick = (e) => { if (e.target.dataset.view) { view = e.target.dataset.view; draw(); } };
+  document.querySelector('textarea').onkeydown = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || !e.target.value.trim()) return;
+    e.preventDefault(); say(JSON.stringify({ note: e.target.value.trim() })); e.target.value = '';
+  };
+  draw();
+</script>

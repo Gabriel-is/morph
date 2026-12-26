@@ -1,0 +1,74 @@
+{
+  "bytes": 4443,
+  "links": [
+    {
+      "page": "en.wikipedia.org",
+      "tried": 8,
+      "found": 5,
+      "plain": 3,
+      "own": 8,
+      "missed": [
+        "7%20Davidson%2C%20Alan-,%3B%20Jaine%2C%20Tom%20(,-2014).%20%22Sourdough%22.%20The",
+        "%E2%86%91%20%22Master%20the-,Art%20of%20Sourdough%20Scoring%20for,-Bakery%2DQuality%20Loaves%22.%20Better",
+        "%E2%86%91%20Arendt%2C%20E-,.%20K.%3B%20Moroni%2C,-A.%3B%20Zannini%2C%20E."
+      ]
+    },
+    {
+      "page": "developer.mozilla.org",
+      "tried": 7,
+      "found": 5,
+      "plain": 1,
+      "own": 7,
+      "missed": [
+        "This%20page%20was-,last%20modified%20on%20Jul%2026,-%2C%202024%20by",
+        "Portions%20of%20this%20content%20are,under%20a%20Creative%20Commons%20license."
+      ]
+    },
+    {
+      "page": "github.com",
+      "tried": 8,
+      "found": 0,
+      "plain": 0,
+      "own": 8,
+      "missed": [
+        "adblock%2Drust%20is%20used%20in%20several,good%20fit%20for%20yours%2C%20too!",
+        "Also%20check%20the-,Rust%20example%20or%20the%20NodeJS,-example.",
+        "The%20following%20cargo%20features%20can,to%20best%20fit%20your%20use%2Dcase.",
+        "When%20parsing%20cosmetic-,filter%20rules%2C%20it's%20possible,-to%20include%20a",
+        "Enabling%20the%20content%2Dblocking%20feature%20gives,on%20iOS%20and%20macOS%20platforms.",
+        "By%20default%2C-,adblock%2Drust%20ships%20with,-a%20built%2Din%20domain",
+        "adblock%2Drust%20uses%20uBlock%20Origin%2Dcompatible%20resources,by%20the%20uBlock%20Origin%20repository.",
+        "The%20single%2D-,thread%20feature%20enables%20optimizations%20for,-rule%20matching%20speed"
+      ]
+    },
+    {
+      "page": "www.rfc-editor.org",
+      "tried": 8,
+      "found": 7,
+      "plain": 0,
+      "own": 8,
+      "missed": [
+        "The%20%22Hypertext%20Transfer%20Protocol%20(HTTP),%3Chttps%3A%2F%2Fwww.iana.org%2Fassignments%2Fhttp%2Dstatus%2Dcodes%3E%2C%20registers%20status%20code%20numbers."
+      ]
+    },
+    {
+      "page": "www.gutenberg.org",
+      "tried": 8,
+      "found": 6,
+      "plain": 0,
+      "own": 8,
+      "missed": [
+        "%E2%80%9CYes%2C%E2%80%9D%20thought%20Elizabeth%3B%20%E2%80%9Cthat%20would,the%20monthly%20balls%20of%20Meryton!%7B274%7D%E2%80%9D",
+        "She%20held%20out%20her%20hand%3A,and%20they%20entered%20the%20house.%7B404%7D"
+      ]
+    },
+    {
+      "page": "www.nps.gov",
+      "tried": 2,
+      "found": 2,
+      "plain": 0,
+      "own": 2,
+      "missed": []
+    }
+  ]
+}
