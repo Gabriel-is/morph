@@ -41,7 +41,13 @@ enum Address {
         return parts.last!.count > 1 && parts.last!.contains(where: \.isLetter)
     }
 
-    /// The site's name for the bar. "Not secure" when anyone on the way can
+    /// The name in the bar. A page without a site of its own says what it is.
+    static func name(_ url: URL?) -> String {
+        let site = site(url)
+        return !site.isEmpty ? site : url?.scheme == "about" ? "about:blank" : url?.scheme.map { "\($0): page" } ?? ""
+    }
+
+    /// The site's name, for sentences. "Not secure" when anyone on the way can
     /// read or change the page.
     static func shown(_ url: URL?) -> String { warning(url) + site(url) }
 

@@ -62,11 +62,15 @@ import WebKit
         timings.append((name, compiled, Int((ContinuousClock.now - began) / .milliseconds(1))))
     }
 
-    func webView() -> WKWebView {
-        let c = WKWebViewConfiguration()
-        c.userContentController = content
-        c.websiteDataStore = store
-        c.allowsInlineMediaPlayback = true
+    /// A window another page opens has to be made from what WebKit gives for it,
+    /// a copy of that page's settings: same rules, same store.
+    func webView(_ window: WKWebViewConfiguration? = nil) -> WKWebView {
+        let c = window ?? WKWebViewConfiguration()
+        if window == nil {
+            c.userContentController = content
+            c.websiteDataStore = store
+            c.allowsInlineMediaPlayback = true
+        }
         let w = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 700), configuration: c)
         w.allowsBackForwardNavigationGestures = true
         #if DEBUG

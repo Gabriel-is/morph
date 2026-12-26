@@ -1,48 +1,10 @@
 // The iPhone app's first bite: tracker blocking, addresses, and pages that
 // don't open. Pages come from the Mac tests' fixtures (server.mjs).
-import Network
 import WebKit
 import XCTest
 @testable import Morph
 
-private let port = UInt16(ProcessInfo.processInfo.environment["MORPH_PORT"] ?? "") ?? 0
-private let site = "news.morph.test"
-
-@MainActor final class BrowserTests: XCTestCase {
-    override func setUp() async throws { try await tell("__clear") }
-
-    // ---- Helpers ----
-
-    struct Request: Decodable { let host, path, query: String; let ws: Bool }
-
-    @discardableResult func tell(_ path: String) async throws -> Data { try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/\(path)")!).0 }
-    func arrived() async throws -> [Request] { try JSONDecoder().decode([Request].self, from: await tell("__log")) }
-
-    /// Every request goes to the fixture server.
-    func engine(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil)) -> Engine {
-        let store = WKWebsiteDataStore.nonPersistent()
-        store.proxyConfigurations = [ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: .init(rawValue: port)!))]
-        return Engine(rules: rules, store: store)
-    }
-
-    /// In a window, so it's drawn as it would be.
-    func page(_ e: Engine) -> TestPage {
-        let p = TestPage(e)
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-        scene.windows.first!.rootViewController!.view.addSubview(p.web)
-        addTeardownBlock { @MainActor in p.web.removeFromSuperview() }
-        return p
-    }
-
-    func until(_ what: String, _ seconds: Double = 20, _ ok: () async throws -> Bool) async throws {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end { if try await ok() { return }; try await Task.sleep(for: .milliseconds(10)) }
-        XCTFail("waited \(seconds) s for \(what)")
-        throw CancellationError()
-    }
-
-    func js(_ p: Page, _ s: String) async throws { _ = try await p.web.callAsyncJavaScript(s, arguments: [:], in: nil, contentWorld: .page) }
-
+@MainActor final class BrowserTests: PhoneTests {
     // ---- Tracker blocking ----
 
     /// Load the "Reject all" site and press the button; returns what arrived.
@@ -142,7 +104,7 @@ private let site = "news.morph.test"
             p.go("https://\(host)/page?t=\(host)")
             try await until(host) { p.title == host && !p.loading }
             // The image comes from elsewhere, where other rules apply.
-            let got = try await p.web.callAsyncJavaScript("""
+            let got = try await p.web!.callAsyncJavaScript("""
                 const all = ['plain', 'ad', 'sponsor', 'promo', 'own'];
                 document.body.insertAdjacentHTML('beforeend', all.map((c) => `<div class="${c}">x</div>`).join(''));
                 await new Promise((r) => { const i = new Image(); i.onload = i.onerror = r; i.src = 'https://img.test/x.png'; });
@@ -158,7 +120,7 @@ private let site = "news.morph.test"
         let p = page(e)
         p.go("https://\(site)/page?t=A")
         try await until("A") { p.title == "A" && !p.loading }
-        let seen = try await p.web.callAsyncJavaScript("""
+        let seen = try await p.web!.callAsyncJavaScript("""
             document.body.insertAdjacentHTML('beforeend', '<div id="ad_banner">ad</div><div id="story">story</div>');
             return ['ad_banner', 'story'].map((id) => getComputedStyle(document.getElementById(id)).display).join();
             """, arguments: [:], in: nil, contentWorld: .page) as? String
@@ -222,10 +184,10 @@ private let site = "news.morph.test"
         let p = page(engine())
         p.go("https://\(site)/page?t=A")
         try await until("A") { p.title == "A" && !p.loading }
-        p.webViewWebContentProcessDidTerminate(p.web)
+        p.webViewWebContentProcessDidTerminate(p.web!)
         XCTAssertNil(p.trouble, "once is normal")
         try await until("it to come back") { try await arrived().filter { $0.path == "/page" }.count == 2 }
-        p.webViewWebContentProcessDidTerminate(p.web)
+        p.webViewWebContentProcessDidTerminate(p.web!)
         XCTAssertEqual(p.trouble, .crashed(site))
         p.reload()
         try await until("a third, asked for") { try await arrived().filter { $0.path == "/page" }.count == 3 }
@@ -279,6 +241,19 @@ private let site = "news.morph.test"
         try await until("A") { p.title == "A" && !p.loading }
         try await js(p, "history.pushState(null, '', '/other')")
         try await until("the new address") { p.url?.path() == "/other" }
+    }
+
+    /// You type an address, and before it goes out the page changes its own.
+    func testWhatYouTypedIsNotDropped() async throws {
+        let p = page(engine())
+        p.go("https://\(site)/page?t=A")
+        try await until("A") { p.title == "A" && !p.loading }
+        let change = Task { try await js(p, "for (let n = 0; n < 200; n++) { history.pushState(null, '', '/n' + n); await new Promise((r) => setTimeout(r, 1)); }") }
+        try await until("it to start") { p.url?.path().hasPrefix("/n") == true }
+        p.go("https://bank.test/page?t=Bank")
+        try await until("the bank") { p.title == "Bank" }
+        _ = try? await change.value
+        XCTAssertEqual(p.url?.host(), "bank.test")
     }
 
     func testStoppingGoesBackToTheNameOfThePageOnScreen() async throws {
@@ -335,14 +310,5 @@ private let site = "news.morph.test"
         b = Shrink()
         for y in [0, 50, 0.0] { b.scrolled(to: y, most: 0) }
         XCTAssertFalse(b.small, "a page that fits has nothing to scroll")
-    }
-}
-
-/// A page that trusts the fixture server's own certificate.
-@MainActor final class TestPage: Page {
-    var trusting = true
-    @objc(webView:didReceiveAuthenticationChallenge:completionHandler:)
-    func webView(_: WKWebView, didReceive c: URLAuthenticationChallenge, completionHandler done: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if trusting, let t = c.protectionSpace.serverTrust { done(.useCredential, URLCredential(trust: t)) } else { done(.performDefaultHandling, nil) }
     }
 }

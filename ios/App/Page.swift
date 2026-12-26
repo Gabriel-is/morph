@@ -1,8 +1,10 @@
-// One page, and what the bar needs to know about it.
+// One tab's page, and what the bar needs to know about it. A page that's asleep
+// has left memory; its address, scroll position and Back history stay.
 import Observation
 import WebKit
 
 @MainActor @Observable class Page: NSObject {
+    private(set) var id = UUID()
     /// The address on screen, or the one that didn't open.
     private(set) var url: URL?
     private(set) var title = ""
@@ -11,7 +13,11 @@ import WebKit
     private(set) var canGoBack = false
     private(set) var trouble: Trouble?
     private(set) var bar = Shrink()
-    @ObservationIgnored let web: WKWebView
+    /// Nil when blank or asleep.
+    private(set) var web: WKWebView?
+    @ObservationIgnored weak var tabs: Tabs?
+    /// The page whose window this is.
+    @ObservationIgnored private(set) weak var opener: Page?
     @ObservationIgnored private let engine: Engine
     @ObservationIgnored private var watching: [NSKeyValueObservation] = []
     @ObservationIgnored private var stopped: ContinuousClock.Instant?
@@ -21,22 +27,29 @@ import WebKit
     @ObservationIgnored private var shown: URL?
     /// The load you asked for last. The bar already has its name.
     @ObservationIgnored private var asked: WKNavigation?
+    /// An address that waits for the tracker rules. What the page on screen
+    /// does meanwhile doesn't replace it.
+    @ObservationIgnored private var waiting: UUID?
+    /// What WebKit needs to bring the page back.
+    @ObservationIgnored private var state: Data?
+    /// You said a form may be sent again.
+    @ObservationIgnored private var resend = false
 
-    init(_ engine: Engine) {
-        self.engine = engine
-        web = engine.webView()
-        super.init()
-        web.navigationDelegate = self
-        web.uiDelegate = self
+    init(_ engine: Engine) { self.engine = engine }
+
+    func attach(_ w: WKWebView) {
+        w.navigationDelegate = self
+        w.uiDelegate = self
+        web = w
         watching = [
             // Only for a page that changes its own address (pushState). Any other
             // site's address waits for its page to arrive.
-            web.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { if let u = w.url { self?.moved(to: u) } } },
-            web.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? "" } },
-            web.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { self?.loading = w.isLoading } },
-            web.observe(\.estimatedProgress) { [weak self] w, _ in MainActor.assumeIsolated { self?.progress = w.estimatedProgress } },
-            web.observe(\.canGoBack) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoBack = w.canGoBack } },
-            web.scrollView.observe(\.contentOffset) { [weak self] s, _ in
+            w.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { if let u = w.url { self?.moved(to: u) } } },
+            w.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? ""; self?.tabs?.save() } },
+            w.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { self?.loading = w.isLoading } },
+            w.observe(\.estimatedProgress) { [weak self] w, _ in MainActor.assumeIsolated { self?.progress = w.estimatedProgress } },
+            w.observe(\.canGoBack) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoBack = w.canGoBack } },
+            w.scrollView.observe(\.contentOffset) { [weak self] s, _ in
                 MainActor.assumeIsolated {
                     // Only a finger moves the bar, not a page scrolling itself.
                     guard let self, s.isTracking || s.isDecelerating else { return }
@@ -59,48 +72,134 @@ import WebKit
         url = u
         trouble = nil
         bar = Shrink()
+        whenReady { p in
+            if p.web == nil { p.attach(p.engine.webView()) }
+            p.asked = p.web?.load(URLRequest(url: u))
+        }
+    }
+
+    /// Nothing loads before the tracker rules are on. Another address asked
+    /// for meanwhile takes this one's place.
+    private func whenReady(_ go: @escaping (Page) -> Void) {
+        let turn = UUID()
+        waiting = turn
         Task {
-            guard await engine.ready() else { trouble = .noBlocking; return }
-            if url == u { asked = web.load(URLRequest(url: u)) } // unless another was asked for meanwhile
+            let on = await engine.ready()
+            guard waiting == turn else { return }
+            waiting = nil
+            if on { go(self) } else { trouble = .noBlocking }
         }
     }
 
     func reload() {
         stopped = nil
-        if trouble != nil || web.url == nil { if let url { open(url) } } else { web.reload() }
+        if case .sentForm = trouble {
+            resend = true
+            trouble = nil
+            // A page that was asleep never got as far as being one.
+            if shown == nil { sleep(); wake() } else { web?.reload() }
+        } else if trouble != nil || web?.url == nil {
+            if let url { open(url) }
+        } else { web?.reload() }
     }
 
     func stop() {
-        web.stopLoading()
+        waiting = nil
+        web?.stopLoading()
         if let shown { url = shown }
     }
 
     private func moved(to u: URL) {
         guard let s = shown, trouble == nil, u.scheme == s.scheme, u.host() == s.host(), u.port == s.port else { return }
-        (shown, url) = (u, u)
+        shown = u
+        if waiting == nil { url = u }
+        tabs?.save()
     }
 
-    /// From an error, the page before it is the one still loaded.
-    func back() {
-        if trouble != nil, let u = web.backForwardList.currentItem?.url, u != url {
-            trouble = nil
-            url = u
-        } else {
-            trouble = nil
-            web.goBack()
+    // ---- Sleeping and waking ----
+
+    struct Saved: Codable { var id: UUID; var url: URL; var title: String; var state: Data? }
+
+    /// Nil for a page that can't come back: a blank one, or a window that only
+    /// has what another page put in it.
+    var saved: Saved? {
+        guard let url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return Saved(id: id, url: url, title: title, state: web.map { $0.interactionState as? Data } ?? state)
+    }
+
+    func restore(_ s: Saved) { (id, url, title, state) = (s.id, s.url, s.title, s.state) }
+
+    func sleep() {
+        guard let w = web, let s = saved else { return }
+        // One that never loaded has nothing newer than what it woke up with.
+        if shown != nil { state = s.state }
+        leave(w)
+    }
+
+    /// Closed for good.
+    func end() {
+        (state, waiting, tabs) = (nil, nil, nil)
+        if let web { leave(web) }
+    }
+
+    private func leave(_ w: WKWebView) {
+        watching = []
+        w.navigationDelegate = nil
+        w.uiDelegate = nil
+        w.stopLoading()
+        w.removeFromSuperview()
+        (web, shown, asked, opener) = (nil, nil, nil, nil)
+        (loading, progress, bar, trouble) = (false, 1, Shrink(), nil)
+    }
+
+    func wake() {
+        guard web == nil, waiting == nil, trouble == nil, let url else { return }
+        whenReady { p in
+            let w = p.engine.webView()
+            p.attach(w)
+            if let state = p.state { w.interactionState = state }
+            // Nothing to go by, or it was on its way elsewhere.
+            if w.backForwardList.currentItem?.url != url { p.asked = w.load(URLRequest(url: url)) }
         }
     }
 
-    var hasBack: Bool { canGoBack || (trouble != nil && web.backForwardList.currentItem.map { $0.url != url } ?? false) }
+    /// WebKit loads a window itself, and only then can the two pages talk.
+    /// Until something arrives, the page that opened it decides what's in it.
+    func become(windowOf p: Page, _ c: WKWebViewConfiguration) -> WKWebView {
+        let w = engine.webView(c)
+        opener = p
+        shown = URL(string: "about:blank")
+        url = shown
+        attach(w)
+        return w
+    }
+
+    /// From an error, the page before it is the one still loaded. From the
+    /// start of a window, back is the page that opened it.
+    func back() {
+        if trouble != nil, let u = under {
+            trouble = nil
+            url = u
+        } else if canGoBack {
+            trouble = nil
+            web?.goBack()
+        } else if hasOpener { tabs?.close(self) }
+    }
+
+    var hasBack: Bool { canGoBack || (trouble != nil && under != nil) || hasOpener }
+    private var under: URL? { web?.backForwardList.currentItem?.url == url ? nil : web?.backForwardList.currentItem?.url }
+    private var hasOpener: Bool { opener.map { o in tabs?.all.contains { $0 === o } ?? false } ?? false }
 
     func showBar() { bar = Shrink() }
 }
 
 extension Page: WKNavigationDelegate, WKUIDelegate {
     func webView(_ w: WKWebView, didCommit _: WKNavigation!) {
-        (shown, url) = (w.url, w.url)
-        trouble = nil
+        shown = w.url
+        if waiting == nil { url = w.url }
+        (trouble, resend) = (nil, false)
         bar = Shrink()
+        tabs?.save()
     }
 
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
@@ -118,6 +217,8 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     /// iOS ended the page, usually for memory. Once is normal; twice within a
     /// minute would go on for ever.
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
+        // One you can't see can wait until you go back to it.
+        if let tabs, tabs.current !== self { return sleep() }
         let now = ContinuousClock.now
         if let stopped, now - stopped < .seconds(60) {
             trouble = .crashed(Address.shown(url))
@@ -128,14 +229,23 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
-        ["http", "https", "about", "blob", "data"].contains(a.request.url?.scheme?.lowercased() ?? "") ? .allow : .cancel
+        guard ["http", "https", "about", "blob", "data"].contains(a.request.url?.scheme?.lowercased() ?? "") else { return .cancel }
+        // Loading what came from a form could order a second time.
+        if a.navigationType == .formResubmitted, !resend {
+            if a.targetFrame?.isMainFrame != false { trouble = .sentForm(Address.shown(a.request.url)) }
+            return .cancel
+        }
+        return .allow
     }
 
-    /// There are no tabs yet: what would be a new window opens here.
-    func webView(_ w: WKWebView, createWebViewWith _: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures _: WKWindowFeatures) -> WKWebView? {
-        if let u = a.request.url, ["http", "https"].contains(u.scheme?.lowercased() ?? "") { w.load(a.request) }
-        return nil
+    /// A window becomes a tab of its own.
+    func webView(_: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures _: WKWindowFeatures) -> WKWebView? {
+        guard ["", "http", "https", "about", "blob"].contains(a.request.url?.scheme?.lowercased() ?? "") else { return nil }
+        return tabs?.window(from: self, c)
     }
+
+    /// Only a window may close itself.
+    func webViewDidClose(_: WKWebView) { if opener != nil { tabs?.close(self) } }
 }
 
 /// When the bar is small: after scrolling down a little, until scrolling up.

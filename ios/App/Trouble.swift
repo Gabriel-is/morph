@@ -2,7 +2,7 @@
 import Foundation
 
 enum Trouble: Equatable {
-    case offline, notFound(String), noAnswer(String), notSafe(String), crashed(String), noBlocking, other(String)
+    case offline, notFound(String), noAnswer(String), notSafe(String), crashed(String), sentForm(String), noBlocking, other(String)
 
     /// Nil when nothing is wrong: the person or the page went elsewhere.
     init?(_ error: Error, asked: URL?) {
@@ -33,6 +33,7 @@ enum Trouble: Equatable {
         case .noAnswer: "The site isn't answering"
         case .notSafe: "This connection isn't safe"
         case .crashed: "This page keeps stopping"
+        case .sentForm: "Send the form again?"
         case .noBlocking: "Tracker blocking didn't start"
         case .other: "The page didn't open"
         }
@@ -45,10 +46,13 @@ enum Trouble: Equatable {
         case .noAnswer(let site): "\(site) may be down, or your connection may be slow."
         case .notSafe(let site): "Morph can't be sure this is really \(site), so it stopped before opening the page."
         case .crashed(let site): "\(site) stopped twice in a row. It may need more memory than your phone can spare."
+        case .sentForm(let site): "This page is \(site)'s answer to a form. Opening it again sends the form again, and that could order or pay twice."
         case .noBlocking: "Morph doesn't open pages without it. Try again; if that doesn't help, install Morph again."
         case .other(let why): why
         }
     }
+
+    var retry: String { if case .sentForm = self { "Send again" } else { "Try again" } }
 
     /// There's no way past a connection that isn't safe.
     var canRetry: Bool { if case .notSafe = self { false } else { true } }

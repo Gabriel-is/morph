@@ -23,7 +23,7 @@ rmSync(dir, { recursive: true, force: true });
 
 const note = (req, ws) => {
   const u = new URL(req.url, 'http://x');
-  requests.push({ host: (req.headers.host ?? '').split(':')[0], path: u.pathname, query: u.search, ws });
+  requests.push({ host: (req.headers.host ?? '').split(':')[0], path: u.pathname, query: u.search, ws, method: req.method, cookie: req.headers.cookie ?? '' });
   return u;
 };
 const site = https(tls, (req, res) => {
@@ -31,6 +31,11 @@ const site = https(tls, (req, res) => {
   const html = (body) => res.writeHead(200, { 'content-type': TYPES['.html'] }).end(body);
   if (u.pathname === '/__redirect') return res.writeHead(302, { location: u.searchParams.get('to') }).end();
   if (u.pathname === '/page') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><h1>${u.searchParams.get('t')}</h1><a id="new" target="_blank" href="https://slow.test/never">new window</a>`);
+  // A page as tall as a long article, and a shop's order form.
+  if (u.pathname === '/tall') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><div style="height: 9000px">tall</div>`);
+  if (u.pathname === '/form') return html('<!doctype html><title>Form</title><form method="post" action="/order"><input name="what" value="one"></form>');
+  if (u.pathname === '/order') return html('<!doctype html><title>Ordered</title>');
+  if (u.pathname === '/cookie') return res.writeHead(200, { 'content-type': TYPES['.html'], 'set-cookie': 'strict=1; SameSite=Strict; Secure; Path=/' }).end('<!doctype html><title>Cookie</title>');
   if (u.pathname === '/never') return; // no answer at all
   const file = join(FIXTURES, normalize(u.pathname));
   if (!file.startsWith(FIXTURES + sep) || !existsSync(file) || !extname(file)) return res.writeHead(404).end();

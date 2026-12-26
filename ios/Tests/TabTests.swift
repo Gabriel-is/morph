@@ -1,0 +1,321 @@
+// Tabs: sleeping, waking, coming back after a restart, and windows that pages open.
+import SwiftUI
+import WebKit
+import XCTest
+@testable import Morph
+
+@MainActor final class TabTests: PhoneTests {
+    func tabs(_ e: Engine, file: URL? = nil) -> Tabs {
+        let t = Tabs(file: file) { TestPage(e) }
+        addTeardownBlock { @MainActor in for p in t.all { p.end() } }
+        return t
+    }
+
+    func file() -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir.appending(path: "tabs")
+    }
+
+    func opened(_ p: Page, _ path: String, host: String = site) async throws {
+        p.go("https://\(host)\(path)")
+        try await until(path) { p.url?.absoluteString.hasSuffix(path) == true && !p.loading && p.web != nil && !p.title.isEmpty }
+    }
+    func value(_ p: Page, _ s: String) async throws -> Any? { try await p.web!.callAsyncJavaScript("return \(s)", arguments: [:], in: nil, contentWorld: .page) }
+
+    // ---- Sleeping ----
+
+    func testATabSleepsAndComesBackWithItsHistoryAndPlace() async throws {
+        let e = engine(), f = file()
+        let t = tabs(e, file: f)
+        t.restore()
+        t.awake = 1
+        let one = t.current
+        try await opened(one, "/page?t=A")
+        try await opened(one, "/tall?t=B")
+        try await js(one, "scrollTo(0, 2000)")
+        try await until("the scroll") { one.web!.scrollView.contentOffset.y > 1900 }
+        let two = t.open(URL(string: "https://\(site)/page?t=C"))
+        XCTAssertNil(one.web, "a tab that isn't seen leaves memory")
+        XCTAssertEqual(one.title, "B")
+        try await until("C") { two.title == "C" && !two.loading }
+
+        // The app starts again.
+        t.saveNow()
+        try await tell("__clear")
+        let later = tabs(engine(), file: f)
+        later.awake = 1
+        later.restore()
+        XCTAssertEqual(later.all.map(\.title), ["B", "C"])
+        XCTAssertEqual(later.current.id, two.id)
+        try await until("C again") { later.current.web != nil && !later.current.loading && later.current.title == "C" }
+        let back = later.all[0]
+        XCTAssertNil(back.web, "only the tab on screen loads")
+        let loaded = try await arrived()
+        XCTAssertFalse(loaded.contains { $0.query.contains("t=B") })
+        later.show(back)
+        try await until("its place") { (back.web?.scrollView.contentOffset.y ?? 0) > 1900 }
+        XCTAssertTrue(back.hasBack)
+        back.back()
+        try await until("A") { back.title == "A" }
+    }
+
+    func testTheOnesSeenLongestAgoSleepFirst() async throws {
+        let t = tabs(engine())
+        t.awake = 2
+        var all: [Page] = []
+        for n in ["A", "B", "C"] {
+            let p = t.open(URL(string: "https://\(site)/page?t=\(n)"))
+            try await until(n) { p.title == n && !p.loading }
+            all.append(p)
+        }
+        XCTAssertEqual(all.map { $0.web != nil }, [false, true, true])
+        t.show(all[0])
+        try await until("A") { all[0].web != nil && !all[0].loading }
+        XCTAssertEqual(all.map { $0.web != nil }, [true, false, true])
+        t.rest(keeping: 1)
+        XCTAssertEqual(all.map { $0.web != nil }, [true, false, false], "memory is short")
+    }
+
+    /// What WebKit saved may be of no use to a later version of it.
+    func testATabWakesWithoutUsefulState() async throws {
+        let t = tabs(engine())
+        let p = t.current
+        p.restore(.init(id: UUID(), url: URL(string: "https://\(site)/page?t=A")!, title: "Old", state: Data("rubbish".utf8)))
+        t.show(p)
+        XCTAssertEqual(p.title, "Old")
+        try await until("A") { p.title == "A" }
+    }
+
+    /// The address that didn't open is what comes back, not the page before it.
+    func testATabThatFailedTriesAgainWhenItWakes() async throws {
+        let t = tabs(engine())
+        t.awake = 1
+        let p = t.current
+        try await opened(p, "/page?t=A")
+        try await tell("__down")
+        p.go("down.test/page?t=B")
+        try await until("the reason") { p.trouble != nil }
+        try await tell("__clear")
+        t.open()
+        XCTAssertNil(p.web)
+        t.show(p)
+        try await until("B") { p.title == "B" && !p.loading }
+        XCTAssertTrue(p.canGoBack)
+    }
+
+    /// Waking an "Order placed" page must not order again.
+    func testAFormIsNotSentTwice() async throws {
+        let e = engine()
+        let t = tabs(e)
+        t.awake = 1
+        let p = t.current
+        func orders() async throws -> Int { try await arrived().filter { $0.method == "POST" }.count }
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].submit()")
+        try await until("the order") { p.title == "Ordered" && !p.loading }
+        t.open()
+        XCTAssertNil(p.web)
+        await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+        t.show(p)
+        try await until("the question") { p.trouble == .sentForm(site) }
+        var n = try await orders()
+        XCTAssertEqual(n, 1)
+        XCTAssertEqual(p.url?.path(), "/order")
+        p.reload() // "Send again"
+        try await until("the page") { p.trouble == nil && p.title == "Ordered" && !p.loading && p.web?.url != nil }
+        n = try await orders()
+        XCTAssertEqual(n, 2)
+        // The page is there now, and Reload would send too.
+        p.reload()
+        try await until("the question again") { p.trouble == .sentForm(site) }
+        n = try await orders()
+        XCTAssertEqual(n, 2)
+    }
+
+    // ---- The file ----
+
+    func testTheFileIsKeptWhenItCannotBeRead() async throws {
+        let e = engine(), f = file()
+        let t = tabs(e, file: f)
+        t.restore()
+        try await opened(t.current, "/page?t=A")
+        t.saveNow()
+        let was = try Data(contentsOf: f)
+        // As on a locked phone.
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.path)
+        let locked = tabs(e, file: f)
+        locked.restore()
+        try await opened(locked.current, "/page?t=New")
+        locked.saveNow()
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.path)
+        XCTAssertEqual(try Data(contentsOf: f), was)
+        locked.restore()
+        XCTAssertEqual(locked.all.map(\.title), ["A", "New"])
+        XCTAssertEqual(locked.current.title, "New", "what's on screen stays there")
+    }
+
+    func testADamagedFileIsPutAside() throws {
+        let f = file()
+        try FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("rubbish".utf8).write(to: f)
+        let t = tabs(engine(), file: f)
+        t.restore()
+        XCTAssertEqual(t.all.count, 1)
+        t.saveNow()
+        XCTAssertEqual(try Data(contentsOf: f.appendingPathExtension("damaged")), Data("rubbish".utf8))
+        XCTAssertNotEqual(try Data(contentsOf: f), Data("rubbish".utf8))
+    }
+
+    func testManyTabsSaveQuickly() throws {
+        let f = file()
+        let t = tabs(engine(), file: f)
+        t.restore()
+        t.awake = 1
+        for n in 0..<200 {
+            let p = t.open()
+            p.restore(.init(id: UUID(), url: URL(string: "https://a.test/\(n)")!, title: "\(n)", state: Data(repeating: 7, count: 30000)))
+        }
+        let began = ContinuousClock.now
+        t.saveNow()
+        let ms = (ContinuousClock.now - began) / .milliseconds(1)
+        print("measured: 200 tabs saved in \(Int(ms)) ms")
+        XCTAssertLessThan(ms, 500)
+    }
+
+    // ---- Opening, closing, stepping ----
+
+    func testClosingAndStepping() {
+        let t = tabs(engine())
+        let ps = ["a", "b", "c"].map { t.open(URL(string: "https://\($0).test")) }
+        XCTAssertEqual(t.all.count, 3, "the blank tab is used first")
+        t.step(1)
+        XCTAssertTrue(t.current === ps[2], "nothing after the last")
+        t.step(-1)
+        XCTAssertTrue(t.current === ps[1])
+        t.show(ps[0])
+        t.close(ps[0])
+        XCTAssertTrue(t.current === ps[1], "back to the one seen before")
+        t.close(ps[2])
+        XCTAssertTrue(t.current === ps[1])
+        t.close(ps[1])
+        XCTAssertEqual(t.all.count, 1)
+        XCTAssertNil(t.current.url)
+        XCTAssertTrue(t.open() === t.current, "one blank tab is enough")
+    }
+
+    func testSwipes() {
+        for (d, by) in [(CGSize(width: -80, height: 10), 1), (CGSize(width: 80, height: -10), -1), (CGSize(width: -30, height: 0), nil), (CGSize(width: -80, height: 60), nil)] as [(CGSize, Int?)] {
+            XCTAssertEqual(Swipe.step(d), by)
+        }
+    }
+
+    // ---- Windows ----
+
+    /// "Continue with…" opens a window that answers the page and closes itself.
+    func testAWindowTalksToThePageThatOpenedIt() async throws {
+        let t = tabs(engine())
+        t.awake = 1
+        let p = t.current
+        try await opened(p, "/page?t=A")
+        try await js(p, "window.got = []; addEventListener('message', (e) => got.push(e.origin + ' ' + e.data)); window.w = open('https://signin.test/page?t=SignIn')")
+        try await until("the window") { t.all.count == 2 && t.current.title == "SignIn" && !t.current.loading }
+        let w = t.current
+        XCTAssertFalse(w === p)
+        XCTAssertNotNil(p.web, "the page it talks to stays awake")
+        XCTAssertEqual(w.url?.host(), "signin.test")
+        XCTAssertTrue(w.hasBack, "back closes it")
+        try await js(w, "opener.postMessage('yes', '*'); close()")
+        try await until("the answer") { try await self.value(p, "got.join()") as? String == "https://signin.test yes" }
+        try await until("it to close") { t.all.count == 1 }
+        XCTAssertTrue(t.current === p)
+    }
+
+    func testBackFromAWindowIsThePageThatOpenedIt() async throws {
+        let t = tabs(engine())
+        let p = t.current
+        try await opened(p, "/page?t=A")
+        let other = t.open(URL(string: "https://\(site)/page?t=Other"))
+        try await until("Other") { other.title == "Other" && !other.loading }
+        t.show(p)
+        try await js(p, "open('https://\(site)/page?t=W')")
+        try await until("W") { t.current.title == "W" && !t.current.loading }
+        XCTAssertEqual(t.all.map(\.title), ["A", "W", "Other"])
+        t.current.back()
+        XCTAssertTrue(t.current === p)
+        XCTAssertEqual(t.all.count, 2)
+    }
+
+    /// Until a window's own page arrives, the one that opened it can write in it.
+    func testAWindowIsNotNamedAfterAPageThatHasNotArrived() async throws {
+        let t = tabs(engine())
+        try await opened(t.current, "/page?t=A")
+        try await js(t.current, "window.w = open('https://bank.test/never'); w.document.body.innerHTML = 'Your bank'")
+        try await until("the window") { t.all.count == 2 }
+        try await until("the request") { try await arrived().contains { $0.host == "bank.test" } }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(Address.name(t.current.url), "about:blank")
+    }
+
+    func testWindowsHaveTheTrackerRulesToo() async throws {
+        let t = tabs(engine())
+        try await opened(t.current, "/page?t=A")
+        try await js(t.current, "open('https://\(site)/page?t=W')")
+        try await until("W") { t.current.title == "W" && !t.current.loading }
+        try await js(t.current, "for (const u of ['google-analytics.com/x', 'other.test/x']) await fetch('https://' + u, { mode: 'no-cors' }).catch(() => {})")
+        let got = try await arrived().map(\.host).filter { $0 != site }
+        XCTAssertEqual(got, ["other.test"])
+    }
+
+    func testAWindowFromATabYouCannotSeeIsRefused() async throws {
+        let t = tabs(engine())
+        let p = t.current
+        try await opened(p, "/page?t=A")
+        t.open()
+        let opened = try await value(p, "open('https://\(site)/page?t=W') === null") as? Bool
+        XCTAssertEqual(opened, true)
+        XCTAssertEqual(t.all.count, 2)
+    }
+
+    func testOnlyAWindowMayCloseItself() async throws {
+        let t = tabs(engine())
+        try await opened(t.current, "/page?t=A")
+        try await js(t.current, "window.close()")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(t.current.title, "A")
+        XCTAssertNotNil(t.current.web)
+    }
+
+    /// A link on another site to a new window isn't you typing the address.
+    func testANewWindowComesFromThePageThatOpenedIt() async throws {
+        let t = tabs(engine())
+        try await opened(t.current, "/cookie", host: "shop.test")
+        try await opened(t.current, "/page?t=A")
+        try await js(t.current, "const a = document.createElement('a'); a.target = '_blank'; a.href = 'https://shop.test/page?t=Shop'; document.body.append(a); a.click()")
+        try await until("the shop") { t.all.count == 2 && t.current.title == "Shop" }
+        let there = try await arrived().last { $0.host == "shop.test" && $0.path == "/page" }
+        XCTAssertEqual(there?.cookie, "")
+        try await opened(t.current, "/page?t=Typed", host: "shop.test")
+        let typed = try await arrived().last { $0.query.contains("Typed") }
+        XCTAssertEqual(typed?.cookie, "strict=1", "typed, it goes along")
+    }
+
+    // ---- The screen ----
+
+    func testTheScreenShowsTheCurrentTab() async throws {
+        let t = tabs(engine())
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let w = UIWindow(windowScene: scene)
+        w.rootViewController = UIHostingController(rootView: Browser(tabs: t))
+        w.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in w.isHidden = true }
+        let one = t.open(URL(string: "https://\(site)/page?t=A"))
+        try await until("A on screen") { one.web?.window === w && one.title == "A" }
+        let two = t.open(URL(string: "https://\(site)/page?t=B"))
+        try await until("B on screen") { two.web?.window === w && two.title == "B" && one.web?.window !== w }
+        t.step(-1)
+        try await until("A again") { one.web?.window === w && two.web?.window !== w }
+        try await js(one, "open('https://\(site)/page?t=W')")
+        try await until("the window on screen") { t.current.title == "W" && t.current.web?.window === w }
+    }
+}
