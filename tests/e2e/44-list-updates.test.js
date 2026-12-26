@@ -66,7 +66,7 @@ test('newer lists are used at once, and next time; settings show their age', asy
   // A minute's grace, so the "before" is before.
   const old = await start(t, config, []);
   assert.equal(await old.loads(), true, 'the lists it came with let this through');
-  assert.match(await old.settings(), /^Ads and trackers are blocked\. The lists are \d+ days? old\.$/);
+  assert.match(await old.settings(), /^Ads and trackers are blocked\. The lists are (from today|\d+ days? old)\.$/);
   await old.morph.close();
 
   const { said, loads, settings, morph } = await start(t, config, [from.flag]);
@@ -88,6 +88,9 @@ test('a bad or older list changes nothing', async (t) => {
     [{ 'easylist.txt': '<html>Sign in to the Wi-Fi</html>', 'easyprivacy.txt': list('EasyPrivacy') }, "not updated: that isn't a filter list"],
     [{ 'easylist.txt': list('EasyList') }, "not updated: couldn't fetch easyprivacy.txt"],
     [{ 'easylist.txt': list('EasyList', 202001010000), 'easyprivacy.txt': list('EasyPrivacy', 202001010000) }, 'not updated: the ones in use are newer'],
+    // One newer, one older: whoever serves them is behind.
+    [{ 'easylist.txt': list('EasyList'), 'easyprivacy.txt': list('EasyPrivacy', 202001010000) }, 'not updated: the ones in use are newer'],
+    [{ 'easylist.txt': list('EasyList') + '! filler\n'.repeat(200_000), 'easyprivacy.txt': list('EasyPrivacy') }, "not updated: couldn't fetch easylist.txt"],
   ]) {
     const config = folder(t);
     const from = await source(t, lists);
@@ -95,6 +98,7 @@ test('a bad or older list changes nothing', async (t) => {
     await said(why);
     assert.equal(await loads(), true);
     assert.equal(existsSync(join(config, 'Lists/latest')), false);
+    assert.equal(existsSync(join(config, 'Lists/looked')), false, 'tried again in an hour');
     await morph.close();
   }
 });

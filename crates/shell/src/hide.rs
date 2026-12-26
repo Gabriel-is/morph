@@ -29,8 +29,11 @@ const NOTE: &str = r#"(text) => {
   };
   for (const m of [wide, tall]) m.addEventListener('change', show);
   show();
-  document.documentElement.style.colorScheme = 'light dark';
-  document.body.append(note);
+  const put = () => {
+    document.documentElement.style.colorScheme = 'light dark';
+    document.body.append(note);
+  };
+  if (document.body) put(); else document.addEventListener('DOMContentLoaded', put);
 }"#;
 
 /// The reply a browser's page is waiting for. A newer page replaces it.

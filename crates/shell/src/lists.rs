@@ -27,6 +27,8 @@ const FIRST_LOOK_MS: i64 = 60 * 1000;
 /// The lists are about 2 MB and 90,000 rules.
 const MOST_BYTES: usize = 30_000_000;
 const FEWEST_RULES: usize = 10_000;
+/// The same two for a test's own little lists.
+const TEST_LIMITS: (usize, usize) = (1_000_000, 1);
 
 /// Where to fetch from; None: this Morph doesn't. (`--test-only-lists-from`)
 static SOURCE: OnceLock<Option<(String, bool)>> = OnceLock::new();
@@ -37,6 +39,15 @@ thread_local! {
     /// The request on its way, to stop it when Morph quits.
     static FETCHING: RefCell<Option<Urlrequest>> = const { RefCell::new(None) };
     static STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn testing() -> bool {
+    matches!(SOURCE.get(), Some(Some((_, true))))
+}
+
+/// The most bytes and the fewest rules a list may have.
+fn limits() -> (usize, usize) {
+    if testing() { TEST_LIMITS } else { (MOST_BYTES, FEWEST_RULES) }
 }
 
 fn folder() -> Option<PathBuf> {
@@ -136,8 +147,9 @@ fn due() -> bool {
     let looked = folder().and_then(|d| std::fs::metadata(d.join("looked")).ok()?.modified().ok());
     // In the future: the clock was wrong. Look now.
     let recent = looked.is_some_and(|t| t.elapsed().is_ok_and(|e| e < EVERY));
+    // A test's lists are fetched however fresh the ones it was built with are.
     let fresh = age(&VERSIONS.lock().unwrap(), today()).is_some_and(|days| days < 4);
-    !recent && !fresh
+    !recent && (!fresh || testing())
 }
 
 wrap_task! {
@@ -175,7 +187,9 @@ wrap_urlrequest_client! {
     impl UrlrequestClient {
         fn on_download_data(&self, request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
             let mut got = self.got.lock().unwrap();
-            if got.0.len() + data_length > MOST_BYTES {
+            if got.0.len() + data_length > limits().0 {
+                // Cancelling calls `on_request_complete` right here.
+                drop(got);
                 if let Some(r) = request {
                     r.cancel();
                 }
@@ -204,7 +218,8 @@ wrap_urlrequest_client! {
             }
             // Seconds of work.
             std::thread::spawn(move || match take(have) {
-                Ok(versions) => log!("morph: ad lists updated: {versions}"),
+                Ok(Some(versions)) => log!("morph: ad lists updated: {versions}"),
+                Ok(None) => log!("morph: the ad lists are already the newest"),
                 Err(e) => log!("morph: ad lists not updated: {e}"),
             });
         }
@@ -223,14 +238,17 @@ fn version(text: &str, fewest: usize) -> Result<String, String> {
     Ok(format!("{title} {number}"))
 }
 
-/// Start using these lists, and keep them for next time.
-fn take(lists: Vec<String>) -> Result<String, String> {
-    let test = matches!(SOURCE.get(), Some(Some((_, true))));
-    let versions = lists.iter().map(|l| version(l, if test { 1 } else { FEWEST_RULES })).collect::<Result<Vec<_>, _>>()?.join(", ");
+/// Start using these lists, and keep them for next time. None: they are the
+/// ones in use.
+fn take(lists: Vec<String>) -> Result<Option<String>, String> {
+    let versions = lists.iter().map(|l| version(l, limits().1)).collect::<Result<Vec<_>, _>>()?.join(", ");
+    let now = VERSIONS.lock().unwrap().clone();
+    if versions != now && !newer(&versions, &now) {
+        return Err(format!("the ones in use are newer than {versions}"));
+    }
     let dir = folder().ok_or("nowhere to keep them")?;
     crate::profile::private(&dir)?;
-    let now = VERSIONS.lock().unwrap().clone();
-    if newer(&versions, &now) {
+    if versions != now {
         let mut set = FilterSet::new(false);
         for text in lists {
             set.add_filter_list(text, ParseOptions::default());
@@ -241,10 +259,7 @@ fn take(lists: Vec<String>) -> Result<String, String> {
         using(&versions);
     }
     write(&dir.join("looked"), b"")?;
-    if newer(&now, &versions) {
-        return Err(format!("the ones in use are newer than {versions}"));
-    }
-    Ok(versions)
+    Ok((versions != now).then_some(versions))
 }
 
 /// All of it or none of it.
