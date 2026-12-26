@@ -119,5 +119,5 @@ D2 comes before anything that imports secrets.
 - **An agent attached to the window** can reach a much more valuable profile. The approval prompt (S1) stays on for every headed window, except for the program that launched it, which gets a temporary profile (decision 1).
 - **`javascript:` bookmarks and `file:` history** from an import run or open local files when clicked. Bookmarklets are kept, because the person made them; restore and history import take only web pages.
 - **Imported cookies could smuggle in year-long IDs.** The cap runs on them first.
-- **A plain-text CSV** outlives the import if the person leaves Chromium's delete box unticked, and in backups either way.
+- **A plain-text CSV** outlives the import if the person leaves Chromium's delete box unticked, and in backups either way. With the box ticked, it's deleted within about 10 seconds of starting Morph; quit sooner than that and it stays (2026-12-26: it was up to 3 minutes).
 - **Tests on a real machine** could touch real data. The harness always sets its own config folder and profile, and the Keychain test refuses to run against the login Keychain.
