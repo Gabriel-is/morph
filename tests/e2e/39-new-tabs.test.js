@@ -26,6 +26,10 @@ async function start(t) {
   for (let i = 0; i < 50 && !(main = await target('hello.html')); i++) await new Promise((r) => setTimeout(r, 100));
   const { sessionId } = await send('Target.attachToTarget', { targetId: main.targetId, flatten: true });
   const run = async (expression) => (await send('Runtime.evaluate', { expression, userGesture: true, returnByValue: true }, sessionId)).result.value;
+  // Until its window is up, a page gets no clicks.
+  const ready = () => run("document.visibilityState === 'visible' && performance.getEntriesByType('paint').length > 0");
+  for (let i = 0; i < 50 && !(await ready()); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(await ready(), 'the first page is on show');
 
   const where = async (path) => {
     const found = await target(path);
