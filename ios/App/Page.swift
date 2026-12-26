@@ -270,10 +270,11 @@ import WebKit
     }
 
     /// Adds a look. Returns why not, if it can't.
-    func add(_ look: Look) async -> String? { await lens(["css": look.css, "changes": look.changes])?["error"] as? String }
+    /// The page itself checks that it's still the site this was meant for.
+    func add(_ look: Look, on site: String) async -> String? { await lens(["site": site, "css": look.css, "changes": look.changes])?["error"] as? String }
 
-    /// Gives the page these changes and no others.
-    func wear(_ calls: [Any]) async { await lens(["again": calls]) }
+    /// Gives the page these changes and no others. Returns why not, if it can't.
+    @discardableResult func wear(_ calls: [Any], on site: String) async -> String? { await lens(["site": site, "again": calls])?["error"] as? String }
 
     /// Holding the Morph button shows the original; letting go brings the morph
     /// back. WebKit runs these in the order they were asked for.
@@ -288,20 +289,45 @@ import WebKit
     /// Only your own tap calls this. `site` is the one that was on the button.
     func keep(on site: String) async throws {
         guard let now = await lens(["state": true]).map(Morphed.init), now.on, now.site == site else { throw Morphs.Failed(why: "The page changed meanwhile. Nothing was kept.") }
+        let old = engine.morphs.kept[site]
         try engine.morphs.keep(site: site, calls: now.calls)
         engine.loadMorphs()
         lookAgain()
+        for p in others { p.morphChanged(on: site, from: old?.calls, to: now.calls) }
     }
 
     func forget(on site: String) async throws {
+        let old = engine.morphs.kept[site]
         try engine.morphs.forget(site)
         engine.loadMorphs()
-        if Address.host(shown) == site { await lens(["remove": true]) }
+        await lens(["site": site, "remove": true])
         lookAgain()
+        for p in others { p.morphChanged(on: site, from: old?.calls, to: []) }
     }
 
+    /// Another tab kept or stopped a morph. Where the old one still is, it goes;
+    /// something you're only trying out stays.
+    private func morphChanged(on site: String, from old: [Any]?, to new: [Any]) {
+        guard let old else { return }
+        if let w = worn, w.site == site, w.has(old) { worn = nil }
+        if morph.site == site, morph.on || morph.again, morph.has(old) { Task { await wear(new, on: site) } }
+    }
+    private var others: [Page] { tabs?.all.filter { $0 !== self } ?? [] }
+
     private func rememberMorph() {
-        worn = morph.on && !(engine.morphs.kept[morph.site].map { morph.has($0.calls) } ?? false) ? morph : nil
+        if peeking { (morph.on, morph.again) = (true, false) } // a hold ends here
+        let kept = engine.morphs.kept[morph.site].map { morph.has($0.calls) } ?? false
+        worn = (morph.on || morph.again) && !kept ? morph : nil
+    }
+
+    /// Put back what you were trying out, the way you left it.
+    private func wearAgain() {
+        guard let w = worn else { return }
+        worn = nil
+        Task {
+            guard await wear(w.calls, on: w.site) == nil, w.again else { return }
+            await lens(["site": w.site, "remove": true, "shelve": true])
+        }
     }
 }
 
@@ -323,8 +349,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         if waiting == nil { url = shown }
         (counted, waking) = (waking, false)
         (morph, peeking) = (Morphed(), false)
-        if let w = worn, w.site == Address.host(shown) { Task { _ = await wear(w.calls) } }
-        worn = nil
+        wearAgain()
         lookAgain()
         (trouble, resend, covered) = (nil, .no, false)
         (questioned, declined) = (nil, nil)
@@ -384,8 +409,8 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         leaving = nil
         if let tabs, tabs.current !== self { sleep(); if web == nil { return } }
         // Nothing is on screen now, and an empty page's address isn't this one's.
-        if shown != nil { state = saved?.state }
-        rememberMorph()
+        if shown != nil { state = saved?.state; rememberMorph() }
+        (morph, peeking) = (Morphed(), false)
         shown = nil
         arrivals += 1
         let now = ContinuousClock.now

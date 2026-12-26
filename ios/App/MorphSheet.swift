@@ -21,7 +21,7 @@ struct MorphSheet: View {
                 if m.on || m.again {
                     Section {
                         Toggle("Show the original", isOn: Binding { !page.morph.on } set: { page.showOriginal($0) })
-                        Button("Undo all changes", systemImage: "arrow.uturn.backward") { Task { await page.wear([]) } }
+                        Button("Undo all changes", systemImage: "arrow.uturn.backward") { Task { problem = await page.wear([], on: site) } }
                     }
                 }
                 if m.on, !(kept.map { m.has($0.calls) } ?? false), let k = try? Morphs.check(site: site, calls: m.calls) {
@@ -44,7 +44,8 @@ struct MorphSheet: View {
         return Button {
             Task {
                 // Tapping one that's on takes just that one off.
-                if on { await page.wear(page.morph.calls.filter { !look.isOn(.init(["calls": [$0]])) }) } else { problem = await page.add(look) }
+                let site = page.morph.site
+                if on { problem = await page.wear(page.morph.calls.filter { !look.isOn(.init(["calls": [$0]])) }, on: site) } else { problem = await page.add(look, on: site) }
             }
         } label: {
             Label(look.id, systemImage: look.icon).frame(maxWidth: .infinity, minHeight: 52)

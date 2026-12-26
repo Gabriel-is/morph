@@ -37,7 +37,20 @@ pub fn answer(ask: &str) -> Value {
                 };
                 lens.save(dir).map(|()| json!(true)).map_err(|e| format!("{e:#}"))
             }
-            "forget" => Ok(json!(Kept::forget(Path::new(text("dir")?), text("site")?))),
+            "forget" => {
+                let (dir, site) = (Path::new(text("dir")?), text("site")?);
+                let find = || Kept::load_all(dir).0.into_iter().find(|k| k.site == site);
+                // Nor is it what you stopped.
+                let themes = find().map(|k| json!(k.calls.iter().filter(|c| c["theme"].is_string()).collect::<Vec<_>>()));
+                let gone = Kept::forget(dir, site);
+                if !gone && find().is_some() {
+                    return Err("The file couldn't be changed, so nothing was.".into());
+                }
+                if let Some(Ok(themes)) = themes.map(|t| Kept::new(site, &t)) {
+                    themes.save(dir).map_err(|e| format!("{e:#}"))?;
+                }
+                Ok(json!(gone))
+            }
             // Bookmarks and history in a file from another browser.
             "import" => import::read(Path::new(text("file")?)),
             other => Err(format!("can't do {other:?}")),
@@ -111,6 +124,15 @@ mod tests {
         assert_eq!(ask(json!({ "do": "load", "dir": dir }))["ok"]["kept"][0]["calls"], json!([css("red")]));
         ask(json!({ "do": "save", "dir": dir, "site": "a.test", "calls": [css("blue")] }));
         assert_eq!(Kept::load_all(&dir).0[0].calls, [json!({ "theme": "sweater" }), css("blue")]);
+        // Stopping leaves it too, and says so when it can't.
+        assert_eq!(ask(json!({ "do": "forget", "dir": dir, "site": "a.test" })), json!({ "ok": true }));
+        assert_eq!(Kept::load_all(&dir).0[0].calls, [json!({ "theme": "sweater" })]);
+        ask(json!({ "do": "save", "dir": dir, "site": "a.test", "calls": [css("blue")] }));
+        let forgotten = dir.join("lenses/a.test.json.forgotten");
+        std::fs::remove_file(&forgotten).unwrap();
+        std::fs::create_dir_all(forgotten.join("in the way")).unwrap();
+        assert!(ask(json!({ "do": "forget", "dir": dir, "site": "a.test" }))["error"].is_string());
+        assert_eq!(Kept::load_all(&dir).0[0].calls.len(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

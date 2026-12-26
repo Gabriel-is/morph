@@ -25,6 +25,9 @@
     says.wake?.();
   };
 
+  // Meant for one site, and this page took its place meanwhile.
+  if (payload.site != null && payload.site !== location.host) return { error: 'The page changed meanwhile.' };
+
   // Asked of the page, not remembered: Back can bring a remixed page back.
   if (payload.active) return state.active;
   // What made this page look like this, for keeping it.
