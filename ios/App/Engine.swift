@@ -23,6 +23,7 @@ import WebKit
         morphs = Morphs(home.appending(path: "Morph"))
         library = Library(bookmarks: home.appending(path: "Morph/bookmarks.json"), past: home.appending(path: "History"))
         content.add(Listener(), contentWorld: Morphs.world, name: "morph")
+        content.add(Arrival(), contentWorld: .defaultClient, name: Arrival.name)
         load()
     }
 
@@ -35,6 +36,7 @@ import WebKit
     func loadMorphs() {
         morphs.load()
         content.removeAllUserScripts()
+        content.addUserScript(Arrival.script)
         for js in [Listener.script, morphs.script] where !js.isEmpty {
             content.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Morphs.world))
         }
@@ -105,4 +107,15 @@ import WebKit
 private final class Listener: NSObject, WKScriptMessageHandler {
     static let script = "(globalThis.__morphSays ??= { n: 0 }).wake = () => webkit.messageHandlers.morph.postMessage(0)"
     func userContentController(_: WKUserContentController, didReceive m: WKScriptMessage) { (m.webView?.navigationDelegate as? Page)?.lookAgain() }
+}
+
+/// Every page says its own address before any of its scripts run, from a script
+/// world it can't reach. WebKit's `url` and Back list can both already be at
+/// another page that never came.
+private final class Arrival: NSObject, WKScriptMessageHandler {
+    static let name = "arrival"
+    static let script = WKUserScript(source: "webkit.messageHandlers.\(name).postMessage(location.href)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+    func userContentController(_: WKUserContentController, didReceive m: WKScriptMessage) {
+        if let s = m.body as? String, let u = URL(string: s) { (m.webView?.navigationDelegate as? Page)?.arrived(at: u) }
+    }
 }

@@ -368,6 +368,93 @@ import XCTest
         }
     }
 
+    /// After Back to another site was refused, stopped or is still going, WebKit
+    /// has that site as the current page. The page on screen loads itself again.
+    func testAReloadCannotTakeTheNameOfThePageBefore() async throws {
+        let ways = ["location.reload()", "location.href = location.href", "button"]
+        for form in [true, false] {
+            for (i, way) in ways.enumerated() {
+                let e = engine()
+                let t = tabs(e)
+                t.awake = 1
+                let p = t.current
+                let bank = "bank.morph.test"
+                p.go("https://\(bank)/\(form ? "form" : "once")")
+                try await until("the bank") { p.title == (form ? "Form" : "Once") && !p.loading }
+                if form {
+                    try await js(p, "document.forms[0].submit()")
+                    try await until("the order") { p.title == "/order" && !p.loading }
+                }
+                try await opened(p, "/page?t=Evil")
+                try await Task.sleep(for: .seconds(1))
+                t.open()
+                XCTAssertNil(p.web)
+                await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+                t.show(p)
+                try await until("it to be back") { p.web != nil && p.title == "Evil" && !p.loading }
+                p.back()
+                if form {
+                    try await until("the question") { p.trouble == .sentForm(bank) }
+                    try await Task.sleep(for: .milliseconds(200))
+                    p.back()
+                } else {
+                    try await until("it to ask") { try await arrived().filter { $0.host == bank }.count == 2 }
+                    // The last way: while the bank is still on its way.
+                    if i < 2 { p.stop() }
+                }
+                func times() async throws -> Int { try await arrived().filter { $0.query == "?t=Evil" }.count }
+                let was = try await times()
+                if way == "button", form { p.reload() } else { try await js(p, way == "button" ? ways[0] : way) }
+                try await until("it to load again") { try await times() > was }
+                try await until("it to be there") { p.title == "Evil" && !p.loading }
+                try await Task.sleep(for: .milliseconds(200))
+                let real = try await p.web!.callAsyncJavaScript("return location.hostname", arguments: [:], in: nil, contentWorld: .defaultClient) as? String
+                XCTAssertEqual(real, site)
+                XCTAssertEqual(p.url?.host(), site, "form \(form), \(way)")
+                XCTAssertEqual(p.saved?.url.host(), site)
+                p.stop()
+                XCTAssertEqual(p.url?.host(), site)
+                try await tell("__clear")
+            }
+        }
+    }
+
+    /// A redirect that never gets anywhere leaves you where you were.
+    func testBackFromARedirectThatFails() async throws {
+        let p = page(engine())
+        try await opened(p, "/page?t=A")
+        try await js(p, "location = '/__redirect?to=/never'")
+        try await until("the redirect") { try await arrived().contains { $0.path == "/never" } }
+        XCTAssertEqual(p.saved?.url.query(), "t=A")
+        XCTAssertEqual(p.url?.query(), "t=A")
+    }
+
+    func testAWindowMayCloseItselfAfterItsOpenerIsGone() async throws {
+        let t = tabs(engine())
+        let p = t.current
+        try await opened(p, "/form")
+        try await js(p, "window.w = open('/page?t=W')")
+        try await until("the window") { t.all.count == 2 && t.current.title == "W" && !t.current.loading }
+        t.close(p)
+        try await js(t.current, "setTimeout(() => window.close())")
+        try await until("it to close") { t.current.url == nil }
+    }
+
+    /// A form sent while another site was still on its way.
+    func testAFormSentInsteadOfASlowPageKeepsTheTabAwake() async throws {
+        let t = tabs(engine())
+        t.awake = 1
+        let p = t.current
+        try await opened(p, "/form")
+        try await js(p, "location = 'https://slow.test/never'")
+        try await until("the slow one") { try await arrived().contains { $0.host == "slow.test" } }
+        try await js(p, "document.forms[0].action = '/never'; document.forms[0].submit()")
+        try await until("the form") { try await arrived().contains { $0.method == "POST" } }
+        try await Task.sleep(for: .milliseconds(200))
+        t.open()
+        XCTAssertNotNil(p.web)
+    }
+
     /// Ordinary links that open a tab can't talk to it, so they don't keep each
     /// other awake.
     func testLinksThatOpenTabsDoNotKeepThemAllAwake() async throws {
