@@ -1,0 +1,13 @@
+[package]
+name = "morph-sync"
+description = "What your devices share, and how edits made apart come together"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+automerge = "0.13"
+morph-lens = { path = "../lens" }
+serde_json = "1.0.157"
