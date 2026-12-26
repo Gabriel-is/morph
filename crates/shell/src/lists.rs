@@ -1,4 +1,4 @@
-//! Keeps the ad and tracker lists fresh (docs/design/adblock.md, bite 4).
+//! Keeps the ad and tracker lists fresh (docs/design/adblock.md, bite 2).
 //!
 //! The app comes with EasyList and EasyPrivacy as they were when it was built.
 //! A Morph with a window on a kept profile looks for newer ones every four

@@ -20,10 +20,14 @@ const NOTE: &str = r#"(text) => {
   const note = document.createElement('div');
   note.id = 'morph-lists';
   note.textContent = text;
-  note.style = 'position: fixed; inset: auto auto 0 0; width: 218px; padding: 16px 24px; font: 12px/1.5 system-ui; color: light-dark(#5f6368, #9aa0a6); pointer-events: none';
+  note.style = 'position: fixed; bottom: 0; box-sizing: border-box; padding: 16px 24px; font: 12px/1.5 system-ui; color: light-dark(#5f6368, #9aa0a6); pointer-events: none';
   const wide = matchMedia('(min-width: 981px)'); // narrower, the menu isn't there
-  const show = () => { note.hidden = !wide.matches; };
-  wide.addEventListener('change', show);
+  const tall = matchMedia('(min-height: 820px)'); // shorter, the menu reaches down here
+  const show = () => {
+    note.hidden = !wide.matches;
+    Object.assign(note.style, tall.matches ? { left: 0, right: 'auto', width: '266px' } : { left: 'auto', right: 0, width: '170px' });
+  };
+  for (const m of [wide, tall]) m.addEventListener('change', show);
   show();
   document.documentElement.style.colorScheme = 'light dark';
   document.body.append(note);
