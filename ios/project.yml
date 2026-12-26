@@ -18,7 +18,15 @@ targets:
       - path: App/Rules
         type: folder
         buildPhase: resources
-    settings: { PRODUCT_BUNDLE_IDENTIFIER: ai.my2b.morph }
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: ai.my2b.morph
+      # Morph's Rust code (crates/phone), built by build.sh.
+      SWIFT_OBJC_BRIDGING_HEADER: App/Rust.h
+      OTHER_LDFLAGS: -lmorph_phone
+      "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../target/aarch64-apple-ios-sim/release
+      "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../target/aarch64-apple-ios/release
+      # The library is built for Apple silicon only.
+      "ARCHS[sdk=iphonesimulator*]": arm64
     info:
       path: App/Info.plist
       properties:

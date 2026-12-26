@@ -15,7 +15,7 @@ phone="$(node -e '
   if (d) console.log(d.hardwareProperties.udid);
 ' "$phones")"
 [ -n "$phone" ] || { echo "ios: no iPhone found. Plug it in, unlock it and trust this Mac." >&2; exit 1; }
-./build.sh
+./build.sh phone
 mkdir -p build
 xcodebuild build -project Morph.xcodeproj -scheme Morph -configuration Release -destination "id=$phone" -derivedDataPath build \
   -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" >build/install.log 2>&1 || { grep -E "error:" build/install.log || tail -30 build/install.log; exit 1; }

@@ -11,17 +11,12 @@ import XCTest
         return t
     }
 
-    func file() -> URL {
-        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        return dir.appending(path: "tabs")
-    }
+    func file() -> URL { folder().appending(path: "tabs") }
 
     func opened(_ p: Page, _ path: String, host: String = site) async throws {
         p.go("https://\(host)\(path)")
         try await until(path) { p.url?.absoluteString.hasSuffix(path) == true && !p.loading && p.web != nil && !p.title.isEmpty }
     }
-    func value(_ p: Page, _ s: String) async throws -> Any? { try await p.web!.callAsyncJavaScript("return \(s)", arguments: [:], in: nil, contentWorld: .page) }
 
     // ---- Sleeping ----
 

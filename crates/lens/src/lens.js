@@ -30,6 +30,12 @@
   // What made this page look like this, for keeping it.
   if (payload.calls) return { site: /^https?:$/.test(location.protocol) ? location.host : '', calls: state.calls };
 
+  // All of it at once, for the iPhone app.
+  if (payload.state) {
+    const { total = null, matched = null } = globalThis.__morphSays?.last ?? {};
+    return { site: /^https?:$/.test(location.protocol) ? location.host : '', on: state.active, again: !!state.shelved, calls: state.active ? state.calls : state.shelved ?? [], total, matched };
+  }
+
   const undoTo = (mark) => {
     let lost = 0;
     while (state.undo.length > mark) {
@@ -197,11 +203,11 @@
     return on.length > 2000 ? null : on;
   }
 
-  if (payload.remove) {
+  const takeOff = (shelve) => {
     const had = state.active;
     // "Show original" can be taken back, unless a change belonged to a ref.
     const calls = state.calls;
-    state.shelved = payload.shelve && had && !calls.some((c) => c.changes?.some((o) => o.ref)) ? calls : null;
+    state.shelved = shelve && had && !calls.some((c) => c.changes?.some((o) => o.ref)) ? calls : null;
     state.fromFile &&= !!state.shelved; // what comes next is another lens
     state.active = false;
     state.kept?.stop();
@@ -215,7 +221,8 @@
     state.flood = false;
     report();
     return { had, lost: undoTo(0) };
-  }
+  };
+  if (payload.remove) return takeOff(payload.shelve);
 
   // A theme that ships inside Morph (THEMES in lib.rs). The payload only names
   // it: Morph put the code in this script world, where the page can't reach.
@@ -603,11 +610,14 @@
     }
     return;
   }
-  // The person wants it back after "Show original".
+  // The person wants it back after "Show original". Or, with calls given, wants
+  // the page to have these and nothing else.
   if (payload.again) {
-    const calls = state.shelved;
+    const given = Array.isArray(payload.again);
+    const calls = given ? payload.again : state.shelved;
+    if (given) takeOff(false);
     state.shelved = null;
-    if (calls && !state.active) keep(calls);
+    if (calls?.length && !state.active) keep(calls);
     return;
   }
 

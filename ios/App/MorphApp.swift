@@ -14,6 +14,6 @@ import SwiftUI
                     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in tabs.rest(keeping: 1) }
             }
         }
-        .onChange(of: phase, initial: true) { _, p in if p == .active { tabs.restore() } else { tabs.saveNow() } }
+        .onChange(of: phase, initial: true) { _, p in if p == .active { if !Self.testing { Engine.shared.loadMorphs(); tabs.restore() } } else { tabs.saveNow() } }
     }
 }

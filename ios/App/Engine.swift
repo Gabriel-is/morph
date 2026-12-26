@@ -11,13 +11,26 @@ import WebKit
 
     let content = WKUserContentController()
     let store: WKWebsiteDataStore
+    let morphs: Morphs
     private(set) var timings: [(list: String, compiled: Bool, ms: Int)] = []
     private(set) var missing: [String] = []
     private let rules: URL?
     private var starting: Task<Void, Never>?
 
-    init(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil), store: WKWebsiteDataStore = .default()) {
+    init(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil), store: WKWebsiteDataStore = .default(), home: URL = .applicationSupportDirectory.appending(path: "Morph")) {
         (self.rules, self.store) = (rules, store)
+        morphs = Morphs(home)
+        content.add(Listener(), contentWorld: Morphs.world, name: "morph")
+        loadMorphs()
+    }
+
+    /// The kept morphs go on as a page starts, before anything is drawn.
+    func loadMorphs() {
+        morphs.load()
+        content.removeAllUserScripts()
+        for js in [Listener.script, morphs.script] where !js.isEmpty {
+            content.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Morphs.world))
+        }
     }
 
     /// Loads the lists once; everyone who asks waits for the same work. False
@@ -78,4 +91,11 @@ import WebKit
         #endif
         return w
     }
+}
+
+/// Hears from lens.js, in a script world pages can't reach, that a page began
+/// or stopped being remixed.
+private final class Listener: NSObject, WKScriptMessageHandler {
+    static let script = "(globalThis.__morphSays ??= { n: 0 }).wake = () => webkit.messageHandlers.morph.postMessage(0)"
+    func userContentController(_: WKUserContentController, didReceive m: WKScriptMessage) { (m.webView?.navigationDelegate as? Page)?.lookAgain() }
 }
