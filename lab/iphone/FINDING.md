@@ -4,9 +4,9 @@
 
 **Verdict: adopt.** The parts that make Morph Morph carry over: page morphs run from the Mac's script and file format unchanged, and tracker blocking is as strong as on the Mac, stronger in one place. What stays behind is everything built on Chromium's automation (agents driving pages) and anything that needs Apple's approval as a browser.
 
-**Tried on a real iPhone** (2026-12-26): it installs, opens, and signs in to a Google account with a password. Signing in with a passkey doesn't work.
+**Tried on a real iPhone** (2026-12-26): it installs, opens, and signs in to a Google account with a password. Signing in with a passkey doesn't work. The ready-made morphs work on a big public site. An article there showed a notice about ads not showing; `docs/design/iphone.md` covers those.
 
-**Not checked:** other real websites, "Continue with Google" on another site, memory and battery use, and how the app looks and feels. Everything else here is from automated tests against local pages.
+**Not checked:** more real websites, "Continue with Google" on another site, memory and battery use, and how the app looks and feels. Everything else here is from automated tests against local pages.
 
 ## What carries over
 
