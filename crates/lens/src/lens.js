@@ -219,7 +219,8 @@
 
   // A theme that ships inside Morph (THEMES in lib.rs). The payload only names
   // it: Morph put the code in this script world, where the page can't reach.
-  const wear = (name) => { state.theme ??= globalThis.__morphThemes[name](state); };
+  // It takes itself off if it fails later on, and can then be put on again.
+  const wear = (name) => { if (!state.theme?.on) state.theme = globalThis.__morphThemes[name](state); };
 
   const fail = (m) => { throw new Error(`lens: ${m}`); };
   const describe = (o) => `${o.do} ${o.ref ?? o.selector}${o.contains ? ` containing ${JSON.stringify(o.contains)}` : ''}`;
@@ -611,7 +612,7 @@
   }
 
   if (payload.theme) {
-    if (state.theme) return { already: true };
+    if (state.theme?.on) return { already: true };
     try {
       guard();
       wear(payload.theme);
@@ -621,7 +622,7 @@
     }
     state.active = true;
     state.shelved = null;
-    state.calls.push({ theme: payload.theme });
+    if (!state.calls.some((c) => c.theme === payload.theme)) state.calls.push({ theme: payload.theme });
     state.fromFile &&= state.calls.length > 1;
     report();
     return { already: false };
@@ -666,7 +667,7 @@
       const is = contrast(el);
       if (is !== null && is < 3 && (was === null || is < was - 0.5)) faint.push({ text: n.data.trim().replace(/\s+/g, ' ').slice(0, 60), contrast: Math.round(is * 10) / 10 });
     } });
-    return { rules, changed, themed: !!state.theme, active: state.active, unmatched: unmatched.slice(0, 20), faint: faint.length, faintest: faint.sort((a, b) => a.contrast - b.contrast).slice(0, 8) };
+    return { rules, changed, themed: !!state.theme?.on, active: state.active, unmatched: unmatched.slice(0, 20), faint: faint.length, faintest: faint.sort((a, b) => a.contrast - b.contrast).slice(0, 8) };
   } catch (e) {
     undoTo(mark); // all or nothing
     if (state.sheets.includes(sheet)) {

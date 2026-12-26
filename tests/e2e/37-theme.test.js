@@ -276,6 +276,55 @@ test('it follows the pointer, the focus and what is ticked, and lets go again', 
   assert.equal(await dressed(page), 0);
 });
 
+test('long menus and lists are followed too', async (t) => {
+  const s = await serve(t, { '/': `<!doctype html><title>Page</title><style>
+      #menu { width: 200px; height: 40px } #menu ul { display: none; background: rgb(17, 17, 17); margin: 0 } #menu:hover ul { display: block } #menu a { color: rgb(238, 238, 238) }
+      #tick:checked + label { background: rgb(0, 60, 200); color: rgb(255, 255, 255) }
+    </style><div id="menu">Menu<ul>${'<li><a href="#">Link</a></li>'.repeat(230)}</ul></div>
+    <main style="position: absolute; left: 400px; top: 0"><input type="checkbox" id="tick"><label id="ticked">On</label>${'<i>x</i>'.repeat(300)}</main>` });
+  const { mcp, page } = await open(t, { url: s.url('/'), extraArgs: ['--themes'] });
+  await page.mouse.move(300, 500);
+  await mcp.tool('apply_theme', { theme: 'sweater' });
+  await until(async () => await dressed(page) > 300, 'dressed');
+  const look = (sel) => page.evaluate((q) => { const c = getComputedStyle(document.querySelector(q)); return [c.color, c.backgroundColor].join(); }, sel);
+  const light = (c) => c.match(/\d+/g).slice(0, 3).reduce((n, v) => n + +v, 0) / 3;
+  await page.mouse.move(20, 10);
+  await until(async () => light((await look('#menu li:last-child a')).split(/,(?=rgb)/)[0]) - light((await look('#menu ul')).split(/,(?=rgb)/)[1]) > 80, 'light links on the dark menu, down to the last');
+  assert.ok(light((await look('#menu ul')).split(/,(?=rgb)/)[1]) < 90, 'a dark menu stays dark');
+  await page.mouse.move(300, 500);
+  const before = await look('#ticked');
+  await page.evaluate(() => document.getElementById('tick').click());
+  await until(async () => await look('#ticked') !== before, 'ticked');
+  await page.evaluate(() => document.getElementById('tick').click());
+  await until(async () => await look('#ticked') === before, 'and unticked');
+});
+
+test('text being edited gets no marks, and a page that answers ours is left in peace', async (t) => {
+  const s = await serve(t, { '/': `<!doctype html><title>Page</title>
+    <div id="editor" contenteditable><p>My <b>words</b></p></div><div id="later"><p>Not yet</p></div><div id="box"><p>Redrawn</p></div>
+    <script>
+      window.seen = []; window.redrawn = 0;
+      new MutationObserver((l) => seen.push(...l.map((r) => r.attributeName))).observe(document.getElementById('editor').firstChild, { attributes: true, subtree: true });
+      const box = document.getElementById('box');
+      new MutationObserver((l) => { if (l.some((r) => r.type === 'attributes')) { redrawn++; box.innerHTML = '<p>Redrawn</p>'; } }).observe(box, { attributes: true, subtree: true });
+    </script>` });
+  const { mcp, page } = await open(t, { url: s.url('/'), extraArgs: ['--themes'] });
+  await mcp.tool('apply_theme', { theme: 'sweater' });
+  await until(async () => await dressed(page) > 1, 'dressed');
+  await page.click('#editor');
+  await page.keyboard.type('new ');
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.doesNotMatch(await page.evaluate(() => document.getElementById('editor').innerHTML), /morph/);
+  assert.deepEqual(await page.evaluate(() => seen), [], 'not even for a moment');
+  const n = await page.evaluate(() => redrawn);
+  await new Promise((r) => setTimeout(r, 2000));
+  const more = (await page.evaluate(() => redrawn)) - n;
+  assert.ok(more < 30, `${more} redraws in two seconds`);
+  await until(() => page.evaluate(() => /morph/.test(document.getElementById('later').innerHTML)), 'ordinary text is dressed');
+  await page.evaluate(() => { document.getElementById('later').contentEditable = 'true'; });
+  await until(() => page.evaluate(() => !/morph/.test(document.getElementById('later').innerHTML)), 'until it can be edited');
+});
+
 test('the same fields are private as for snapshots', async (t) => {
   const names = JSON.parse(readFileSync(new URL('../fixtures/field-names.json', import.meta.url), 'utf8'));
   const s = await serve(t, { '/': `<!doctype html><title>Page</title>${[...names.secret, ...names.plain].map((n) => `<input name="${n}">`).join('')}` });

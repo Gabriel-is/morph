@@ -146,6 +146,9 @@
   const SKIP = 'script, style, link, meta, title, head, noscript, template, br, wbr, source, track, param, option, optgroup, svg *, math *, iframe, object, embed';
   const BUTTON = 'button, [role="button" i], input[type="submit" i], input[type="button" i], input[type="reset" i], a, summary';
   const FIELD = 'input:not([type="submit" i], [type="button" i], [type="reset" i], [type="checkbox" i], [type="radio" i], [type="range" i], [type="color" i], [type="file" i], [type="image" i], [type="hidden" i]), textarea, select';
+  // What's inside an area being edited may be saved by the site as it stands,
+  // marks and all, so it gets none. The area itself is dressed like a field.
+  const editing = (el) => el.isContentEditable === true && el.parentElement?.isContentEditable === true;
   const surfaces = new WeakMap(); // element -> { was, now }: the colour behind its content
   const flatParent = (n) => n.assignedSlot ?? n.parentElement ?? (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
   const canvasColor = () => (matchMedia('(prefers-color-scheme: dark)').matches && /dark/.test(getComputedStyle(document.documentElement).colorScheme) ? [18, 18, 18] : [255, 255, 255]);
@@ -218,7 +221,7 @@
     if (gradient && bg[3] < 0.5) { const c = /(?:rgba?|color|oklch|oklab|lab|lch)\([^()]*\)/.exec(image); if (c) bg = rgba(c[0]); }
     if (root && bg[3] < 0.5 && rgba(getComputedStyle(document.body ?? el).backgroundColor)[3] < 0.5) bg = [...canvasColor(), 1];
     const picture = image !== 'none' && !gradient;
-    const button = el.matches(BUTTON), field = el.matches(FIELD);
+    const button = el.matches(BUTTON), field = el.matches(FIELD) || el.isContentEditable === true;
     const textClip = s.webkitBackgroundClip === 'text' || s.backgroundClip === 'text';
     const media = el.matches('img, video, picture, canvas, svg');
     let box;
@@ -233,7 +236,10 @@
       const isButton = button && r.height >= 18 && r.height <= 90 && r.width <= 520 && (tag !== 'a' || s.display !== 'inline');
       const tile = picture || field ? 'none' : isButton ? 'btn' : root || body ? 'chunky' : r.height < 14 || r.width < 14 ? 'none' : edge ? 'rib'
         : r.width > innerWidth * 0.95 || (ratio(to, outer.now) > 1.6 && r.height > 60) ? 'chunky' : 'fine';
-      to = carry(to, tile, lum(siteColor(el, s.color)) > lum(was));
+      // A text colour that can't be read here isn't what's written here: a dark
+      // menu whose links are light often leaves its own text black.
+      const text = siteColor(el, s.color);
+      to = carry(to, tile, ratio(text, was) < 2 ? lum(was) < 0.18 : lum(text) > lum(was));
       here = { was, now: to, tile };
       surfaces.set(el, here);
       marks.push(token('s', to.join(), `background-color: ${css(to)} !important; --mw: ${css(to)}`));
@@ -296,10 +302,10 @@
   // The site's look also depends on where the pointer and the focus are, and
   // on what's ticked, which changes nothing in the page itself. Read what that
   // touches again, both when it starts and when it ends: the biggest part
-  // around it that's still small, and just the elements outside that.
-  const again = (path) => { // innermost first
+  // around it that's no more than `most`, and just the elements outside that.
+  const again = (path, most) => { // innermost first
     let part = null;
-    for (const el of path) if (el.getElementsByTagName('*').length <= 200) part = el; else alone.add(el);
+    for (const el of path) if (el.getElementsByTagName('*').length <= most) part = el; else alone.add(el);
     if (part) stale.add(part);
     if (path.length) queue();
   };
@@ -309,10 +315,13 @@
     if (e.type === 'mouseout' && e.relatedTarget) return; // a mouseover follows
     const now_ = e.type === 'mouseout' ? [] : pathOf(e), left = under.filter((el) => !now_.includes(el)), came = now_.filter((el) => !under.includes(el));
     under = now_;
-    again(left);
-    again(came);
+    // Only what the pointer has just left or come to, so a big part, such as a
+    // long menu, is read once and not at every move inside it.
+    again(left, 3000);
+    again(came, 3000);
   };
-  const touched = (e) => again(pathOf(e));
+  // A ticked box can change things well away from it; a press or focus rarely does.
+  const touched = (e) => again(pathOf(e), e.type === 'change' ? 3000 : 400);
   const EVENTS = [['load', (e) => loaded(e)], ['mouseover', hover], ['mouseout', hover], ...['pointerdown', 'pointerup', 'focusin', 'focusout', 'change'].map((t) => [t, touched])];
   const listen = (root, on) => { for (const [type, f] of EVENTS) root[on ? 'addEventListener' : 'removeEventListener'](type, f, { capture: true, passive: true }); };
   const enter = (root, out) => {
@@ -331,7 +340,9 @@
   // `few`: hold fades still on these elements alone. The sheet for that
   // (`still`) styles the whole page anew, too slow for each hover.
   const batch = (all_, few) => {
-    const els = all_.filter((el) => !el.matches(SKIP));
+    const skipped = new Set(all_.filter((el) => el.matches(SKIP) || editing(el)));
+    const els = all_.filter((el) => !skipped.has(el));
+    for (const el of skipped) put(el, null); // it may have become editable since
     // The marks change what's read, so they go first.
     for (const el of els) { inked.delete(el); if (few) el.setAttribute(MARK, 'still'); else if (el.hasAttribute(MARK)) el.removeAttribute(MARK); }
     inking = [];
@@ -356,10 +367,12 @@
     const ours = root === document ? state.sheets : [fixed, dyed];
     root.adoptedStyleSheets = [...[...root.adoptedStyleSheets].filter((s) => s !== still && !ours.includes(s)), still, ...ours];
   };
+  let answered = 0;
   const run = () => {
     queued = false;
     if (stopped) return;
     const began = now();
+    answered = began - restUntil < 100 ? answered + 1 : 0;
     for (const n of gone) if (!n.isConnected) strip(n);
     gone = new Set();
     // A page or component that sets its own adopted sheets drops ours.
@@ -379,20 +392,22 @@
       }
     } catch (e) { stop(); throw e; } // half a theme is worse than none
     watch.takeRecords(); // our own changes aren't news
-    restUntil = first ? 0 : now() + Math.min(1000, 5 * (now() - began));
+    // A page that changes something each time we do would keep both busy forever.
+    restUntil = first ? 0 : now() + (answered > 20 && !todo.length ? 500 : Math.min(1000, 5 * (now() - began)));
     if (todo.length) queue(); else first = false;
   };
   const BUDGET = 40;
-  let first = true;
+  let first = true, turn = 0;
   const queue = () => {
     if (queued || stopped) return;
     queued = true;
-    const go = () => { if (queued) run(); };
+    const mine = ++turn; // one of the two below comes too late: it mustn't start the next run
+    const go = () => { if (queued && mine === turn) run(); };
     const rest = Math.max(0, restUntil - now());
     if (rest > 8) setTimeout(() => requestAnimationFrame(go), rest); else requestAnimationFrame(go);
     setTimeout(go, rest + 250); // for windows that aren't drawn
   };
-  const OBSERVE = { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-theme', 'aria-expanded', 'aria-selected', 'type', 'autocomplete', 'name', 'id'] };
+  const OBSERVE = { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-theme', 'aria-expanded', 'aria-selected', 'contenteditable', 'type', 'autocomplete', 'name', 'id'] };
   const watch = new MutationObserver((records) => {
     for (const r of records) { if (r.type === 'attributes') stale.add(r.target); else { for (const n of r.addedNodes) if (n.nodeType === 1) stale.add(n); for (const n of r.removedNodes) if (n.nodeType === 1) { gone.add(n); if (n.matches('link, style')) all = true; } } }
     if (stale.size || gone.size || all || !document.adoptedStyleSheets.includes(dyed)) queue();
@@ -437,5 +452,5 @@
     document.addEventListener('transitionend', settle, true);
     if (document.documentElement) { collect(document.documentElement, todo); run(); }
   } catch (e) { stop(); throw e; } // half a theme is worse than none
-  return { stop };
+  return { stop, get on() { return !stopped; } };
 }
