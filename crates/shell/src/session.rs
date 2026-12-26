@@ -47,6 +47,8 @@ struct Session {
     seen: Option<Vec<String>>,
     /// When a restore began, until it has worked.
     since: Option<Instant>,
+    /// The person is quitting: what's saved stays as it is.
+    held: bool,
 }
 
 thread_local! {
@@ -71,7 +73,7 @@ pub fn start(first: &Browser) {
     let crashed = marker.exists();
     let owed = read(&file);
     SESSION.with(|s| {
-        *s.borrow_mut() = Some(Session { file, marker, owed, loading: HashMap::new(), saved: None, seen: None, since: None });
+        *s.borrow_mut() = Some(Session { file, marker, owed, loading: HashMap::new(), saved: None, seen: None, since: None, held: false });
     });
     // First, so a saved page that's also asked for now opens only once.
     placed(first.identifier(), &config.url);
@@ -175,7 +177,7 @@ fn tick() {
         if s.since.is_some_and(|t| t.elapsed() > if loaded { SETTLED } else { LONG_ENOUGH }) {
             s.worked();
         }
-        if s.seen.as_ref() == Some(&list) && s.saved.as_ref() != Some(&list) && !open.is_empty() {
+        if s.seen.as_ref() == Some(&list) && s.saved.as_ref() != Some(&list) && !s.held && !open.is_empty() {
             s.save(&list);
         }
         s.seen = Some(list);
@@ -195,12 +197,36 @@ pub fn finish() {
     let open: Vec<_> = crate::app::normal_browsers().iter().map(at).collect();
     if let Some(mut s) = SESSION.with(|s| s.borrow_mut().take()) {
         // With only a private window left, the last list still stands.
-        if !open.is_empty() {
+        if !open.is_empty() && !s.held {
             let list = s.list(&open);
             s.save(&list);
         }
         s.worked();
     }
+}
+
+/// The person is quitting: save the tabs as they are now, and not again while
+/// the windows close one by one. UI thread.
+pub fn hold() {
+    let open: Vec<_> = crate::app::normal_browsers().iter().map(at).collect();
+    SESSION.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            if !open.is_empty() {
+                let list = s.list(&open);
+                s.save(&list);
+            }
+            s.held = true;
+        }
+    });
+}
+
+/// They stayed after all. UI thread.
+pub fn resume() {
+    SESSION.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            s.held = false;
+        }
+    });
 }
 
 /// Morph quit normally, maybe because the last tab was closed. UI thread.
@@ -321,6 +347,7 @@ mod tests {
             saved: None,
             seen: None,
             since: None,
+            held: false,
         };
         let mut open = vec![(1, "about:blank".to_string(), true), (2, "https://new.test/".into(), false), (3, "chrome://settings".into(), false)];
         let all = strings(&["https://slow.test/", "https://new.test/", "https://not-yet.test/"]);

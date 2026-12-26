@@ -26,6 +26,7 @@ mod marks;
 mod picker;
 mod platform;
 mod profile;
+mod quit;
 mod runtime;
 mod session;
 mod surface;
@@ -260,7 +261,7 @@ fn main() {
         deadline: config.shutdown_deadline,
         stall: config.stall_shutdown,
     });
-    app::install_signal_shutdown();
+    app::install_signal_shutdown(config.quit_signal);
     if let Some(fd) = config.lifeline_fd {
         app::watch_lifeline(fd);
     }

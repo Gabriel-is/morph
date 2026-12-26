@@ -203,6 +203,10 @@ wrap_client! {
             crate::picker::handler()
         }
 
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(crate::quit::LeaveHandler::new())
+        }
+
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(self.load_handler.clone())
         }
@@ -396,6 +400,16 @@ fn left(id: i32) {
     }
 }
 
+wrap_task! {
+    struct QuitRequested;
+
+    impl Task {
+        fn execute(&self) {
+            crate::quit::requested();
+        }
+    }
+}
+
 const REAP_MS: i64 = 1000;
 
 wrap_task! {
@@ -416,6 +430,8 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
+            // Whoever was leaving has left: that's one call after the other.
+            LEAVING.set(0);
             for b in browsers().iter().filter(|b| b.is_valid() == 0) {
                 log!("morph: a tab closed without saying so");
                 left(b.identifier());
@@ -467,6 +483,8 @@ pub fn close_all_browsers() {
     CLOSING.store(true, std::sync::atomic::Ordering::Relaxed);
     let open = browsers();
     crate::session::finish();
+    // "Leave site?" may already be on show.
+    crate::quit::answer_all(true);
     if open.is_empty() {
         quit_message_loop();
     }
@@ -508,7 +526,12 @@ pub fn set_shutdown_policy(policy: ShutdownPolicy) {
     let _ = POLICY.set(policy);
 }
 
-/// Start an orderly shutdown (signal, lifeline EOF, idle timeout, Cmd-Q): close
+/// `begin_shutdown` has run: nothing gets to ask any more.
+pub fn shutting_down() -> bool {
+    SHUTTING_DOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Start an orderly shutdown (signal, lifeline EOF, idle timeout): close
 /// the browsers and arm the deadline. Safe from any thread; only the first
 /// call does anything.
 pub fn begin_shutdown(reason: &str) {
@@ -537,7 +560,8 @@ pub fn begin_shutdown(reason: &str) {
 
 /// Turn termination signals into an orderly CEF shutdown, so `main` gets to
 /// clean up. A second signal exits immediately; the deadline covers hangs.
-pub fn install_signal_shutdown() {
+/// `quit_on_usr2` (`--test-only-quit-signal`): SIGUSR2 stands in for Cmd-Q.
+pub fn install_signal_shutdown(quit_on_usr2: bool) {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     // Chromium installs its own handlers during initialize, which exit the
     // process without returning from the run loop. signal-hook would chain to
@@ -548,9 +572,16 @@ pub fn install_signal_shutdown() {
     }
     let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
         .expect("install signal handlers");
+    if quit_on_usr2 {
+        signals.add_signal(signal_hook::consts::SIGUSR2).expect("install the test signal");
+    }
     std::thread::spawn(move || {
         let mut seen = 0;
         for sig in signals.forever() {
+            if sig == signal_hook::consts::SIGUSR2 {
+                post_task(ThreadId::UI, Some(&mut QuitRequested::new()));
+                continue;
+            }
             seen += 1;
             if seen > 1 {
                 log!("morph: second signal {sig}, exiting now");

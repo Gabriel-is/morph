@@ -58,6 +58,8 @@ pub struct Config {
     pub no_keychain_prompt: bool,
     /// Test hook (`--test-only-pick-file`): see picker.rs.
     pub test_pick_file: Option<String>,
+    /// Test hook (`--test-only-quit-signal`): SIGUSR2 is Cmd-Q.
+    pub quit_signal: bool,
     /// Test hook (`--test-only-background`): a window that never takes the
     /// focus or a Dock icon, so tests don't interrupt whoever uses this Mac.
     pub background: bool,
@@ -200,7 +202,8 @@ impl Config {
         }
         let test_pick_file = switch(cmd, "test-only-pick-file");
         let background = switch(cmd, "test-only-background").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        let quit_signal = switch(cmd, "test-only-quit-signal").is_some();
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, background, quit_signal, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 
