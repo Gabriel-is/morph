@@ -3,8 +3,8 @@
 // that opened it (same process) with it: a sign-in popup froze both.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createConnection } from 'node:net';
 import { launchMorph, serveFixtures } from '../lib/harness.js';
+import { client, within } from '../lib/client.js';
 
 const TITLE = 'Morph Fixture: Hello';
 
@@ -15,12 +15,6 @@ async function open(t, opts = {}) {
   t.after(() => morph.close());
   return { site, morph };
 }
-
-const within = (what, promise, ms = 10000) => {
-  let timer;
-  const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error(`${what}: nothing after ${ms} ms`)), ms); });
-  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
-};
 
 async function playwright(t) {
   const { site, morph } = await open(t, { loopback: true });
@@ -67,36 +61,6 @@ test('Playwright: context.newPage still works', async (t) => {
   assert.equal(page.url(), site.url('second.html'));
   await within('closing it', page.close());
 });
-
-/** A raw CDP client on Morph's socket that remembers every event. */
-async function client(t, morph) {
-  const c = createConnection(morph.socketPath);
-  t.after(() => c.destroy());
-  const events = [];
-  const waiting = new Map();
-  let buf = '';
-  let id = 0;
-  let ready;
-  const authed = new Promise((r) => (ready = r));
-  c.on('data', (d) => {
-    buf += d;
-    for (let nl; (nl = buf.indexOf('\n')) >= 0; buf = buf.slice(nl + 1)) {
-      const m = JSON.parse(buf.slice(0, nl));
-      if (m['morph.auth']) ready();
-      else if ('id' in m) waiting.get(m.id)?.(m);
-      else events.push(m);
-    }
-  });
-  await new Promise((r) => c.once('connect', r));
-  c.write(`${JSON.stringify({ 'morph.auth': morph.token })}\n`);
-  await within('auth', authed);
-  const send = (method, params = {}, sessionId) => within(method, new Promise((r) => {
-    waiting.set(++id, r);
-    c.write(`${JSON.stringify({ id, method, params, sessionId })}\n`);
-  }));
-  const attached = () => events.filter((e) => e.method === 'Target.attachedToTarget' && e.params.targetInfo.type === 'page').map((e) => e.params);
-  return { send, events, attached, end: () => c.destroy() };
-}
 
 const until = async (what, ok) => {
   for (let i = 0; i < 100; i++) {
