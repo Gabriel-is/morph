@@ -46,6 +46,7 @@ fn main() -> anyhow::Result<()> {
     };
     let path = build_bundle(&output, "morph", info)?;
     app::describe(&path.join("Contents/Info.plist"))?;
+    app::reasons(&path.join("Contents"))?;
     keychain::rename(&path.join("Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"))?;
     // Before signing: the signature covers Resources.
     blocking(&path.join("Contents/Resources"))?;

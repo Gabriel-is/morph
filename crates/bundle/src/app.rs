@@ -13,6 +13,37 @@ use std::path::Path;
 /// Read, and cleared, by the shell (crates/shell/src/profile.rs).
 const MARK: &str = "MORPH_OPENED_AS_APP";
 
+/// What macOS shows under "Morph would like to ...", its one question for the
+/// whole app. Which site it is, the window asks first, by name, each time a
+/// new site wants something.
+const REASONS: [(&str, &str); 6] = [
+    ("NSCameraUsageDescription", "Sites you allow can then use the camera, for things like video calls. Morph asks you about each site first."),
+    ("NSMicrophoneUsageDescription", "Sites you allow can then use the microphone, for things like calls and voice typing. Morph asks you about each site first."),
+    ("NSLocationUsageDescription", "Sites you allow can then see where you are, for things like maps. Morph asks you about each site first."),
+    ("NSBluetoothAlwaysUsageDescription", "Sites you allow can then connect to a Bluetooth device you pick. Morph asks you about each site first."),
+    ("NSLocalNetworkUsageDescription", "Morph can then open pages from devices on your network, like a router or a printer."),
+    ("NSWebBrowserPublicKeyCredentialUsageDescription", "You can then sign in to sites with passkeys saved on this Mac."),
+];
+
+/// Give the app, and the helper apps inside it, those reasons.
+pub fn reasons(contents: &Path) -> anyhow::Result<()> {
+    let mut plists = vec![contents.join("Info.plist")];
+    for entry in std::fs::read_dir(contents.join("Frameworks"))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "app") {
+            plists.push(path.join("Contents/Info.plist"));
+        }
+    }
+    for path in plists {
+        let mut plist: Dictionary = plist::from_file(&path)?;
+        for (key, why) in REASONS {
+            plist.insert(key.into(), why.into());
+        }
+        plist::to_file_xml(&path, &plist)?;
+    }
+    Ok(())
+}
+
 pub fn describe(info: &Path) -> anyhow::Result<()> {
     let mut plist: Dictionary = plist::from_file(info)?;
     add(&mut plist)?;
