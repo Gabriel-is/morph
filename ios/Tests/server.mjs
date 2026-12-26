@@ -23,7 +23,9 @@ rmSync(dir, { recursive: true, force: true });
 
 const note = (req, ws) => {
   const u = new URL(req.url, 'http://x');
-  requests.push({ host: (req.headers.host ?? '').split(':')[0], path: u.pathname, query: u.search, ws, method: req.method, cookie: req.headers.cookie ?? '' });
+  requests.push({ host: (req.headers.host ?? '').split(':')[0], path: u.pathname, query: u.search, ws, method: req.method, cookie: req.headers.cookie ?? '', body: '' });
+  const r = requests.at(-1);
+  req.on('data', (d) => (r.body += d));
   return u;
 };
 const site = https(tls, (req, res) => {
@@ -38,6 +40,11 @@ const site = https(tls, (req, res) => {
   if (u.pathname === '/cookie') return res.writeHead(200, { 'content-type': TYPES['.html'], 'set-cookie': 'strict=1; SameSite=Strict; Secure; Path=/' }).end('<!doctype html><title>Cookie</title>');
   // Answers once, and then never again.
   if (u.pathname === '/once') return requests.filter((r) => r.path === '/once').length > 1 ? undefined : html('<!doctype html><title>Once</title>');
+  // Steps of a checkout that all have the same address.
+  if (u.pathname === '/step') return void req.on('end', () => html(`<!doctype html><title>${requests.findLast((r) => r.path === '/step' && r.method === req.method).body || 'start'}</title><form method="post" action="/step"><input name="n"></form>`));
+  // Says it's coming, and takes its time.
+  if (u.pathname === '/drip') { res.writeHead(200, { 'content-type': TYPES['.html'] }); res.flushHeaders(); return void setTimeout(() => res.end(`<!doctype html><title>Drip</title>${' '.repeat(4096)}`), 300); }
+  if (u.pathname === '/empty') return res.writeHead(204).end();
   if (u.pathname === '/never') return; // no answer at all
   const file = join(FIXTURES, normalize(u.pathname));
   if (!file.startsWith(FIXTURES + sep) || !existsSync(file) || !extname(file)) return res.writeHead(404).end();
