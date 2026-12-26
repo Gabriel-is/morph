@@ -109,6 +109,6 @@ private final class Arrival: NSObject, WKScriptMessageHandler {
     static let name = "arrival"
     static let script = WKUserScript(source: "webkit.messageHandlers.\(name).postMessage(location.href)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
     func userContentController(_: WKUserContentController, didReceive m: WKScriptMessage) {
-        if let s = m.body as? String, let u = URL(string: s) { (m.webView?.navigationDelegate as? Page)?.arrived(at: u) }
+        (m.webView?.navigationDelegate as? Page)?.arrived(at: Address.said(m.body))
     }
 }
