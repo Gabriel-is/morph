@@ -387,6 +387,40 @@ import XCTest
         }
     }
 
+    /// iOS really ends the page of a form's answer, as it does for memory.
+    func testAnOrderKeepsItsAddressWhenItsPageEnds() async throws {
+        let p = page(engine())
+        func orders() async throws -> Int { try await arrived().filter { $0.path == "/order" }.count }
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].submit()")
+        try await until("the order") { p.title == "/order" && !p.loading }
+        let pid = try XCTUnwrap(p.web!.value(forKey: "_webProcessIdentifier") as? pid_t)
+        XCTAssertGreaterThan(pid, 1)
+        XCTAssertEqual(kill(pid, SIGKILL), 0)
+        try await until("the question") { p.trouble == .sentForm(site) }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(p.url?.path(), "/order")
+        XCTAssertEqual(p.saved?.url.path(), "/order")
+        XCTAssertTrue(p.canSleep)
+        var n = try await orders()
+        XCTAssertEqual(n, 1)
+        p.reload()
+        try await until("the order again") { p.title == "/order" && p.trouble == nil && !p.loading }
+        n = try await orders()
+        XCTAssertEqual(n, 2)
+        p.back()
+        try await until("the form") { p.title == "Form" && !p.loading }
+    }
+
+    /// A form that's sent on to a server that isn't there doesn't keep the tab awake.
+    func testAFormSentOnToNowhereIsOver() async throws {
+        let p = page(engine())
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].action = '/__resend?to=' + encodeURIComponent('https://nowhere.test/'); document.forms[0].submit()")
+        try await until("the error") { p.trouble != nil && !p.loading }
+        XCTAssertTrue(p.canSleep)
+    }
+
     /// The page under an error can't change what "Try again" opens.
     func testTryAgainOpensTheAddressThatFailed() async throws {
         let p = page(engine())
