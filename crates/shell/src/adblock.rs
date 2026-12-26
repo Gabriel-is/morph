@@ -199,7 +199,7 @@ wrap_request_handler! {
             if let (Some(f), Some(r)) = (frame, request) {
                 let url = CefString::from(&r.url()).to_string();
                 if crate::applinks::elsewhere(&url) {
-                    crate::applinks::offer(browser.as_deref(), &url, user_gesture != 0, f.is_main() != 0);
+                    crate::applinks::offer(browser.as_deref(), f, &url, user_gesture != 0);
                     // The request is cancelled below, not here: that way
                     // agents are told the navigation ended.
                     return 0;

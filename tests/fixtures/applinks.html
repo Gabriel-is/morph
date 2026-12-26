@@ -5,8 +5,10 @@
 <a id="app" href="morphtest://join/1">Open in the app</a>
 <a id="tab" href="morphtest://join/2" target="_blank">Open in the app, new tab</a>
 <a id="share" href="smb://server/share">Files</a>
+<button id="many">Email us</button>
 <input id="note">
 <script>
+  document.querySelector('#many').onclick = () => { let n = 0; const next = () => { location.href = `mailto:a${n}@example.com`; if (++n < 5) setTimeout(next, 300); }; next(); };
   // What a "join the meeting" page does, with no click.
   if (location.search === '?auto') setTimeout(() => { location.href = 'morphtest://auto'; }, 300);
   if (location.search === '?frame') document.body.append(Object.assign(document.createElement('iframe'), { src: 'morphtest://hidden' }));

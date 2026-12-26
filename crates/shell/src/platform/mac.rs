@@ -306,7 +306,19 @@ pub fn ask_allow(label: &str, timeout: std::time::Duration) -> Option<bool> {
 /// the browser (pages and agents keep running while the person decides).
 /// No window means no answer. Otherwise it's app-modal, which stops the UI
 /// thread until answered (fine before anything runs, as for S1).
+///
+/// On a sheet, Return doesn't press `yes`: a page can bring one up while the
+/// person is typing.
 pub fn ask(message: &str, info: &str, yes: &str, no: &str, sheet: bool, timeout: std::time::Duration) -> Option<bool> {
+    ask_on(sheet.then_some(0), message, info, yes, no, timeout)
+}
+
+/// `ask` with a sheet on this browser's own window.
+pub fn ask_over(browser: i32, message: &str, info: &str, yes: &str, no: &str, timeout: std::time::Duration) -> Option<bool> {
+    ask_on(Some(browser), message, info, yes, no, timeout)
+}
+
+fn ask_on(sheet: Option<i32>, message: &str, info: &str, yes: &str, no: &str, timeout: std::time::Duration) -> Option<bool> {
     let (tx, rx) = std::sync::mpsc::channel();
     let text = [message, info, yes, no].map(str::to_string);
     let mut task = ask::AskTask::new(text, sheet, std::sync::Arc::new(std::sync::Mutex::new(Some(tx))));
@@ -317,13 +329,20 @@ pub fn ask(message: &str, info: &str, yes: &str, no: &str, sheet: bool, timeout:
 mod ask {
 use cef::*;
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSApp;
+use objc2_app_kit::{NSApp, NSView, NSWindow};
+
+fn window_of(browser: i32) -> Option<objc2::rc::Retained<NSWindow>> {
+    let host = crate::app::browsers().iter().find(|b| b.identifier() == browser)?.host()?;
+    // SAFETY: as in show_mark.
+    unsafe { host.window_handle().cast::<NSView>().as_ref() }?.window()
+}
 
 wrap_task! {
     pub struct AskTask {
         // Message, informative text, yes button, no button.
         text: [String; 4],
-        sheet: bool,
+        // The browser to attach to, or 0 for the front window.
+        sheet: Option<i32>,
         reply: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>>>,
     }
 
@@ -336,11 +355,13 @@ wrap_task! {
             let alert = NSAlert::new(mtm);
             alert.setMessageText(&NSString::from_str(message));
             alert.setInformativeText(&NSString::from_str(info));
-            alert.addButtonWithTitle(&NSString::from_str(yes));
-            alert.addButtonWithTitle(&NSString::from_str(no));
-            if self.sheet {
+            let yes = alert.addButtonWithTitle(&NSString::from_str(yes));
+            let no = alert.addButtonWithTitle(&NSString::from_str(no));
+            if let Some(browser) = self.sheet {
+                yes.setKeyEquivalent(&NSString::from_str(""));
+                no.setKeyEquivalent(&NSString::from_str("\u{1b}")); // Escape
                 let app = NSApp(mtm);
-                let Some(window) = app.keyWindow().or_else(|| app.mainWindow()).or_else(|| app.windows().firstObject()) else {
+                let Some(window) = window_of(browser).or_else(|| app.keyWindow()).or_else(|| app.mainWindow()).or_else(|| app.windows().firstObject()) else {
                     return; // no window: the reply is dropped, so no answer
                 };
                 let reply = self.reply.clone();

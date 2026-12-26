@@ -20,6 +20,10 @@ pub fn ask_allow(_label: &str, _timeout: std::time::Duration) -> Option<bool> {
     None
 }
 
+pub fn ask_over(_browser: i32, _message: &str, _info: &str, _yes: &str, _no: &str, _timeout: std::time::Duration) -> Option<bool> {
+    None
+}
+
 /// Not yet: no app is found, so nothing is opened.
 pub fn app_for(_url: &str) -> Option<String> {
     None
