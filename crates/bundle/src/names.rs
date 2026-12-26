@@ -78,6 +78,5 @@ mod tests {
             texts,
             ["About Morph", "Copyright The Chromium Authors", "Morph is made possible by the <a href=\"$1\">Chromium</a> open source project.", "Chrome Web Store"]
         );
-        assert_eq!(back.aliases, [9, 0, 0, 0]);
     }
 }

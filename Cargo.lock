@@ -1012,6 +1012,7 @@ dependencies = [
  "adblock",
  "anyhow",
  "cef",
+ "flate2",
  "plist",
  "semver",
  "serde",
