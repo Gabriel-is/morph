@@ -18,6 +18,8 @@ import WebKit
 
     init(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil), store: WKWebsiteDataStore = .default()) {
         (self.rules, self.store) = (rules, store)
+        content.add(Arrival(), contentWorld: .defaultClient, name: Arrival.name)
+        content.addUserScript(Arrival.script)
     }
 
     /// Loads the lists once; everyone who asks waits for the same work. False
@@ -77,5 +79,16 @@ import WebKit
             w.isInspectable = true
         #endif
         return w
+    }
+}
+
+/// Every page says its own address before any of its scripts run, from a script
+/// world it can't reach. WebKit's `url` and Back list can both already be at
+/// another page that never came.
+private final class Arrival: NSObject, WKScriptMessageHandler {
+    static let name = "arrival"
+    static let script = WKUserScript(source: "webkit.messageHandlers.\(name).postMessage(location.href)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+    func userContentController(_: WKUserContentController, didReceive m: WKScriptMessage) {
+        if let s = m.body as? String, let u = URL(string: s) { (m.webView?.navigationDelegate as? Page)?.arrived(at: u) }
     }
 }

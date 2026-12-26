@@ -23,6 +23,8 @@ import WebKit
     @ObservationIgnored private(set) weak var opener: Page?
     /// The two can talk. Most links that open a window don't allow it.
     @ObservationIgnored private(set) var talks = false
+    /// Opened by a page, so it may close itself, even after that page is gone.
+    @ObservationIgnored private var isWindow = false
     @ObservationIgnored private let engine: Engine
     @ObservationIgnored private var watching: [NSKeyValueObservation] = []
     @ObservationIgnored private var stopped: ContinuousClock.Instant?
@@ -37,9 +39,10 @@ import WebKit
     @ObservationIgnored private var waiting: UUID?
     /// What WebKit needs to bring the page back.
     @ObservationIgnored private var state: Data?
-    /// Where the page on screen is on its way to, and whether with a form.
-    private struct Leaving { var to: URL?, sending: Bool, load: WKNavigation? = nil }
+    /// The page on screen is on its way elsewhere, maybe with a form.
+    private struct Leaving { var sending: Bool, load: WKNavigation? = nil }
     @ObservationIgnored private var leaving: Leaving?
+    @ObservationIgnored private weak var started: WKNavigation?
     /// The page in the Back list it's on its way to. WebKit may try a copy
     /// first, give up on that and start over, so this outlives a cancelled load.
     @ObservationIgnored private var step: (item: WKBackForwardListItem?, to: URL?)?
@@ -142,8 +145,8 @@ import WebKit
     }
 
     private func moved(to u: URL) {
-        // The way to a page isn't the page.
-        if let leaving, leaving.to == u { return }
+        // While the page is on its way elsewhere, this may be where to.
+        if leaving != nil { return ask() }
         guard let s = shown, u.scheme == s.scheme, u.host() == s.host(), u.port == s.port else { return }
         shown = u
         if waiting == nil, trouble == nil { url = u }
@@ -194,7 +197,7 @@ import WebKit
         (web, shown, asked, opener) = (nil, nil, nil, nil)
         (loading, progress, bar, trouble) = (false, 1, Shrink(), nil)
         (resend, covered, questioned, declined) = (.no, false, nil, nil)
-        (leaving, step, form, talks) = (nil, nil, nil, false)
+        (leaving, step, form, talks, isWindow) = (nil, nil, nil, false, false)
     }
 
     func wake() {
@@ -206,7 +209,7 @@ import WebKit
     /// Until something arrives, the page that opened it decides what's in it.
     func become(windowOf p: Page, _ c: WKWebViewConfiguration) -> WKWebView {
         let w = engine.webView(c)
-        (opener, talks) = (p, true)
+        (opener, talks, isWindow) = (p, true, true)
         shown = URL(string: "about:blank")
         url = shown
         attach(w)
@@ -240,29 +243,44 @@ import WebKit
 
 extension Page: WKNavigationDelegate, WKUIDelegate {
     func webView(_: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {
+        started = n
         if leaving?.load == nil { leaving?.load = n }
     }
 
     func webView(_ w: WKWebView, didCommit _: WKNavigation!) {
-        // `w.url` can be where you asked to go while an older page still
-        // arrives. The Back list has the one that did.
+        // Only a first guess: see `arrived`.
         (shown, leaving, step) = (w.backForwardList.currentItem?.url ?? w.url, nil, nil)
         if waiting == nil { url = shown }
         (trouble, resend, covered) = (nil, .no, false)
         (questioned, declined) = (nil, nil)
         bar = Shrink()
         tabs?.save()
-        guard talks else { return }
-        w.evaluateJavaScript("opener !== null", in: nil, in: .defaultClient) { [weak self] r in
-            guard let self, case .success(let v) = r, v as? Bool == false else { return }
-            talks = false
-            tabs?.rest()
+        // A page that comes back whole doesn't start again, so ask it.
+        ask()
+    }
+
+    private func ask() {
+        web?.evaluateJavaScript("[location.href, opener !== null]", in: nil, in: .defaultClient) { [weak self] r in
+            guard let self, case .success(let v) = r, let v = v as? [Any], v.count == 2 else { return }
+            if let s = v[0] as? String, let u = URL(string: s) { arrived(at: u) }
+            if talks, v[1] as? Bool == false { talks = false; tabs?.rest() }
         }
+    }
+
+    /// The page on screen says where it is. What WebKit says can be where you
+    /// asked to go: a page could wait for that and sit under your bank's name.
+    func arrived(at u: URL) {
+        guard u != shown else { return }
+        // An address you asked for since stays in the bar.
+        if waiting == nil, url == shown { url = u }
+        shown = u
+        tabs?.save()
     }
 
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
         covered = false
-        if leaving?.load == nil || leaving?.load === n { leaving = nil }
+        // Another load that gives up says nothing about this one.
+        if leaving?.load === n || (leaving?.load == nil && started !== n) { leaving = nil }
         // Going back, WebKit may look for a copy first, give up on that, and
         // only then want to send.
         if case .yes = resend, (e as NSError).code == NSURLErrorCancelled {} else { resend = .no }
@@ -311,7 +329,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         if a.navigationType == .backForward { step = (w.backForwardList.currentItem, u) }
         // Moving within the page isn't leaving it.
         let sending = a.request.httpMethod?.uppercased() == "POST"
-        if sending || u?.fragment() == nil || Self.whole(u) != Self.whole(shown) { leaving = Leaving(to: u, sending: sending) }
+        if sending || u?.fragment() == nil || Self.whole(u) != Self.whole(shown) { leaving = Leaving(sending: sending) }
         return .allow
     }
     private static func whole(_ u: URL?) -> Substring? { u?.absoluteString.prefix { $0 != "#" } }
@@ -323,7 +341,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     }
 
     /// Only a window may close itself.
-    func webViewDidClose(_: WKWebView) { if opener != nil { tabs?.close(self) } }
+    func webViewDidClose(_: WKWebView) { if isWindow { tabs?.close(self) } }
 }
 
 /// When the bar is small: after scrolling down a little, until scrolling up.

@@ -157,6 +157,7 @@ Passwords come from Apple's own filling, as `sync.md` proposes. Whether that wor
    - The tabs screen is a plain list. Pictures of pages would have to be kept somewhere, signed-in ones included.
    - Back at the start of a window closes it and returns to the page that opened it. A page and a window that can talk to it are awake or asleep together, since they only can while both are awake. Most links that open a tab don't allow talking, so those sleep on their own.
    - A page that answered a form asks before it's loaded again, so waking "Order placed" can't order twice. "No" leaves the page you were on, and the next Back goes past the form. A tab that's sending a form doesn't go to sleep.
+   - The address in the bar comes from the page itself, through a script world it can't reach. WebKit's own address and Back list can both already be at a page that never came, and a page could wait for that to sit under another site's name.
    - The tabs file can hold forms you sent, because WebKit keeps them for Back. It's encrypted while the phone is locked and never goes into a backup.
    - Known gaps: a tap that opens an ad window still opens it (the lists' pop-up rules don't convert), and a tab playing sound sleeps like any other.
 3. **I3, morphs:** the Morph sheet, the mark, hold for the original, keep and forget, the Rust checks. **First useful point:** as good as the lab app, and built to last.
