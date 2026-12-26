@@ -106,6 +106,28 @@ test('the question names who started it, not whose page is showing', async (t) =
   await stayed();
 });
 
+test('with two tabs of a site, the question is on the one that was Cmd-clicked', async (t) => {
+  const { site, page, said, count, times } = await start(t, [...WINDOW, '--test-only-app-link=open']);
+  const popped = page.waitForEvent('popup');
+  await page.evaluate((u) => { window.open(u); }, site.url('applinks.html?second'));
+  const second = await popped;
+  await second.click('#app', { modifiers: ['ControlOrMeta'] });
+  await said('opening a morphtest: link');
+  await said(`at ${site.url('applinks.html?second')}`);
+  for (let i = 0; i < 50 && (await count()) > 2; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(await count(), 2);
+  // The same for a web address that leads to the app.
+  await second.click('#led', { modifiers: ['ControlOrMeta'] });
+  await times(`at ${site.url('applinks.html?second')}`, 2);
+  for (let i = 0; i < 50 && (await count()) > 2; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(await count(), 2);
+  // Two at once leave no empty tab behind either.
+  await Promise.all([0, 1].map(() => second.click('#app', { modifiers: ['ControlOrMeta'] })));
+  for (let i = 0; i < 50 && (await count()) !== 2; i++) await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.equal(await count(), 2);
+});
+
 test('a link no app opens does nothing, and off-screen none of them do', async (t) => {
   for (const [args, says] of [[WINDOW, 'no app on this computer opens morphtest: links'], [[], 'a morphtest: link is for another app; nothing opened (no window)']]) {
     const { page, said, stayed } = await start(t, args);

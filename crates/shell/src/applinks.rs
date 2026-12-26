@@ -46,6 +46,8 @@ static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
 thread_local! {
     /// The last link on its way to `offer`: browser, address, clicked. UI thread only.
     static GOING: RefCell<Option<(i32, String, bool)>> = const { RefCell::new(None) };
+    /// The last links to open in another tab: the tab each was in, its address.
+    static OPENING: RefCell<Vec<(i32, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn configure(test: Option<bool>) {
@@ -100,6 +102,17 @@ fn decide(url: &str, from: From, before: Before) -> Next {
     }
 }
 
+/// A link in `browser` opens in another tab. UI thread.
+pub fn opening(browser: &Browser, url: &str) {
+    OPENING.with(|o| {
+        let mut o = o.borrow_mut();
+        if o.len() == 20 {
+            o.remove(0);
+        }
+        o.push((browser.identifier(), url.to_string()));
+    });
+}
+
 /// A page is going to `url`, which isn't Chromium's. `offer` comes next. UI thread.
 pub fn going(browser: Option<&Browser>, url: &str, clicked: bool) {
     if let Some(b) = browser {
@@ -137,15 +150,27 @@ fn offered(browser: &Browser, frame: &Frame, url: &str, initiator: &str) {
     let main_frame = frame.is_main() != 0;
     let (mut page, mut over) = (page_of(browser), browser.identifier());
     // A tab opened only for this link has nothing in it: close it, and ask on
-    // the page that opened it. A Cmd-clicked one doesn't say which that is, so
-    // take one from the same site.
-    if main_frame && page.is_empty() && (browser.is_popup() != 0 || !site(initiator).is_empty()) {
-        let others: Vec<Browser> = crate::app::browsers().into_iter().filter(|b| b.identifier() != over).collect();
-        let opener = others.iter().find(|b| b.identifier() == host.opener_identifier());
-        if let Some(opener) = opener.or_else(|| others.iter().find(|b| site(&page_of(b)) == site(initiator))) {
-            (page, over) = (page_of(opener), opener.identifier());
+    // the page that opened it.
+    if main_frame && page.is_empty() {
+        let tabs = crate::app::browsers();
+        let tab = |id: i32| tabs.iter().find(|b| b.identifier() == id && id != over);
+        let same_site = |b: &&Browser| !site(initiator).is_empty() && site(&page_of(b)) == site(initiator);
+        // Only popups know their opener. A Cmd-clicked link may have been a web
+        // address that led here, so then it's the last one clicked on that site.
+        let clicked_in = || {
+            OPENING.with(|o| {
+                let o = o.borrow();
+                let last = |hit: &dyn Fn(&(i32, String)) -> bool| o.iter().rev().find(|e| hit(e)).and_then(|(b, _)| tab(*b));
+                last(&|(_, u)| u == url).or_else(|| last(&|(b, _)| tab(*b).is_some_and(|b| same_site(&b))))
+            })
+        };
+        let from = tab(host.opener_identifier()).or_else(clicked_in).or_else(|| tabs.iter().find(|b| b.identifier() != over && same_site(b)));
+        if let Some(from) = from {
+            (page, over) = (page_of(from), from.identifier());
         }
-        post_task(ThreadId::UI, Some(&mut CloseTask::new(host.clone())));
+        if from.is_some() || browser.is_popup() != 0 {
+            post_task(ThreadId::UI, Some(&mut CloseTask::new(host.clone())));
+        }
     }
     if host.is_window_rendering_disabled() != 0 {
         log!("morph: a {kind}: link is for another app; nothing opened (no window)");
@@ -184,7 +209,7 @@ fn offered(browser: &Browser, frame: &Frame, url: &str, initiator: &str) {
         *asking = Some((question, over));
     }
     if test.is_some() {
-        log!("morph: test: {who} asks, on {}", site(&page));
+        log!("morph: test: {who} asks, on {} at {page}", site(&page));
     }
     let url = url.to_string();
     // The dialog waits on its own thread; this one runs the browser.

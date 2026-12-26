@@ -3,10 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchMorph, serveFixtures } from '../lib/harness.js';
-import { client } from '../lib/client.js';
+import { client, within } from '../lib/client.js';
 
 const WINDOW = ['--headed', '--test-only-background', '--test-only-approval=allow', '--test-only-quit-signal'];
 
@@ -161,4 +162,31 @@ test('once the windows have closed, Morph is gone within the deadline', async (t
   quit();
   assert.equal(await soon('quitting', exited, 6000), 1, morph.log());
   assert.match(morph.log(), /did not finish in 1500 ms/);
+});
+
+// Programs of their own: whoever launched Morph is never asked about.
+const PROGRAM = `
+  const c = require('net').createConnection(process.env.SOCKET, () => c.write(JSON.stringify({ 'morph.auth': process.env.TOKEN }) + '\\n'));
+  c.on('error', () => {}); c.pipe(process.stdout);`;
+async function asked(t, morph, command, args) {
+  const p = spawn(command, args, { env: { SOCKET: morph.socketPath, TOKEN: morph.token, PROGRAM, NODE: process.execPath }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => p.kill());
+  await within('the question', new Promise((r) => p.stdout.on('data', (d) => String(d).includes('pending') && r())));
+}
+
+test('quitting while Morph asks "wants to control Morph" does not wait for the answer', { skip: process.platform !== 'darwin' }, async (t) => {
+  // What the Dock's Quit sends.
+  const dock = (pid) => execFileSync('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}).terminate`]);
+  for (const [how, quit] of [['Cmd-Q', (p) => p.kill('SIGUSR2')], ['the Dock', (p) => dock(p.pid)], ['a signal', (p) => p.kill('SIGTERM')]]) {
+    const config = mkdtempSync(join(tmpdir(), 'morph-quit-config-'));
+    t.after(() => rmSync(config, { recursive: true, force: true }));
+    const morph = await launchMorph({ extraArgs: [...WINDOW.filter((a) => !a.includes('approval')), '--approve-clients=ask'], env: { MORPH_CONFIG_DIR: config } });
+    t.after(() => morph.close());
+    const exited = new Promise((r) => morph.proc.once('exit', (code) => r(code)));
+    await asked(t, morph, process.execPath, ['-e', PROGRAM]);
+    await asked(t, morph, '/bin/sh', ['-c', '"$NODE" -e "$PROGRAM"; true']); // a second one waits its turn
+    await new Promise((r) => setTimeout(r, 1000)); // it says so just before the alert is up
+    quit(morph.proc);
+    assert.equal(await soon(`quitting with ${how}`, exited, 5000), 0, morph.log());
+  }
 });

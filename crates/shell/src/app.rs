@@ -404,16 +404,6 @@ fn left(id: i32) {
     }
 }
 
-wrap_task! {
-    struct QuitRequested;
-
-    impl Task {
-        fn execute(&self) {
-            crate::quit::requested();
-        }
-    }
-}
-
 const REAP_MS: i64 = 1000;
 
 wrap_task! {
@@ -544,6 +534,8 @@ pub fn begin_shutdown(reason: &str) {
         return;
     }
     log!("morph: {reason}, shutting down");
+    // One left open would hold the UI thread.
+    crate::platform::end_alert();
     if !arm_deadline().stall {
         let mut task = ShutdownTask::new();
         post_task(ThreadId::UI, Some(&mut task));
@@ -599,7 +591,7 @@ pub fn install_signal_shutdown(quit_on_usr2: bool) {
         let mut seen = 0;
         for sig in signals.forever() {
             if sig == signal_hook::consts::SIGUSR2 {
-                post_task(ThreadId::UI, Some(&mut QuitRequested::new()));
+                crate::platform::quit_as_person();
                 continue;
             }
             seen += 1;
