@@ -117,6 +117,53 @@ import XCTest
         XCTAssertEqual(try db.count("visits"), 1)
     }
 
+    /// However many addresses a page gives itself.
+    func testHistoryHasALimit() throws {
+        let dir = folder(), l = library(dir)
+        l.visited(url("https://a.test/"))
+        let db = try Database(dir.appending(path: "History/history"))
+        try db.run("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100500) INSERT INTO visits SELECT 'https://spam.test/' || i, '', ? + i / 1000.0, 1 FROM n", [Date.now.timeIntervalSince1970 - 1000])
+        for n in 0..<1000 { l.visited(url("https://b.test/\(n)")) }
+        XCTAssertLessThanOrEqual(try db.count("visits"), Library.most + 1)
+        XCTAssertEqual(l.history("b.test", limit: 2000).count, 1000, "the newest stay")
+        l.visited(url("https://long.test/" + String(repeating: "x", count: 2000)))
+        XCTAssertEqual(l.history("long.test").count, 0)
+    }
+
+    func testClearingStopsAnImport() async throws {
+        let l = library()
+        let adding = Task { try await l.add((0..<20_000).map { Visit(url: url("https://a.test/\($0)"), title: "", last: .now) }) }
+        try await until("some of them") { !l.history().isEmpty }
+        l.forgetAll()
+        do { _ = try await adding.value; XCTFail("it went on") } catch {}
+        XCTAssertEqual(l.history().count, 0)
+    }
+
+    func testClearingThatFailsSaysSo() throws {
+        let dir = folder(), f = dir.appending(path: "History/history")
+        library(dir).visited(url("https://a.test/"))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.path)
+        let l = library(dir)
+        l.forgetAll()
+        XCTAssertNotNil(l.said)
+        l.said = nil
+        l.forget(url("https://a.test/"))
+        XCTAssertNotNil(l.said)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.path)
+        l.said = nil
+        l.forgetAll()
+        XCTAssertNil(l.said)
+        XCTAssertEqual(l.history().count, 0)
+    }
+
+    func testAnImportSaysWhatItLeftOut() async throws {
+        let l = library(), dir = folder(), file = dir.appending(path: "h.json")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{"metadata":{"data_type":"history"},"history":[{"url":"https://old.test/","time_usec":1000000}]}"#.utf8).write(to: file)
+        let said = await l.bring(file)
+        XCTAssertTrue(said.hasPrefix("Nothing was added. Left out 1 page from more than 90 days"), said)
+    }
+
     func testOtherAlphabets() {
         let l = library()
         l.visited(url("https://a.test/")); l.named(url("https://a.test/"), "Мій Київ")
@@ -197,9 +244,9 @@ import XCTest
         let file = dir.appending(path: "History.json")
         try Data(#"{"metadata":{"data_type":"history"},"history":[{"url":"https://a.test/","title":"A","time_usec":\#(now),"visits_count":2},{"url":"https://old.test/","time_usec":1,"visits_count":1}]}"#.utf8).write(to: file)
         let first = await l.bring(file)
-        XCTAssertEqual(first, "Added 0 bookmarks and 1 page of history.")
+        XCTAssertEqual(first, "Added 0 bookmarks and 1 page of history. Left out 1 page from more than 90 days ago: Morph doesn't keep those.")
         let again = await l.bring(file)
-        XCTAssertEqual(again, "Nothing new: it's all here already.")
+        XCTAssertEqual(again, "Nothing was added. Left out 1 page from more than 90 days ago: Morph doesn't keep those.")
         let page = dir.appending(path: "b.html")
         try Data("<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><DT><A HREF=\"https://b.test/\">B</A><DT><A HREF=\"javascript:1\">S</A></DL>".utf8).write(to: page)
         let marks = await l.bring(page)
