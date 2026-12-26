@@ -10,12 +10,12 @@ import { client } from '../lib/client.js';
 
 const WINDOW = ['--headed', '--test-only-background', '--test-only-approval=allow', '--test-only-quit-signal'];
 
-async function start(t, { urls = [], unsaved = 'second.html' } = {}) {
+async function start(t, { urls = [], unsaved = 'second.html', extraArgs = [] } = {}) {
   const site = await serveFixtures();
   t.after(() => site.close());
   const profileDir = mkdtempSync(join(tmpdir(), 'morph-quit-'));
   t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
-  const morph = await launchMorph({ url: site.url('hello.html'), profileDir, extraArgs: WINDOW });
+  const morph = await launchMorph({ url: site.url('hello.html'), profileDir, extraArgs: [...WINDOW, ...extraArgs] });
   t.after(() => morph.close());
   const c = await client(t, morph);
   const send = async (...a) => {
@@ -87,4 +87,44 @@ test('with nothing unsaved, Cmd-Q closes every window', async (t) => {
   await until('a second window', async () => (await pages()).length === 3);
   quit();
   assert.equal(await soon('quitting', exited, 5000), 0, morph.log());
+});
+
+test('Cmd-Q with a question already open asks again, and quits when told to', async (t) => {
+  const { send, until, sessionId, asked, answer, exited, quit, morph } = await start(t);
+  await send('Page.reload', {}, sessionId).catch(() => {});
+  await until('the reload asks', () => asked() === 1);
+  quit();
+  await until('quitting asks', () => asked() === 2);
+  assert.ok(!morph.log().includes('not quitting'), 'the old answer does not call the quit off');
+  await answer(true).catch(() => {});
+  assert.equal(await soon('quitting', exited, 5000), 0, morph.log());
+});
+
+test('staying in the second window keeps it, though the first has closed', async (t) => {
+  const { site, morph, send, until, pages, sessionId, quit } = await start(t);
+  await send('Runtime.evaluate', { expression: `onbeforeunload = null; window.open('${site.url('hello.html?w')}', '_blank', 'width=400,height=300'); 0`, userGesture: true }, sessionId);
+  await until('a second window', async () => (await pages()).some((u) => u.endsWith('?w')));
+  const { targetId } = (await send('Target.getTargets')).targetInfos.find((i) => i.url.endsWith('?w'));
+  const popup = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
+  await send('Page.enable', {}, popup);
+  await send('Runtime.evaluate', { expression: 'window.draft = "the other half"; onbeforeunload = (e) => { e.preventDefault(); return "x"; }; 0', userGesture: true }, popup);
+  quit();
+  await until('only the second window is left', async () => (await pages()).length === 1);
+  await until('it is asked', async () => !(await send('Page.handleJavaScriptDialog', { accept: false }, popup).catch(() => ({ no: 1 }))).no);
+  await until('the quit is called off', () => morph.log().includes('not quitting'));
+  assert.equal((await send('Runtime.evaluate', { expression: 'draft' }, popup)).result.value, 'the other half');
+});
+
+test('windows that will not close go tab by tab, still asking, also after an earlier question', async (t) => {
+  const { send, until, sessionId, asked, answer, exited, quit, morph } = await start(t, { extraArgs: ['--test-only-stuck-windows'] });
+  await send('Page.reload', {}, sessionId).catch(() => {});
+  await until('the reload asks', () => asked() === 1);
+  await answer(false);
+  quit();
+  for (let i = 0; i < 160 && asked() < 2; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(asked(), 2, 'unsaved work is asked about even then');
+  await answer(true).catch(() => {});
+  assert.equal(await soon('quitting', exited, 5000), 0, morph.log());
+  assert.match(morph.log(), /closing its tab by itself/);
+  assert.doesNotMatch(morph.log(), /didn't close$/m);
 });

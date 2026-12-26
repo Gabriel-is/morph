@@ -60,6 +60,8 @@ pub struct Config {
     pub test_pick_file: Option<String>,
     /// Test hook (`--test-only-quit-signal`): SIGUSR2 is Cmd-Q.
     pub quit_signal: bool,
+    /// Test hook (`--test-only-stuck-windows`): windows ignore being closed.
+    pub stuck_windows: bool,
     /// Test hook (`--test-only-background`): a window that never takes the
     /// focus or a Dock icon, so tests don't interrupt whoever uses this Mac.
     pub background: bool,
@@ -203,7 +205,8 @@ impl Config {
         let test_pick_file = switch(cmd, "test-only-pick-file");
         let background = switch(cmd, "test-only-background").is_some();
         let quit_signal = switch(cmd, "test-only-quit-signal").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, background, quit_signal, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        let stuck_windows = switch(cmd, "test-only-stuck-windows").is_some();
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, background, quit_signal, stuck_windows, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 
