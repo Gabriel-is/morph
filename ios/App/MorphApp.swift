@@ -3,7 +3,7 @@ import SwiftUI
 @main struct MorphApp: App {
     /// The tests open their own pages in this window.
     private static let testing = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    @State private var tabs = Tabs(file: testing ? nil : .applicationSupportDirectory.appending(path: "Morph/tabs"))
+    @State private var tabs = Tabs(file: testing ? nil : .applicationSupportDirectory.appending(path: "Tabs/tabs"))
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {

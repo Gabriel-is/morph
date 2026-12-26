@@ -13,7 +13,7 @@ struct Browser: View {
         VStack(spacing: 0) {
             ZStack {
                 Color(.systemBackground)
-                if let t = page.trouble { TroubleView(trouble: t) { page.reload() } } else if page.url != nil, let web = page.web { WebPage(web: web).id(ObjectIdentifier(web)) }
+                if let t = page.trouble { TroubleView(trouble: t) { page.reload() } } else if page.url != nil, !page.covered, let web = page.web { WebPage(web: web).id(ObjectIdentifier(web)) }
             }
             if page.loading { ProgressView(value: page.progress).progressViewStyle(.linear).frame(height: 2) } else { Divider() }
             Bar(tabs: tabs, page: page, typing: $typing, choosing: $choosing, changing: $changing)
@@ -21,6 +21,7 @@ struct Browser: View {
         // Typing in a page: the keyboard covers the bar, to leave the page more room.
         .ignoresSafeArea(typing ? [] : .keyboard, edges: .bottom)
         .onChange(of: page.id, initial: true) { if !choosing { typing = page.url == nil } }
+        .onChange(of: typing) { _, t in tabs.typing = t }
         // A blank tab is ready to type in, once the list is out of the way.
         .sheet(isPresented: $choosing, onDismiss: { typing = tabs.current.url == nil }) { TabList(tabs: tabs) }
         .sheet(isPresented: $changing) {

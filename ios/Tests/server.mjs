@@ -36,8 +36,10 @@ const site = https(tls, (req, res) => {
   // A page as tall as a long article, and a shop's order form.
   if (u.pathname === '/tall') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><div style="height: 9000px">tall</div>`);
   if (u.pathname === '/form') return html('<!doctype html><title>Form</title><form method="post" action="/order"><input name="what" value="one"></form>');
-  if (u.pathname === '/order') return html('<!doctype html><title>Ordered</title>');
+  if (u.pathname === '/order' || u.pathname === '/cart') return html(`<!doctype html><title>${u.pathname}</title><form method="post" action="/order"><input name="pay" value="now"></form>`);
   if (u.pathname === '/cookie') return res.writeHead(200, { 'content-type': TYPES['.html'], 'set-cookie': 'strict=1; SameSite=Strict; Secure; Path=/' }).end('<!doctype html><title>Cookie</title>');
+  // Answers once, and then never again.
+  if (u.pathname === '/once') return requests.filter((r) => r.path === '/once').length > 1 ? undefined : html('<!doctype html><title>Once</title>');
   if (u.pathname === '/never') return; // no answer at all
   const file = join(FIXTURES, normalize(u.pathname));
   if (!file.startsWith(FIXTURES + sep) || !existsSync(file) || !extname(file)) return res.writeHead(404).end();

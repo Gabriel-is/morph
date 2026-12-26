@@ -9,6 +9,8 @@ import WebKit
     private(set) var current: Page
     /// Pages kept in memory at once; those seen longest ago go to sleep first.
     @ObservationIgnored var awake = 4
+    /// Typing an address: a page can't come in between with a window.
+    @ObservationIgnored var typing = false
     @ObservationIgnored private var recent: [UUID]
     @ObservationIgnored private let make: () -> Page
     @ObservationIgnored private let file: URL?
@@ -46,7 +48,7 @@ import WebKit
         guard p === current else { return nil }
         let new = add(after: p)
         let w = new.become(windowOf: p, c)
-        show(new)
+        if !typing { show(new) }
         return w
     }
 
@@ -76,11 +78,14 @@ import WebKit
         save()
     }
 
-    /// All but the last few seen go to sleep. A page and the window it opened
-    /// can only talk while both are awake.
+    /// All but the last few seen go to sleep. Pages and the windows they opened
+    /// can only talk while all of them are awake, so they sleep together.
     func rest(keeping n: Int) {
-        var keep = Set(recent.suffix(max(n, 1)))
-        for p in all where keep.contains(p.id) { if let o = p.opener { keep.insert(o.id) } }
+        var keep = Set(recent.suffix(max(n, 1))), more = true
+        while more {
+            more = false
+            for p in all { if let o = p.opener, keep.contains(p.id) != keep.contains(o.id) { keep.formUnion([p.id, o.id]); more = true } }
+        }
         for p in all where !keep.contains(p.id) { p.sleep() }
     }
 
@@ -100,8 +105,13 @@ import WebKit
         let coder = PropertyListEncoder()
         coder.outputFormat = .binary
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            // Unreadable while the phone is locked: it says where you've been.
+            var dir = file.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            // Unreadable while the phone is locked, and never in a backup: it
+            // says where you've been, and WebKit keeps sent forms in it.
+            var alone = URLResourceValues()
+            alone.isExcludedFromBackup = true
+            try dir.setResourceValues(alone)
             try coder.encode(Saved(tabs: all.compactMap(\.saved), current: current.id)).write(to: file, options: [.atomic, .completeFileProtection])
         } catch { print("morph: the tabs weren't saved: \(error)") }
     }

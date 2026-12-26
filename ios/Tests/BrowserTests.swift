@@ -158,6 +158,10 @@ import XCTest
         print("measured: a dead connection reads as \(p.trouble!)")
         XCTAssertEqual(p.url?.absoluteString, "https://down.test/page?t=B", "the address stays")
         XCTAssertTrue(p.hasBack)
+        p.reload()
+        XCTAssertTrue(p.covered, "the page before it doesn't show under this name")
+        try await until("the reason once more") { p.trouble != nil }
+        XCTAssertFalse(p.covered)
         p.back()
         XCTAssertNil(p.trouble)
         XCTAssertEqual(p.url?.query(), "t=A", "back is the page that was there")
