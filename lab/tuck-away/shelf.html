@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tucked away</title>
+<style>
+  :root { color-scheme: light dark; --ink: light-dark(#1d1d1f, #f2f2f3); --soft: light-dark(#6b6b70, #a0a0a6); --bg: light-dark(#f6f5f3, #1a1a1c); --ball: light-dark(#fff, #2a2a2d); --line: light-dark(#e2e0dc, #3a3a3e); }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 40px 48px; background: var(--bg); color: var(--ink); font: 15px/1.45 -apple-system, system-ui, sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 36px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0; }
+  fieldset { display: flex; border: 1px solid var(--line); border-radius: 9px; padding: 2px; margin: 0; }
+  fieldset label { padding: 5px 14px; border-radius: 7px; cursor: pointer; color: var(--soft); }
+  fieldset input { position: absolute; opacity: 0; }
+  fieldset label:has(:checked) { background: var(--ball); color: var(--ink); box-shadow: 0 1px 2px #0002; }
+  fieldset label:has(:focus-visible) { outline: 2px solid Highlight; }
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 40px 32px; align-items: start; }
+  article { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center; gap: 12px; }
+  .ball { position: relative; border: 1px solid var(--line); border-radius: 50%; background: var(--ball); padding: 0; cursor: pointer; box-shadow: 0 6px 18px #0000001a; transition: transform .15s; }
+  .ball:hover { transform: scale(1.04); }
+  .dot { position: absolute; display: grid; place-items: center; border-radius: 7px; color: #fff; font-size: 12px; font-weight: 600; transform: translate(-50%, -50%); overflow: hidden; }
+  .dot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #fff; padding: 3px; }
+  h2 { font-size: 16px; font-weight: 600; margin: 4px 0 0; }
+  p { margin: 0; color: var(--soft); max-width: 28ch; text-wrap: balance; }
+  ul { list-style: none; margin: 0; padding: 0; width: 100%; text-align: left; border-top: 1px solid var(--line); }
+  li button { all: unset; display: block; width: 100%; padding: 7px 4px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  li button:hover { background: var(--ball); }
+  .all { border: 1px solid var(--line); background: var(--ball); color: var(--ink); font: inherit; padding: 6px 16px; border-radius: 8px; cursor: pointer; }
+</style>
+<header>
+  <h1>Tucked away</h1>
+  <fieldset aria-label="How much to say">
+    <label><input type="radio" name="say" value="count">Count</label>
+    <label><input type="radio" name="say" value="kinds" checked>Sites</label>
+    <label><input type="radio" name="say" value="topics">Topics</label>
+  </fieldset>
+</header>
+<main></main>
+<script>
+  // Lab only: the script that runs this fills `balls`, and hears `tuck(...)`.
+  const colour = (s) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 45% 48%)`; };
+  function ball(b) {
+    // Bigger with more pages, but never tiny or huge.
+    const size = 84 + Math.min(96, 24 * Math.sqrt(b.tabs.length));
+    const e = document.createElement('button');
+    e.className = 'ball';
+    e.style.cssText = `width:${size}px;height:${size}px`;
+    e.setAttribute('aria-label', `Look inside ${b.name}, ${b.summary.count}`);
+    const show = b.tabs.slice(0, 19), d = Math.max(18, Math.min(28, size * 0.72 / Math.sqrt(show.length)));
+    show.forEach((t, i) => {
+      // Seeds in a sunflower: evenly spread at any number.
+      const r = (size / 2 - d * 0.85) * Math.sqrt((i + 0.35) / show.length), a = i * 2.39996;
+      const s = document.createElement('span');
+      s.className = 'dot';
+      s.style.cssText = `width:${d}px;height:${d}px;left:${size / 2 + r * Math.cos(a)}px;top:${size / 2 + r * Math.sin(a)}px;background:${colour(t.siteName)}`;
+      s.textContent = t.siteName[0].toUpperCase();
+      e.append(s);
+    });
+    return e;
+  }
+  function draw() {
+    const say = document.querySelector('[name=say]:checked').value;
+    document.querySelector('main').replaceChildren(...balls.map((b) => {
+      const a = document.createElement('article');
+      const round = ball(b), h = document.createElement('h2'), p = document.createElement('p');
+      h.textContent = b.name;
+      p.textContent = b.summary[say] || b.summary.kinds;
+      a.append(round, h, p);
+      round.onclick = () => { b.open = !b.open; draw(); };
+      if (b.open) {
+        const all = document.createElement('button'), ul = document.createElement('ul');
+        all.className = 'all';
+        all.textContent = `Open all ${b.tabs.length}`;
+        all.onclick = () => tuck(JSON.stringify({ ball: b.name }));
+        ul.append(...b.tabs.map((t, i) => {
+          const li = document.createElement('li'), o = document.createElement('button');
+          o.textContent = o.title = t.title;
+          o.onclick = () => tuck(JSON.stringify({ ball: b.name, tab: i }));
+          li.append(o);
+          return li;
+        }));
+        a.append(all, ul);
+      }
+      return a;
+    }));
+  }
+  document.querySelector('fieldset').onchange = draw;
+</script>

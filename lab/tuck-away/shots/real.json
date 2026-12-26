@@ -1,0 +1,58 @@
+{
+  "empty": {
+    "mb": 262,
+    "processes": 7
+  },
+  "open": {
+    "mb": 2856,
+    "processes": 23
+  },
+  "tuckMs": 255,
+  "tucked": {
+    "mb": 613,
+    "processes": 10
+  },
+  "tuckedLater": {
+    "mb": 394,
+    "processes": 9
+  },
+  "bytes": 4864,
+  "summaries": [
+    {
+      "name": "Bread",
+      "count": "5 pages",
+      "kinds": "3 Wikipedia, 1 King Arthur Baking, 1 The Perfect Loaf",
+      "topics": "sourdough (3), and 2 others"
+    },
+    {
+      "name": "Browser work",
+      "count": "6 pages",
+      "kinds": "2 MDN, 2 GitHub, 2 Wikipedia",
+      "topics": "api provides (2), browser (2), chromium (2), and 2 others"
+    }
+  ],
+  "untuckMs": 12816,
+  "scrollBack": [
+    [
+      2000,
+      2000
+    ],
+    [
+      2000,
+      2000
+    ],
+    [
+      2000,
+      2000
+    ],
+    [
+      2000,
+      2000
+    ],
+    [
+      2000,
+      2000
+    ]
+  ],
+  "emptyTabMb": 41.6
+}
