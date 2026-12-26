@@ -116,6 +116,11 @@ test('with two tabs of a site, the question is on the one that was Cmd-clicked',
   await said(`at ${site.url('applinks.html?second')}`);
   for (let i = 0; i < 50 && (await count()) > 2; i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal(await count(), 2);
+  // Two at once leave no empty tab behind either.
+  await Promise.all([0, 1].map(() => second.click('#app', { modifiers: ['ControlOrMeta'] })));
+  for (let i = 0; i < 50 && (await count()) !== 2; i++) await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.equal(await count(), 2);
 });
 
 test('a link no app opens does nothing, and off-screen none of them do', async (t) => {

@@ -46,8 +46,8 @@ static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
 thread_local! {
     /// The last link on its way to `offer`: browser, address, clicked. UI thread only.
     static GOING: RefCell<Option<(i32, String, bool)>> = const { RefCell::new(None) };
-    /// The last link that was to open in another tab: the tab it's in, address.
-    static OPENING: RefCell<Option<(i32, String)>> = const { RefCell::new(None) };
+    /// Links that are to open in another tab: the tab each is in, its address.
+    static OPENING: RefCell<Vec<(i32, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn configure(test: Option<bool>) {
@@ -105,7 +105,14 @@ fn decide(url: &str, from: From, before: Before) -> Next {
 /// A link in `browser` opens in another tab. UI thread.
 pub fn opening(browser: &Browser, url: &str) {
     if elsewhere(url) {
-        OPENING.with(|o| *o.borrow_mut() = Some((browser.identifier(), url.to_string())));
+        OPENING.with(|o| {
+            let mut o = o.borrow_mut();
+            // One that never came to `offered` mustn't stay for good.
+            if o.len() == 20 {
+                o.remove(0);
+            }
+            o.push((browser.identifier(), url.to_string()));
+        });
     }
 }
 
@@ -147,8 +154,13 @@ fn offered(browser: &Browser, frame: &Frame, url: &str, initiator: &str) {
     let (mut page, mut over) = (page_of(browser), browser.identifier());
     // A tab opened only for this link has nothing in it: close it, and ask on
     // the page that opened it.
-    let from = OPENING.with(|o| o.borrow_mut().take()).filter(|(_, u)| u == url).map(|(b, _)| b);
-    if main_frame && page.is_empty() && (browser.is_popup() != 0 || from.is_some()) {
+    let blank = main_frame && page.is_empty();
+    let from = OPENING.with(|o| {
+        let mut o = o.borrow_mut();
+        let at = o.iter().position(|(_, u)| blank && u == url)?;
+        Some(o.remove(at).0)
+    });
+    if blank && (browser.is_popup() != 0 || from.is_some()) {
         let opener = from.unwrap_or_else(|| host.opener_identifier());
         if let Some(opener) = crate::app::browsers().iter().find(|b| b.identifier() == opener) {
             (page, over) = (page_of(opener), opener.identifier());

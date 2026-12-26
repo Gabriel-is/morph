@@ -362,11 +362,13 @@ pub fn ask_over(browser: i32, message: &str, info: &str, yes: &str, no: &str, ti
 fn ask_on(sheet: Option<i32>, message: &str, info: &str, yes: &str, no: &str, timeout: std::time::Duration) -> Option<bool> {
     let (tx, rx) = std::sync::mpsc::channel();
     let text = [message, info, yes, no].map(str::to_string);
-    let mut task = ask::AskTask::new(text, sheet, std::sync::Arc::new(std::sync::Mutex::new(Some(tx))));
+    let reply = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+    let mut task = ask::AskTask::new(text, sheet, reply.clone());
     cef::post_task(cef::ThreadId::UI, Some(&mut task));
     drop(task); // it holds the sender: with no window to ask on, that ends the wait
     let answer = rx.recv_timeout(timeout).ok();
     if answer.is_none() && sheet.is_none() {
+        reply.lock().unwrap().take(); // not up yet: it stays away
         end_alert();
     }
     answer
@@ -447,6 +449,13 @@ wrap_task! {
                 alert.beginSheetModalForWindow_completionHandler(&window, Some(&done));
                 return;
             }
+            if self.reply.lock().unwrap().is_none() || crate::app::shutting_down() || crate::quit::underway() {
+                // Too late, or it would hold up the quit: nobody answers.
+                self.reply.lock().unwrap().take();
+                return;
+            }
+            // Or macOS turns Cmd-Q and Dock > Quit away while it's up.
+            alert.window().setPreventsApplicationTerminationWhenModal(false);
             #[allow(deprecated)]
             NSApp(mtm).activateIgnoringOtherApps(true);
             UP.set(true);

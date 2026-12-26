@@ -114,7 +114,19 @@ pub fn approve(peer: &Peer) -> bool {
     }
     let answer = match s.test_answer {
         Some(a) => a,
-        None => crate::platform::ask_allow(&peer.label, ANSWER_TIMEOUT).unwrap_or(false),
+        None => {
+            let asked = std::time::Instant::now();
+            match crate::platform::ask_allow(&peer.label, ANSWER_TIMEOUT) {
+                Some(answer) => answer,
+                // Quitting took the question down. That says nothing about the
+                // client, and the quit may be called off: ask again next time.
+                None if asked.elapsed() < ANSWER_TIMEOUT => {
+                    log!("morph: {} asked to control Morph: not answered", peer.label);
+                    return false;
+                }
+                None => false,
+            }
+        }
     };
     log!("morph: {} asked to control Morph: {}", peer.label, if answer { "allowed" } else { "refused" });
     SESSION.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, answer);

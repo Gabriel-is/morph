@@ -53,6 +53,11 @@ pub fn requested() {
     post_delayed_task(ThreadId::UI, Some(&mut QuitTask::new()), settle);
 }
 
+/// Cmd-Q was pressed, and nobody has called it off. UI thread.
+pub fn underway() -> bool {
+    QUIT.get().is_some()
+}
+
 fn asking() -> bool {
     ASKING.with(|a| !a.borrow().is_empty())
 }
