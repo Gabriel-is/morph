@@ -106,6 +106,18 @@ test('the question names who started it, not whose page is showing', async (t) =
   await stayed();
 });
 
+test('with two tabs of a site, the question is on the one that was Cmd-clicked', async (t) => {
+  const { site, page, said, count } = await start(t, [...WINDOW, '--test-only-app-link=stay']);
+  const popped = page.waitForEvent('popup');
+  await page.evaluate((u) => { window.open(u); }, site.url('applinks.html?second'));
+  const second = await popped;
+  await second.click('#app', { modifiers: ['ControlOrMeta'] });
+  await said('you stayed on the page');
+  await said(`at ${site.url('applinks.html?second')}`);
+  for (let i = 0; i < 50 && (await count()) > 2; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(await count(), 2);
+});
+
 test('a link no app opens does nothing, and off-screen none of them do', async (t) => {
   for (const [args, says] of [[WINDOW, 'no app on this computer opens morphtest: links'], [[], 'a morphtest: link is for another app; nothing opened (no window)']]) {
     const { page, said, stayed } = await start(t, args);

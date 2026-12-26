@@ -200,6 +200,21 @@ wrap_request_handler! {
     pub struct BlockingRequestHandler;
 
     impl RequestHandler {
+        /// A link is about to open in another tab: Cmd-click, middle click.
+        fn on_open_urlfrom_tab(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            target_url: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            if let (Some(b), Some(url)) = (browser, target_url) {
+                crate::applinks::opening(b, &url.to_string());
+            }
+            0
+        }
+
         /// Top-level navigations: a sign-in with "keep me signed in" keeps
         /// the site's cookies (tracking design A1, decision 2).
         fn on_before_browse(

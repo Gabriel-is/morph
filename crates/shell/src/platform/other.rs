@@ -14,6 +14,8 @@ pub fn tell(_message: &str, _info: &str) {}
 
 /// No native window yet.
 pub fn come_forward() {}
+pub fn quit_as_person() {}
+pub fn end_alert() {}
 
 /// No native prompt yet: refuse (security S1 fails closed).
 pub fn ask_allow(_label: &str, _timeout: std::time::Duration) -> Option<bool> {

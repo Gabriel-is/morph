@@ -14,7 +14,7 @@ use objc2_app_kit::{
     NSApp, NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSControlSize,
     NSEvent, NSFont, NSTextField, NSTitlePosition, NSView, NSWorkspace,
 };
-use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSArray, NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL};
 use std::cell::Cell;
 
 pub fn load_cef(helper: bool) -> ProcessGuard {
@@ -60,7 +60,13 @@ define_class!(
         /// calling exit().
         #[unsafe(method(terminate:))]
         unsafe fn terminate(&self, _sender: Option<&AnyObject>) {
+            ask::end();
             crate::quit::requested();
+        }
+
+        #[unsafe(method(morphEndAlert:))]
+        unsafe fn end_alert(&self, _sender: Option<&AnyObject>) {
+            ask::end();
         }
 
         /// Chromium calls this on its own application class when the person
@@ -188,6 +194,30 @@ pub fn tell(message: &str, info: &str) {
     #[allow(deprecated)]
     NSApp(mtm).activateIgnoringOtherApps(true);
     alert.runModal();
+}
+
+/// Tell the application something, on the main thread, also while an alert is
+/// up. Any thread.
+fn tell_app(what: objc2::runtime::Sel) {
+    let modes = NSArray::from_slice(&[&*NSString::from_str("kCFRunLoopDefaultMode"), &*NSString::from_str("NSEventTrackingRunLoopMode"), &*NSString::from_str("NSModalPanelRunLoopMode")]);
+    // SAFETY: Morph's application exists from the start, and takes `what` with
+    // one argument, which may be nil.
+    unsafe {
+        let app: *mut AnyObject = msg_send![NSApplication::class(), sharedApplication];
+        let nil: Option<&AnyObject> = None;
+        let _: () = msg_send![app, performSelectorOnMainThread: what, withObject: nil, waitUntilDone: false, modes: &*modes];
+    }
+}
+
+/// What Cmd-Q and Dock > Quit do. Any thread.
+pub fn quit_as_person() {
+    tell_app(sel!(terminate:));
+}
+
+/// Take down the question that stops everything else, if one is up: nobody
+/// answered. Any thread.
+pub fn end_alert() {
+    tell_app(sel!(morphEndAlert:));
 }
 
 /// Bring Morph's windows to the front (not in tests' background mode).
@@ -335,7 +365,11 @@ fn ask_on(sheet: Option<i32>, message: &str, info: &str, yes: &str, no: &str, ti
     let mut task = ask::AskTask::new(text, sheet, std::sync::Arc::new(std::sync::Mutex::new(Some(tx))));
     cef::post_task(cef::ThreadId::UI, Some(&mut task));
     drop(task); // it holds the sender: with no window to ask on, that ends the wait
-    rx.recv_timeout(timeout).ok()
+    let answer = rx.recv_timeout(timeout).ok();
+    if answer.is_none() && sheet.is_none() {
+        end_alert();
+    }
+    answer
 }
 
 mod ask {
@@ -349,6 +383,29 @@ fn window_of(browser: i32) -> Option<objc2::rc::Retained<NSWindow>> {
     unsafe { host.window_handle().cast::<NSView>().as_ref() }?.window()
 }
 
+thread_local! {
+    /// An app-modal question is up. Main thread.
+    static UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// End it, unanswered. Main thread.
+pub fn end() {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSModalResponseAbort};
+    let Some(mtm) = MainThreadMarker::new().filter(|_| UP.get()) else { return };
+    let app = NSApp(mtm);
+    app.stopModalWithCode(NSModalResponseAbort);
+    // It only looks up from its wait at the next event.
+    let none: Option<&objc2::runtime::AnyObject> = None;
+    // SAFETY: AppKit's own signature; an application event may have no context.
+    let event: Option<objc2::rc::Retained<NSEvent>> = unsafe {
+        objc2::msg_send![objc2::class!(NSEvent), otherEventWithType: NSEventType::ApplicationDefined, location: objc2_foundation::NSPoint::new(0.0, 0.0),
+            modifierFlags: NSEventModifierFlags::empty(), timestamp: 0f64, windowNumber: 0isize, context: none, subtype: 0i16, data1: 0isize, data2: 0isize]
+    };
+    if let Some(event) = event {
+        app.postEvent_atStart(&event, true);
+    }
+}
+
 wrap_task! {
     pub struct AskTask {
         // Message, informative text, yes button, no button.
@@ -360,7 +417,7 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
+            use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponseAbort};
             use objc2_foundation::NSString;
             let Some(mtm) = MainThreadMarker::new() else { return };
             let [message, info, yes, no] = &self.text;
@@ -392,9 +449,13 @@ wrap_task! {
             }
             #[allow(deprecated)]
             NSApp(mtm).activateIgnoringOtherApps(true);
-            let answer = alert.runModal() == NSAlertFirstButtonReturn;
-            if let Some(tx) = self.reply.lock().unwrap().take() {
-                let _ = tx.send(answer);
+            UP.set(true);
+            let answer = alert.runModal();
+            UP.set(false);
+            if let Some(tx) = self.reply.lock().unwrap().take()
+                && answer != NSModalResponseAbort
+            {
+                let _ = tx.send(answer == NSAlertFirstButtonReturn);
             }
         }
     }

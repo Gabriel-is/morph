@@ -3,10 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchMorph, serveFixtures } from '../lib/harness.js';
-import { client } from '../lib/client.js';
+import { client, within } from '../lib/client.js';
 
 const WINDOW = ['--headed', '--test-only-background', '--test-only-approval=allow', '--test-only-quit-signal'];
 
@@ -161,4 +162,23 @@ test('once the windows have closed, Morph is gone within the deadline', async (t
   quit();
   assert.equal(await soon('quitting', exited, 6000), 1, morph.log());
   assert.match(morph.log(), /did not finish in 1500 ms/);
+});
+
+test('quitting while Morph asks "wants to control Morph" does not wait for the answer', async (t) => {
+  for (const [how, signal] of [['Cmd-Q', 'SIGUSR2'], ['a signal', 'SIGTERM']]) {
+    const config = mkdtempSync(join(tmpdir(), 'morph-quit-config-'));
+    t.after(() => rmSync(config, { recursive: true, force: true }));
+    const morph = await launchMorph({ extraArgs: [...WINDOW.filter((a) => !a.includes('approval')), '--approve-clients=ask'], env: { MORPH_CONFIG_DIR: config } });
+    t.after(() => morph.close());
+    const exited = new Promise((r) => morph.proc.once('exit', (code) => r(code)));
+    // Another program: whoever launched Morph is never asked about.
+    const other = spawn(process.execPath, ['-e', `
+      const c = require('net').createConnection(process.env.SOCKET, () => c.write(JSON.stringify({ 'morph.auth': process.env.TOKEN }) + '\\n'));
+      c.on('error', () => {}); c.pipe(process.stdout);`], { env: { SOCKET: morph.socketPath, TOKEN: morph.token }, stdio: ['ignore', 'pipe', 'inherit'] });
+    t.after(() => other.kill());
+    await within('the question', new Promise((r) => other.stdout.on('data', (d) => String(d).includes('pending') && r())));
+    await new Promise((r) => setTimeout(r, 1000)); // it says so just before the alert is up
+    morph.proc.kill(signal);
+    assert.equal(await soon(`quitting with ${how}`, exited, 5000), 0, morph.log());
+  }
 });
