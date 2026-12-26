@@ -18,7 +18,7 @@ import WebKit
 
     init(_ home: URL) { self.home = home }
 
-    static func ask(_ q: [String: Any]) throws -> Any {
+    nonisolated static func ask(_ q: [String: Any]) throws -> Any {
         let q = String(decoding: try JSONSerialization.data(withJSONObject: q), as: UTF8.self)
         guard let p = morph_ask(q) else { throw Failed(why: "Morph's own code failed.") }
         defer { morph_free(p) }

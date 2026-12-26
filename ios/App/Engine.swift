@@ -12,16 +12,23 @@ import WebKit
     let content = WKUserContentController()
     let store: WKWebsiteDataStore
     let morphs: Morphs
+    let library: Library
     private(set) var timings: [(list: String, compiled: Bool, ms: Int)] = []
     private(set) var missing: [String] = []
     private let rules: URL?
     private var starting: Task<Void, Never>?
 
-    init(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil), store: WKWebsiteDataStore = .default(), home: URL = .applicationSupportDirectory.appending(path: "Morph")) {
+    init(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil), store: WKWebsiteDataStore = .default(), home: URL = .applicationSupportDirectory) {
         (self.rules, self.store) = (rules, store)
-        morphs = Morphs(home)
+        morphs = Morphs(home.appending(path: "Morph"))
+        library = Library(bookmarks: home.appending(path: "Morph/bookmarks.json"), past: home.appending(path: "History"))
         content.add(Listener(), contentWorld: Morphs.world, name: "morph")
+        load()
+    }
+
+    func load() {
         loadMorphs()
+        library.load()
     }
 
     /// The kept morphs go on as a page starts, before anything is drawn.

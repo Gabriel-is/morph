@@ -2,6 +2,8 @@
 //! the same file for a kept lens as on the Mac. JSON in, JSON out, through one
 //! C function, so there's a single place where Swift and Rust meet.
 
+mod import;
+
 use morph_lens::{Kept, LENS_JS, script};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
@@ -36,6 +38,8 @@ pub fn answer(ask: &str) -> Value {
                 lens.save(dir).map(|()| json!(true)).map_err(|e| format!("{e:#}"))
             }
             "forget" => Ok(json!(Kept::forget(Path::new(text("dir")?), text("site")?))),
+            // Bookmarks and history in a file from another browser.
+            "import" => import::read(Path::new(text("file")?)),
             other => Err(format!("can't do {other:?}")),
         }
     };

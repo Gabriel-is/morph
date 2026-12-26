@@ -42,6 +42,8 @@ import WebKit
     /// A morph you hadn't kept, to put back on when the page returns.
     @ObservationIgnored private var worn: Morphed?
     @ObservationIgnored private var looks = 0
+    /// Coming back from sleep isn't going there again.
+    @ObservationIgnored private var waking = false
     @ObservationIgnored private var peeking = false
     /// The page in the Back list whose form Morph asked about, and the last one
     /// you didn't want sent.
@@ -58,7 +60,7 @@ import WebKit
             // Only for a page that changes its own address (pushState). Any other
             // site's address waits for its page to arrive.
             w.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { if let u = w.url { self?.moved(to: u) } } },
-            w.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? ""; self?.tabs?.save() } },
+            w.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.titled(w.title ?? "") } },
             w.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { self?.loading = w.isLoading } },
             w.observe(\.estimatedProgress) { [weak self] w, _ in MainActor.assumeIsolated { self?.progress = w.estimatedProgress } },
             w.observe(\.canGoBack) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoBack = w.canGoBack } },
@@ -95,7 +97,7 @@ import WebKit
             let w = engine.webView()
             attach(w)
             if let state { w.interactionState = state }
-            if w.backForwardList.currentItem?.url == u { return }
+            if w.backForwardList.currentItem?.url == u { waking = true; return }
         }
         asked = web?.load(URLRequest(url: u))
     }
@@ -138,6 +140,14 @@ import WebKit
         guard let s = shown, u.scheme == s.scheme, u.host() == s.host(), u.port == s.port else { return }
         shown = u
         if waiting == nil, trouble == nil { url = u }
+        // Not while a page is on its way: this can be its address already.
+        if web?.isLoading == false { engine.library.visited(u) }
+        tabs?.save()
+    }
+
+    private func titled(_ t: String) {
+        title = t
+        if let shown { engine.library.named(shown, t) }
         tabs?.save()
     }
 
@@ -176,7 +186,7 @@ import WebKit
         (web, shown, asked, opener) = (nil, nil, nil, nil)
         (loading, progress, bar, trouble) = (false, 1, Shrink(), nil)
         (morph, peeking) = (Morphed(), false)
-        (resend, covered, questioned, declined) = (false, false, nil, nil)
+        (resend, covered, questioned, declined, waking) = (false, false, nil, nil, false)
     }
 
     func wake() {
@@ -272,6 +282,8 @@ import WebKit
 extension Page: WKNavigationDelegate, WKUIDelegate {
     func webView(_ w: WKWebView, didCommit _: WKNavigation!) {
         shown = w.url
+        if !waking, let shown { engine.library.visited(shown) }
+        waking = false
         if waiting == nil { url = w.url }
         (morph, peeking) = (Morphed(), false)
         if let w = worn, w.site == Address.host(shown) { Task { _ = await wear(w.calls) } }

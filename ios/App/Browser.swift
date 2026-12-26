@@ -23,7 +23,7 @@ struct Browser: View {
         .onChange(of: page.id, initial: true) { if !choosing { typing = page.url == nil } }
         .onChange(of: typing) { _, t in tabs.typing = t }
         // A blank tab is ready to type in, once the list is out of the way.
-        .sheet(isPresented: $choosing, onDismiss: { typing = tabs.current.url == nil }) { TabList(tabs: tabs) }
+        .sheet(isPresented: $choosing, onDismiss: { typing = tabs.current.url == nil }) { TabsScreen(tabs: tabs) }
         .sheet(isPresented: $changing) {
             MorphSheet(page: page).presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
@@ -99,6 +99,12 @@ private struct Bar: View {
     private var count: some View {
         Menu {
             Button("New tab", systemImage: "plus") { tabs.open() }
+            if let u = page.url, !Address.host(u).isEmpty {
+                let library = page.engine.library, has = library.has(u)
+                Button(has ? "Remove bookmark" : "Bookmark this page", systemImage: has ? "bookmark.slash" : "bookmark") {
+                    do { if has { try library.remove { $0.url == u } } else { try library.add(u, page.title) } } catch { print("morph: the bookmark: \(error)") }
+                }
+            }
             if page.url != nil { Button("Close this tab", systemImage: "xmark", role: .destructive) { tabs.close(page) } }
         } label: {
             Text(tabs.all.count > 99 ? "∞" : "\(tabs.all.count)").font(.footnote.weight(.semibold)).monospacedDigit().frame(width: 24, height: 24)
