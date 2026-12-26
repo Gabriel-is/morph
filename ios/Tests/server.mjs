@@ -45,6 +45,8 @@ const site = https(tls, (req, res) => {
   // Says it's coming, and takes its time.
   if (u.pathname === '/drip') { res.writeHead(200, { 'content-type': TYPES['.html'] }); res.flushHeaders(); return void setTimeout(() => res.end(`<!doctype html><title>Drip</title>${' '.repeat(4096)}`), 300); }
   if (u.pathname === '/empty') return res.writeHead(204).end();
+  // Allowed to do nothing at all.
+  if (u.pathname === '/strict') return res.writeHead(200, { 'content-type': TYPES['.html'], 'content-security-policy': 'sandbox' }).end('<!doctype html><title>Strict</title>');
   if (u.pathname === '/never') return; // no answer at all
   const file = join(FIXTURES, normalize(u.pathname));
   if (!file.startsWith(FIXTURES + sep) || !existsSync(file) || !extname(file)) return res.writeHead(404).end();

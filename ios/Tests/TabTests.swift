@@ -424,6 +424,39 @@ import XCTest
         }
     }
 
+    /// The same from a page that may not run scripts, with the Reload button.
+    func testAPageWithoutScriptsCannotTakeANameEither() async throws {
+        let e = engine()
+        let t = tabs(e)
+        t.awake = 1
+        let p = t.current
+        p.go("https://bank.morph.test/once")
+        try await until("the bank") { p.title == "Once" && !p.loading }
+        try await opened(p, "/strict")
+        t.open()
+        await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+        t.show(p)
+        try await until("it to be back") { p.web != nil && p.title == "Strict" && !p.loading }
+        p.back()
+        try await until("it to ask") { try await arrived().filter { $0.host == "bank.morph.test" }.count == 2 }
+        func times() async throws -> Int { try await arrived().filter { $0.path == "/strict" }.count }
+        let was = try await times()
+        p.stop()
+        p.reload()
+        try await until("it to load again") { try await times() > was }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(p.title, "Strict")
+        XCTAssertEqual(p.url?.host(), site)
+    }
+
+    /// The simulator can't open a site called "a{b", but WebKit takes the name.
+    func testWhatAPageSaysIsNeverDropped() {
+        for (said, host) in ["https://a.test/x?y#z": "a.test", "http://a{b.test:81/{": "a%7Bb.test", "http://[::1]/": "::1", "blob:https://a.test/1": nil, "about:blank": nil, "http://a\"`b.test/%7B": "a%22%60b.test", "": nil] as [String: String?] {
+            XCTAssertEqual(Address.said(said).host(), host, said)
+        }
+        XCTAssertEqual(Address.said(7).absoluteString, "about:blank")
+    }
+
     /// A page that's busy as you leave could answer late, when the next is here.
     /// In the simulator the next one waits for it, so this passes without
     /// `arrivals` too; on a Mac it doesn't wait.
