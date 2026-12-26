@@ -193,14 +193,18 @@ struct Found: Sendable {
 
     /// Returns how many pages weren't there yet. A bit at a time, so the app
     /// stays quick; adding the same again is harmless.
-    func add(_ found: [Visit]) async throws -> Int {
+    /// `since`: how often you had cleared the history when it began.
+    func add(_ found: [Visit], since: Int? = nil) async throws -> Int {
+        guard !found.isEmpty else { return 0 }
         var n = 0
-        let was = cleared
+        let was = since ?? cleared
+        func go() throws { if cleared != was { throw Morphs.Failed(why: "You cleared the history meanwhile, so it wasn't added.") } }
         for i in stride(from: 0, to: found.count, by: 1000) {
-            guard cleared == was else { throw Morphs.Failed(why: "You cleared the history, so the rest of it wasn't added.") }
+            try go()
             n += try add(found[i..<min(i + 1000, found.count)])
             await Task.yield()
         }
+        try go()
         return n
     }
 
@@ -220,12 +224,11 @@ struct Found: Sendable {
 
     func forget(_ url: URL) { if !write({ try $0.run("DELETE FROM visits WHERE url = ?", [url.absoluteString]) }) { said = Self.kept } }
     func forgetAll() {
-        cleared += 1
-        if !write({ try $0.run("DELETE FROM visits"); try $0.run("VACUUM") }) { said = Self.kept }
+        if write({ try $0.run("DELETE FROM visits"); try $0.run("VACUUM") }) { cleared += 1 } else { said = Self.kept }
     }
     private static let kept = "Your history can't be changed right now. It may still be there."
-    /// Stops an import that's still adding pages.
-    @ObservationIgnored private var cleared = 0
+    /// How often. An import that began before the last time adds no pages.
+    @ObservationIgnored private(set) var cleared = 0
 
     // ---- Bringing them over ----
 
@@ -237,7 +240,13 @@ struct Found: Sendable {
     func bringOver(_ file: URL) {
         guard !bringing else { return }
         bringing = true
-        Task { said = await bring(file); bringing = false }
+        let was = cleared
+        Task {
+            // What you haven't seen yet stays.
+            let result = await bring(file, since: was)
+            said = said.map { $0 + "\n\n" + result } ?? result
+            bringing = false
+        }
     }
 }
 
