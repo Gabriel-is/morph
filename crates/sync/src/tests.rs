@@ -1,4 +1,5 @@
 use super::*;
+use sha2::Digest;
 use std::path::PathBuf;
 
 const DAY: u64 = AHEAD;
@@ -108,29 +109,28 @@ fn a_morph_started_over_is_not_a_change_to_the_forgotten_one() {
 #[test]
 fn a_wrong_clock_does_not_win_and_loses_nothing() {
     let (mut a, mut b) = (dev(1), dev(2));
-    a.set("theme", &json!("plain"), NOW).unwrap();
+    let sweater = json!("sweater");
+    a.set("theme", &sweater, NOW).unwrap();
     a.keep(&morph(&[css(1)]), NOW).unwrap();
     meet(&mut a, &mut b, NOW);
     // b's clock is a year ahead.
-    b.set("theme", &json!("sweater"), NOW + 365 * DAY).unwrap();
+    b.set("theme", &Value::Null, NOW + 365 * DAY).unwrap();
     b.keep(&morph(&[css(1), css(2)]), NOW + 365 * DAY).unwrap();
     let have = a.have();
     let r = a.take(b.missing(&have), NOW);
     assert_eq!((r.new, r.ahead.iter().next()), (0, Some(&[2; 16])));
-    assert_eq!(a.setting("theme").unwrap(), Some(json!("plain")));
-    a.set("theme", &json!("night"), NOW + 5).unwrap();
+    assert_eq!(a.setting("theme").unwrap(), Some(sweater.clone()));
     // The clock is put right, and b makes its changes again.
-    b.mend(NOW + 10).unwrap();
-    assert_eq!(b.setting("theme").unwrap(), Some(json!("sweater")));
+    assert_eq!(b.mend(NOW + 10), [""; 0]);
     meet(&mut a, &mut b, NOW);
     for s in [&a, &b] {
-        assert_eq!(s.setting("theme").unwrap(), Some(json!("sweater")));
+        assert_eq!(s.setting("theme").unwrap(), Some(Value::Null));
         assert_eq!(shown(s), [css(1), css(2)]);
     }
     // And doesn't win for ever after.
-    a.set("theme", &json!("day"), NOW + 20).unwrap();
+    a.set("theme", &sweater, NOW + 20).unwrap();
     meet(&mut a, &mut b, NOW);
-    assert_eq!(b.setting("theme").unwrap(), Some(json!("day")));
+    assert_eq!(b.setting("theme").unwrap(), Some(sweater));
 }
 
 #[test]
@@ -152,14 +152,14 @@ fn what_would_make_this_device_less_safe_has_no_effect() {
     meet(&mut a, &mut b, NOW);
     let bad = json!({ "css": "@import 'https://evil.test/x.css'", "changes": [] });
     b.edit(Item::morph(SITE), NOW + 1, |d| {
-        let list = calls(d)?;
+        let (list, d) = (calls(&d.doc)?, &mut d.doc);
         for (i, x) in [bad.to_string(), json!({ "script": "alert(1)" }).to_string(), "not json".into()].into_iter().enumerate() {
             d.insert(&list, i, x)?;
         }
         Ok(d.insert_object(&list, 0, ObjType::Map).map(|_| ())?)
     })
     .unwrap();
-    b.edit(Item::setting("tracking-exception"), NOW + 1, |d| Ok(d.put(ROOT, "value", "\"news.test\"")?)).unwrap();
+    b.edit(Item::setting("tracking-exception"), NOW + 1, |e| Ok(e.doc.put(ROOT, "value", "\"news.test\"")?)).unwrap();
     assert!(b.set("tracking-exception", &json!("x"), NOW).is_err());
     meet(&mut a, &mut b, NOW);
     assert_eq!(shown(&a), [css(1)]);
@@ -212,7 +212,7 @@ fn damaged_changes_are_refused_and_named() {
     let r = b.take(sent, NOW);
     assert_eq!((r.new, r.refused.len()), (1, 1), "{r:?}");
     assert!(r.refused[0].contains(SITE), "{r:?}");
-    let huge = Change { item: Item::morph(SITE), bytes: vec![0; MAX_CHANGE + 1] };
+    let huge = Change { item: Item::morph(SITE), bytes: vec![0; size::MAX_BYTES + 1] };
     assert_eq!(b.take(vec![huge], NOW).refused.len(), 1);
     meet(&mut a, &mut b, NOW);
     assert_eq!(shown(&b), [css(1)]);
@@ -306,7 +306,7 @@ fn whatever_happens_all_devices_agree_and_nothing_is_lost() {
             .iter()
             .map(|x| {
                 let mut doc = s[0].docs[&Item::morph(x)].clone();
-                let when = whens(&mut doc);
+                let when = History::of(&mut doc);
                 (x.clone(), rows(&doc, &when).unwrap())
             })
             .collect();
@@ -369,7 +369,7 @@ fn two_profiles_end_up_with_the_same_files() {
     sync((&mut a, &pa), (&mut b, &pb), NOW + 1);
     assert_eq!(file(&pa), [css("b"), css(1), css("a")]);
     assert_eq!(file(&pb), file(&pa));
-    assert_eq!(a.write(&pa.0).unwrap(), [""; 0], "nothing more to do");
+    assert_eq!(a.write(&pa.0).unwrap(), files::Wrote::default(), "nothing more to do");
     Kept::forget(&pb.0, SITE);
     sync((&mut a, &pa), (&mut b, &pb), NOW + 2);
     assert!(file(&pa).is_empty());
@@ -394,4 +394,210 @@ fn files_the_person_is_working_on_are_left_alone() {
     sync((&mut a, &pa), (&mut b, &pb), NOW + 2);
     assert_eq!(file(&pa), [css(1), css(3), css(2)]);
     assert_eq!(file(&pb), file(&pa));
+}
+
+fn of(c: &str, n: usize) -> Vec<Value> {
+    (0..n).map(|i| css(format!("{c}{i}"))).collect()
+}
+fn site(name: &str, calls: &[Value]) -> Kept {
+    Kept::new(name, &json!(calls)).unwrap()
+}
+
+#[test]
+fn mending_the_clock_loses_nothing_even_when_a_morph_is_too_big() {
+    let (mut a, mut b) = (dev(1), dev(2));
+    let far = NOW + 9 * DAY;
+    a.keep(&morph(&of("a", 30)), NOW).unwrap();
+    b.keep(&morph(&of("b", 30)), far).unwrap();
+    b.keep(&site("other.test", &[css(1)]), far).unwrap();
+    b.set("theme", &json!("sweater"), far).unwrap();
+    let have = b.have();
+    b.take(a.missing(&have), far);
+    assert_eq!(b.mend(NOW + 5), [""; 0]);
+    meet(&mut a, &mut b, NOW);
+    for s in [&a, &b] {
+        assert_eq!(s.morph("other.test").unwrap().unwrap().kept.calls, [css(1)]);
+        assert_eq!(s.setting("theme").unwrap(), Some(json!("sweater")));
+        assert!(s.morph(SITE).unwrap().unwrap().choose);
+        assert!(s.versions(SITE).unwrap().iter().any(|v| v.calls.len() == 60));
+    }
+}
+
+#[test]
+fn a_call_repeated_on_purpose_stays_repeated() {
+    // Red, blue, red again: in CSS the order matters.
+    let (mut a, mut b) = (dev(1), dev(2));
+    a.keep(&morph(&[css(1), css(2)]), NOW).unwrap();
+    meet(&mut a, &mut b, NOW);
+    b.keep(&morph(&[css(1), css(2), css(1)]), NOW + 5).unwrap();
+    meet(&mut a, &mut b, NOW);
+    assert_eq!(shown(&a), [css(1), css(2), css(1)]);
+}
+
+#[test]
+fn what_a_person_keeps_is_what_they_see() {
+    let mut r = Rng(99);
+    for _ in 0..60 {
+        let mut d = [dev(1), dev(2)];
+        for t in 0..8 {
+            let new: Vec<_> = (0..1 + r.below(5)).map(|_| css(r.below(8))).collect();
+            let i = r.below(2);
+            if r.below(6) == 0 {
+                d[i].forget(SITE, NOW + t).unwrap();
+            }
+            d[i].keep(&morph(&new), NOW + t).unwrap();
+            assert_eq!(shown(&d[i]), new);
+            if r.below(3) == 0 {
+                let [a, b] = &mut d;
+                meet(a, b, NOW + t);
+                assert_eq!(shown(a), shown(b));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_morph_as_large_as_one_may_be_travels() {
+    let (mut a, mut b) = (dev(1), dev(2));
+    let mut r = Rng(7);
+    let big: Vec<_> = (0..50)
+        .map(|_| {
+            let noise: String = (0..190_000).map(|_| char::from(b'a' + r.below(26) as u8)).collect();
+            json!({ "css": format!("/* {noise} */ b {{ color: red }}"), "changes": [] })
+        })
+        .collect();
+    a.keep(&morph(&big), NOW).unwrap();
+    meet(&mut a, &mut b, NOW);
+    assert!(shown(&b) == big);
+}
+
+/// The document of a hacked device, changed without any of our rules.
+fn raw(s: &mut Store, name: &str, f: impl FnOnce(&mut AutoCommit, &ObjId)) -> Change {
+    let mut doc = s.docs[&Item::morph(name)].clone();
+    act_as(&mut doc, ActorId::from(vec![9; 20])).unwrap();
+    let before = doc.get_heads();
+    f(&mut doc, &blank().calls);
+    doc.commit_with(CommitOptions::default().with_time(NOW as i64 + 1));
+    let c = doc.get_changes(&before).pop().unwrap();
+    Change { item: Item::morph(name), bytes: c.raw_bytes().to_vec() }
+}
+
+#[test]
+fn a_replaced_list_or_a_made_up_start_changes_nothing() {
+    let (mut a, mut b) = (dev(1), dev(2));
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    let bad = raw(&mut a, SITE, |d, _| d.put(ROOT, "calls", 1).unwrap());
+    assert_eq!(a.take(vec![bad], NOW).new, 1);
+    assert_eq!(shown(&a), [css(1)]);
+    a.keep(&morph(&[css(2)]), NOW + 9).unwrap();
+    assert_eq!(shown(&a), [css(2)]);
+
+    let mut d = AutoCommit::new();
+    act_as(&mut d, ActorId::from(vec![0; 16])).unwrap();
+    d.put(ROOT, "x", 1).unwrap();
+    d.commit_with(CommitOptions::default().with_time(0));
+    let start = Change { item: Item::morph(SITE), bytes: d.get_changes(&[])[0].raw_bytes().to_vec() };
+    assert_eq!(b.take(vec![start], NOW).refused.len(), 1);
+    // One that never had the list at all.
+    let mut d = AutoCommit::new();
+    act_as(&mut d, ActorId::from(vec![8; 20])).unwrap();
+    d.put(ROOT, "x", 1).unwrap();
+    d.commit_with(CommitOptions::default().with_time(NOW as i64));
+    let none = Change { item: Item::morph(SITE), bytes: d.get_changes(&[])[0].raw_bytes().to_vec() };
+    assert_eq!(b.take(vec![none], NOW).new, 1);
+    assert!(shown(&b).is_empty());
+    b.keep(&morph(&[css(3)]), NOW + 10).unwrap();
+    assert_eq!(shown(&b), [css(3)]);
+    meet(&mut a, &mut b, NOW);
+    assert_eq!(shown(&a), shown(&b));
+}
+
+#[test]
+fn a_change_numbered_near_the_end_is_refused() {
+    for start in [2u64, 1000, u32::MAX as u64 - 1, u32::MAX as u64, u32::MAX as u64 + 5] {
+        let mut a = dev(1);
+        a.keep(&morph(&[css(1)]), NOW).unwrap();
+        let bad = raw(&mut a, SITE, |d, _| d.put(ROOT, "note", 1).unwrap());
+        let mut e = Raw::from_bytes(bad.bytes).unwrap().decode();
+        e.start_op = start.try_into().unwrap();
+        e.hash = None;
+        let bad = Change { item: bad.item, bytes: Raw::from(e).raw_bytes().to_vec() };
+        let report = a.take(vec![bad], NOW);
+        assert_eq!((report.new, report.refused.len()), (0, 1), "{start}: {report:?}");
+        a.keep(&morph(&[css(2)]), NOW + 9).unwrap();
+    }
+}
+
+#[test]
+fn a_small_change_that_claims_millions_is_refused_at_once() {
+    let mut a = dev(1);
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    let nulls = raw(&mut a, SITE, |d, l| d.splice(l, 0, 0, (0..200_000).map(|_| ScalarValue::Null)).unwrap());
+    assert!(nulls.bytes.len() < 500);
+    let many = raw(&mut a, SITE, |d, l| (0..5000).for_each(|i| d.insert(l, 0, format!("{{\"css\":\"{i}\"}}")).unwrap()));
+    let packed = Raw::from_bytes(many.bytes.clone()).unwrap().bytes().to_vec();
+    assert!(packed.len() < many.bytes.len());
+    for bytes in [nulls.bytes, many.bytes, packed] {
+        let t = std::time::Instant::now();
+        assert_eq!(a.take(vec![Change { item: Item::morph(SITE), bytes }], NOW).refused.len(), 1);
+        assert!(t.elapsed().as_millis() < 200, "{:?}", t.elapsed());
+    }
+    assert_eq!(shown(&a), [css(1)]);
+}
+
+/// Any bytes at all: refused or taken, never a panic, and the person can
+/// still keep their morph.
+#[test]
+fn broken_and_made_up_bytes_never_panic() {
+    let mut a = dev(1);
+    a.keep(&morph(&[css(1), css(2)]), NOW).unwrap();
+    let good = raw(&mut a, SITE, |d, l| {
+        d.insert(l, 1, css(3).to_string()).unwrap();
+        d.delete(l, 0).unwrap();
+        d.put(ROOT, "gone", 7).unwrap();
+    });
+    let mut r = Rng(3);
+    let mut taken = 0;
+    for n in 0..4000 {
+        let mut bytes = good.bytes.clone();
+        for _ in 0..1 + r.below(3) {
+            let i = 9 + r.below(bytes.len() - 9);
+            bytes[i] = if r.below(2) == 0 { r.below(256) as u8 } else { bytes[i] ^ (1 << r.below(8)) };
+        }
+        // A right checksum, or none of this gets past the first check.
+        let sum = sha2::Sha256::digest(&bytes[8..]);
+        bytes[4..8].copy_from_slice(&sum[..4]);
+        let mut b = a.clone();
+        let report = b.take(vec![Change { item: Item::morph(SITE), bytes }], NOW);
+        taken += report.new;
+        if report.new > 0 {
+            let _ = (b.morph(SITE), b.versions(SITE));
+            b.keep(&morph(&[css(n)]), NOW + 9).unwrap();
+            assert_eq!(shown(&b), [css(n)]);
+        }
+    }
+    assert!(taken > 50, "{taken} got through, too few to mean much");
+}
+
+#[test]
+fn one_bad_morph_does_not_stop_the_others() {
+    let p = Folder::new("e");
+    let (mut a, mut b) = (dev(1), dev(2));
+    b.keep(&site(&"a".repeat(255), &[css(1)]), NOW).unwrap();
+    b.keep(&site("z.test", &[css(1)]), NOW).unwrap();
+    meet(&mut a, &mut b, NOW);
+    let wrote = a.write(&p.0).unwrap();
+    assert_eq!((wrote.sites, wrote.failed.len()), (vec!["z.test".to_string()], 1));
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_is_not_an_emptied_one() {
+    let p = Folder::new("f");
+    let mut a = dev(1);
+    morph(&[css(1)]).save(&p.0).unwrap();
+    a.absorb(&p.0, NOW).unwrap();
+    std::fs::rename(p.0.join("lenses"), p.0.join("elsewhere")).unwrap();
+    assert!(a.absorb(&p.0, NOW + 1).is_err());
+    assert!(a.write(&p.0).is_err());
+    assert_eq!(shown(&a), [css(1)]);
 }
