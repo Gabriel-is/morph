@@ -4,7 +4,9 @@
 
 **Verdict: adopt.** The parts that make Morph Morph carry over: page morphs run from the Mac's script and file format unchanged, and tracker blocking is as strong as on the Mac, stronger in one place. What stays behind is everything built on Chromium's automation (agents driving pages) and anything that needs Apple's approval as a browser.
 
-**Not checked:** a real iPhone, real websites, memory and battery use, and how the app looks and feels. All of this is from automated tests against local pages; nobody has used the app by hand yet.
+**Tried on a real iPhone** (2026-12-26): it installs, opens, and signs in to a Google account with a password. Signing in with a passkey doesn't work.
+
+**Not checked:** other real websites, "Continue with Google" on another site, memory and battery use, and how the app looks and feels. Everything else here is from automated tests against local pages.
 
 ## What carries over
 
@@ -38,18 +40,18 @@
 
 ## Apple account and money
 
-Nothing here needed an account. What each step needs:
+The simulator work needed no account. What each step needs:
 
 | Step | Needs |
 |---|---|
 | Simulator | Nothing |
 | Your own iPhone, from Xcode | A free Apple account is enough, but then the app stops after 7 days and has to be installed again, at most 3 such apps per phone. |
-| TestFlight, App Store | The paid developer program. `docs/design/security.md` says Gabe already has a paid account; if it's current, this costs nothing new. **Stopped here, as asked.** |
+| TestFlight, App Store | The paid developer program. The phone build was signed with a profile that lasts a year, not 7 days, so the account in use looks like a current paid one and this should cost nothing new. **Stopped here, as asked.** |
 | Being the default browser | Apple's approval on request (`com.apple.developer.web-browser`). One browser maker on Apple's forum says theirs was declined. |
 
-**The approval matters beyond "default".** Without it the app has no service workers (measured), so some sites lose offline use and similar features. An Apple engineer says passkeys need it as well. With the approval switched on in the simulator, service workers run, and trackers inside them were still blocked.
+**The approval matters beyond "default".** Without it the app has no service workers (measured), so some sites lose offline use and similar features. An Apple engineer says passkeys need it as well, and on the real phone Google's passkey sign-in didn't work without it. With the approval switched on in the simulator, service workers run, and trackers inside them were still blocked.
 
-**Biggest unknown: signing in with Google.** Google says it refuses sign-in from web views inside apps. Whether it treats Morph that way has to be tried with a real account on a real phone, before building much more.
+**Signing in with Google works, with a password.** This was the biggest unknown, because Google says it refuses sign-in from web views inside apps. It let Morph in on the real phone (one account, one try). Google's rule is written about the "Continue with Google" step that other sites use, and that hasn't been tried yet.
 
 Sources:
 - Free account limits: https://developer.apple.com/support/compare-memberships
@@ -63,7 +65,7 @@ Sources:
 
 | # | Bite | Size |
 |---|---|---|
-| 1 | **Try it on a real phone:** Google sign-in, five everyday sites, memory, battery | 1 bite, needs Gabe |
+| 1 | **Try it on a real phone:** Google sign-in (done), "Continue with Google", five everyday sites, memory, battery | 1 bite, needs Gabe |
 | 2 | Short design doc for the app: how it looks and moves (D7) | 1, needs Gabe |
 | 3 | App shell: address bar, tabs, private tabs, downloads, page errors | 3–4 |
 | 4 | Tracking at the Mac's level: cookie limit, forget a site, link codes, list updates | 2–3 |
@@ -79,5 +81,6 @@ Needs Xcode, `xcodegen` and the filter lists (`./scripts/fetch-filters.sh`). Fro
 
 - `./build.sh` converts the lists and makes the Xcode project; then run it from Xcode on a simulator.
 - `./test.sh` runs the 12 tests.
+- On a real iPhone, build with `CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=<your team> -allowProvisioningUpdates` and install with `xcrun devicectl device install app`. The team stays out of the project file.
 
 Kept morphs, `Bookmarks` and `History` go in the app's Documents folder.
