@@ -1,0 +1,13 @@
+! Element hiding for 41-ad-boxes.test.js
+##.ad-box
+###ad-top
+##.sponsor
+##.late-ad
+##.wrap > .ad-inner
+##[data-ad-slot]
+##.bad:unknown-thing(x)
+127.0.0.1##.house-ad
+example.test##.other-site
+127.0.0.1#@#.sponsor
+@@||localhost^$generichide
+localhost##.house-ad

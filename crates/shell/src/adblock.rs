@@ -136,6 +136,22 @@ pub fn init(dir: &Path) -> Result<Loaded, String> {
     Ok(Loaded { lists: entries.len(), rules, millis: started.elapsed().as_millis() })
 }
 
+/// Are there lists, not only the built-in one?
+pub fn has_lists() -> bool {
+    ENGINE.get().is_some()
+}
+
+/// What to hide on the page at `url`.
+pub fn cosmetic(url: &str) -> Option<adblock::cosmetic_filter_cache::UrlSpecificResources> {
+    ENGINE.get().map(|e| e.url_cosmetic_resources(url))
+}
+
+/// The lists' general selectors about these class names and ids, but not the
+/// ones in `keep`.
+pub fn cosmetic_for(classes: &[&str], ids: &[&str], keep: &std::collections::HashSet<String>) -> Vec<String> {
+    ENGINE.get().map(|e| e.hidden_class_id_selectors(classes, ids, keep)).unwrap_or_default()
+}
+
 pub fn enabled() -> bool {
     FLOOR.get().is_some() || ENGINE.get().is_some()
 }

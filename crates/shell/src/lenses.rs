@@ -94,6 +94,7 @@ pub fn install(browser: &Browser, fresh: bool) {
     let source = SCRIPT.lock().unwrap().clone();
     if fresh {
         marks::watch(browser);
+        crate::hide::watch(browser);
     }
     marks::set_script(browser, (!source.is_empty()).then(|| json!({ "source": source, "worldName": "morph", "runImmediately": fresh })));
 }

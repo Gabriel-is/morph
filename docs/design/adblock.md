@@ -17,7 +17,7 @@ Grab (Gabe's Chrome MV3 extension) blocks ads and trackers with **EasyList + Eas
 ## Bites
 1. **Network blocking + deterministic tests** (this PR). A committed test list; the fixture server records which requests actually arrive; covers first-party vs third-party, exception rules, and never blocking the document.
 2. Grab's custom rules (`grab.json`, converted) plus list download and refresh; on by default.
-3. Cosmetic hiding: generic and site-specific element hiding (Grab's `cosmetic.css` / adblock-rust cosmetic resources) injected into each frame.
+3. Cosmetic hiding: generic and site-specific element hiding (Grab's `cosmetic.css` / adblock-rust cosmetic resources) injected into each frame. **Done 2026-12-26** for the top page (`crates/shell/src/hide.rs`, `hide.js`); frames of the same site, and rules that need more than a CSS selector, are left.
 4. Per-site off switch plus stats as commands (MCP `adblock_status`, `adblock_toggle`).
 
 ## Failure modes
