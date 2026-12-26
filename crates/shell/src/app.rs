@@ -382,6 +382,7 @@ fn arrived(b: &Browser, opened: &RefCell<Option<Opened>>) {
 /// A browser is gone. UI thread.
 fn left(id: i32) {
     crate::marks::forget(id);
+    crate::hide::forget(id);
     crate::applinks::forget(id);
     let (known, empty) = BROWSERS.with(|v| {
         let mut v = v.borrow_mut();

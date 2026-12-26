@@ -60,8 +60,8 @@ pub struct Config {
     pub test_app_link: Option<bool>,
     /// Test hook (`--test-only-pick-file`): see picker.rs.
     pub test_pick_file: Option<String>,
-    /// Test hook (`--test-only-background`): a window that never takes the
-    /// focus or a Dock icon, so tests don't interrupt whoever uses this Mac.
+    /// Test hook (`--test-only-background`): a window without a Dock
+    /// icon. (It does take the focus as it opens.)
     pub background: bool,
     /// Orderly-shutdown deadline (`--shutdown-deadline-ms`, default 10 s).
     pub shutdown_deadline: std::time::Duration,

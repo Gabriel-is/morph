@@ -3,12 +3,15 @@
 // fixture's CSP blocks inline styles and scripts, as many real sites do.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { launchMorph, serveFixtures, connectBridge } from '../lib/harness.js';
+import { FIXTURES, launchMorph, serveFixtures, connectBridge } from '../lib/harness.js';
 
-async function setup(t) {
+// Without ad lists, whose hiding rules are a style list of Morph's too.
+const NO_LISTS = `--adblock-lists=${FIXTURES}/filters-none`;
+
+async function setup(t, extraArgs = []) {
   const site = await serveFixtures();
   t.after(() => site.close());
-  const morph = await launchMorph({ url: site.url('lens.html'), loopback: true });
+  const morph = await launchMorph({ url: site.url('lens.html'), loopback: true, extraArgs });
   t.after(() => morph.close());
   const mcp = await connectBridge(morph);
   t.after(() => mcp.close());
@@ -169,7 +172,7 @@ test('ordinary styling still works: variables, fonts, nesting, animations, gradi
 });
 
 test('a call that is refused, or matches nothing, does not count as a remix', async (t) => {
-  const { mcp, page } = await setup(t);
+  const { mcp, page } = await setup(t, [NO_LISTS]);
   await assert.rejects(mcp.tool('apply_lens', { changes: [{ do: 'hide', selector: '#promo' }, { do: 'text', selector: '#del', text: 'x' }] }));
   assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0, 'nothing stays behind');
   assert.match((await mcp.tool('remove_lens')).digest, /this page isn't remixed/);

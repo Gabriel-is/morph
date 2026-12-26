@@ -17,6 +17,7 @@ mod applinks;
 mod approval;
 mod cdp_socket;
 mod config;
+mod hide;
 mod import;
 mod keychain;
 mod lenses;
