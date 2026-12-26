@@ -329,7 +329,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         web?.evaluateJavaScript("[location.href, opener !== null]", in: nil, in: .defaultClient) { [weak self] r in
             // A busy page can answer after the next one has taken its place.
             guard let self, arrivals == asked, case .success(let v) = r, let v = v as? [Any], v.count == 2 else { return }
-            if let s = v[0] as? String, let u = URL(string: s) { arrived(at: u) }
+            arrived(at: Address.said(v[0]))
             if talks, v[1] as? Bool == false { talks = false; tabs?.rest() }
         }
     }

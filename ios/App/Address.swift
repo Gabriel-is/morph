@@ -63,5 +63,12 @@ enum Address {
         return name + (url.port.flatMap { $0 == usual ? nil : ":\($0)" } ?? "")
     }
 
+    /// The address a page says it has. WebKit allows names that `URL` doesn't,
+    /// such as "a{b.test". No name at all is better than an earlier guess.
+    static func said(_ s: Any) -> URL {
+        let s = s as? String ?? ""
+        return URL(string: s) ?? s.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed.union(.init(charactersIn: "%#[]"))).flatMap { URL(string: $0) } ?? URL(string: "about:blank")!
+    }
+
     static func warning(_ url: URL?) -> String { site(url).isEmpty || url?.scheme == "https" ? "" : "Not secure · " }
 }
