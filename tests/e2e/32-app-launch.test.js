@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchMorph, morphBinary, RUNTIME_DIR } from '../lib/harness.js';
@@ -37,6 +37,18 @@ test('the bundle says it opens web links and pages, and marks app launches', { s
   assert.ok(page.LSItemContentTypes.includes('public.html'));
   assert.equal(page.LSHandlerRank, 'Alternate', 'never takes HTML files from another app');
   assert.equal(info.LSEnvironment[MARK], '1');
+});
+
+test('macOS is told why Morph asks for the camera and the rest', { skip: !MAC }, () => {
+  const contents = join(morphBinary(), '../..');
+  const apps = readdirSync(join(contents, 'Frameworks')).filter((f) => f.endsWith('.app')).map((f) => join(contents, 'Frameworks', f, 'Contents'));
+  assert.ok(apps.length > 0);
+  for (const app of [contents, ...apps]) {
+    const info = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', join(app, 'Info.plist')], { encoding: 'utf8' }));
+    for (const what of ['Camera', 'Microphone', 'Location', 'BluetoothAlways', 'LocalNetwork', 'WebBrowserPublicKeyCredential']) {
+      assert.match(info[`NS${what}UsageDescription`] ?? '', /^(Sites you allow|Morph|You) can then .+\.$/, `${what} in ${app}`);
+    }
+  }
 });
 
 test('opened as an app, Morph shows a window on the kept profile, and passes the mark to nothing', { skip: !MAC }, async (t) => {
