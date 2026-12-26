@@ -14,6 +14,20 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 
 const SCRIPT: &str = include_str!("hide.js");
+/// Chromium's settings, with a line about the lists at the bottom of its menu.
+const SETTINGS: &str = "chrome://settings";
+const NOTE: &str = r#"(text) => {
+  const note = document.createElement('div');
+  note.id = 'morph-lists';
+  note.textContent = text;
+  note.style = 'position: fixed; inset: auto auto 0 0; width: 218px; padding: 16px 24px; font: 12px/1.5 system-ui; color: light-dark(#5f6368, #9aa0a6); pointer-events: none';
+  const wide = matchMedia('(min-width: 981px)'); // narrower, the menu isn't there
+  const show = () => { note.hidden = !wide.matches; };
+  wide.addEventListener('change', show);
+  show();
+  document.documentElement.style.colorScheme = 'light dark';
+  document.body.append(note);
+}"#;
 
 /// The reply a browser's page is waiting for. A newer page replaces it.
 enum Expect {
@@ -54,7 +68,7 @@ fn ask(browser: &Browser, method: &str, params: Value, then: Expect) {
 /// A page has begun: `frame` is its main frame.
 fn begin(browser: &Browser, frame: &Value) {
     let url = frame["url"].as_str().unwrap_or_default();
-    if url.starts_with("http://") || url.starts_with("https://") {
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with(SETTINGS) {
         ask(browser, "Page.createIsolatedWorld", json!({ "frameId": frame["id"], "worldName": "morph-hide" }), Expect::World(url.to_string()));
     } else {
         EXPECT.with(|e| e.borrow_mut().remove(&browser.identifier()));
@@ -78,6 +92,10 @@ fn names(v: &Value) -> Vec<&str> {
 fn answered(browser: &Browser, expect: Expect, v: &Value) {
     match expect {
         Expect::Frames => begin(browser, &v["frameTree"]["frame"]),
+        Expect::World(url) if url.starts_with(SETTINGS) => {
+            let (Some(context), Some(host)) = (v["executionContextId"].as_i64(), browser.host()) else { return };
+            send(&host, "Runtime.evaluate", json!({ "expression": format!("({NOTE})({})", json!(crate::lists::line())), "contextId": context }));
+        }
         Expect::World(url) => {
             let (Some(context), Some(found)) = (v["executionContextId"].as_i64(), crate::adblock::cosmetic(&url)) else { return };
             let css = json!(rules(found.hide_selectors));
