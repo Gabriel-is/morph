@@ -203,6 +203,7 @@ import WebKit
         w.stopLoading()
         w.removeFromSuperview()
         (web, shown, asked, opener) = (nil, nil, nil, nil)
+        arrivals += 1 // what it still answers doesn't count
         (loading, progress, bar, trouble) = (false, 1, Shrink(), nil)
         (morph, peeking) = (Morphed(), false)
         (resend, covered, questioned, declined) = (.no, false, nil, nil)

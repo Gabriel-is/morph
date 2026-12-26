@@ -434,6 +434,21 @@ import XCTest
         XCTAssertEqual(p.saved?.url.host(), "other.morph.test")
     }
 
+    /// Nor does one from a page that has gone to sleep.
+    func testALateAnswerDoesNotCountForASleepingTab() async throws {
+        let p = page(engine())
+        try await opened(p, "/page?t=A")
+        p.ask()
+        p.sleep()
+        XCTAssertNil(p.web)
+        try await Task.sleep(for: .milliseconds(300))
+        // Until its page is back, a tab that wakes has nothing to stop at.
+        p.go("https://slow.test/never")
+        try await until("it to go out") { try await arrived().contains { $0.host == "slow.test" } }
+        p.stop()
+        XCTAssertEqual(p.url?.host(), "slow.test")
+    }
+
     /// Trying again, the page underneath stays out of sight whatever it does.
     func testThePageUnderneathStaysCoveredDuringARetry() async throws {
         let p = page(engine())
