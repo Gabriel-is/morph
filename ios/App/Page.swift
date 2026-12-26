@@ -160,8 +160,16 @@ import WebKit
 
     private func titled(_ t: String) {
         title = t
-        if let shown { engine.library.named(shown, t) }
+        // Only the page knows which address this name is for: one that moves
+        // on by itself changes both. At most a few times a second.
+        guard naming == nil, web != nil else { return }
+        naming = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            self?.naming = nil
+            self?.ask()
+        }
     }
+    @ObservationIgnored private var naming: Task<Void, Never>?
 
     // ---- Sleeping and waking ----
 
@@ -266,7 +274,11 @@ import WebKit
     func lookAgain() {
         looks += 1
         let n = looks
-        Task { if let now = await lens(["state": true]).map(Morphed.init), n == looks { morph = now } }
+        Task {
+            guard let now = await lens(["state": true]).map(Morphed.init), n == looks else { return }
+            morph = now
+            if let w = worn, now.on || now.again || now.site != w.site { worn = nil }
+        }
     }
 
     /// Adds a look. Returns why not, if it can't.
@@ -284,7 +296,10 @@ import WebKit
         showOriginal(on)
     }
 
-    func showOriginal(_ original: Bool) { Task { _ = await lens(original ? ["remove": true, "shelve": true] : ["again": true]) } }
+    func showOriginal(_ original: Bool) {
+        let site = morph.site
+        Task { _ = await lens(original ? ["site": site, "remove": true, "shelve": true] : ["site": site, "again": true]) }
+    }
 
     /// Only your own tap calls this. `site` is the one that was on the button.
     func keep(on site: String) async throws {
@@ -310,11 +325,13 @@ import WebKit
     private func morphChanged(on site: String, from old: [Any]?, to new: [Any]) {
         guard let old else { return }
         if let w = worn, w.site == site, w.has(old) { worn = nil }
-        if morph.site == site, morph.on || morph.again, morph.has(old) { Task { await wear(new, on: site) } }
+        if morph.site == site, morph.on || morph.again, morph.has(old) { put(new, on: site, original: morph.again) }
     }
     private var others: [Page] { tabs?.all.filter { $0 !== self } ?? [] }
 
     private func rememberMorph() {
+        // Not on the page again yet since the last time.
+        if worn != nil, !morph.on, !morph.again { return }
         if peeking { (morph.on, morph.again) = (true, false) } // a hold ends here
         let kept = engine.morphs.kept[morph.site].map { morph.has($0.calls) } ?? false
         worn = (morph.on || morph.again) && !kept ? morph : nil
@@ -322,11 +339,18 @@ import WebKit
 
     /// Put back what you were trying out, the way you left it.
     private func wearAgain() {
-        guard let w = worn else { return }
-        worn = nil
+        if let w = worn { put(w.calls, on: w.site, original: w.again) } else {
+            Task {
+                guard let now = await lens(["state": true]).map(Morphed.init), engine.morphs.isFormer(now) else { return }
+                put(engine.morphs.kept[now.site]?.calls ?? [], on: now.site, original: now.again)
+            }
+        }
+    }
+
+    private func put(_ calls: [Any], on site: String, original: Bool) {
         Task {
-            guard await wear(w.calls, on: w.site) == nil, w.again else { return }
-            await lens(["site": w.site, "remove": true, "shelve": true])
+            guard await wear(calls, on: site) == nil, original else { return }
+            await lens(["site": site, "remove": true, "shelve": true])
         }
     }
 }
@@ -361,10 +385,11 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
 
     func ask() {
         let asked = arrivals
-        web?.evaluateJavaScript("[location.href, opener !== null]", in: nil, in: .defaultClient) { [weak self] r in
+        web?.evaluateJavaScript("[location.href, opener !== null, document.title.slice(0, 300)]", in: nil, in: .defaultClient) { [weak self] r in
             // A busy page can answer after the next one has taken its place.
-            guard let self, arrivals == asked, case .success(let v) = r, let v = v as? [Any], v.count == 2 else { return }
+            guard let self, arrivals == asked, case .success(let v) = r, let v = v as? [Any], v.count == 3 else { return }
             arrived(at: Address.said(v[0]))
+            if let shown, let name = v[2] as? String { engine.library.named(shown, name) }
             if talks, v[1] as? Bool == false { talks = false; tabs?.rest() }
         }
     }
@@ -375,7 +400,6 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         if !counted || u != shown {
             counted = true
             engine.library.visited(u)
-            engine.library.named(u, web?.title ?? "")
         }
         guard u != shown else { return }
         // An address you asked for since stays in the bar.

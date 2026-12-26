@@ -10,8 +10,12 @@
 use serde_json::{Value, json};
 use std::path::Path;
 
-const MAX_FILE: u64 = 256 << 20;
-const MAX_UNPACKED: usize = 128 << 20;
+// Years of history are about 25 MB. As JSON it takes several times that much
+// memory, and iOS ends an app that takes too much.
+const MAX_FILE: u64 = 64 << 20;
+const MAX_UNPACKED: usize = 64 << 20;
+/// Longer than any name; also how far to look for the end of one.
+const MAX_NAME: usize = 2048;
 /// Folders deeper than this end up in the one above.
 const MAX_DEPTH: usize = 40;
 
@@ -60,9 +64,9 @@ impl Found {
         let v: Value = serde_json::from_str(&text).map_err(|_| unknown())?;
         if let Some(roots) = v["roots"].as_object() {
             for name in ["bookmark_bar", "other", "synced"] {
-                if let Some(n) = roots.get(name).and_then(|r| self.node(r, 0)) && n["children"].as_array().is_some_and(|c| !c.is_empty()) {
-                    self.bookmarks.push(n);
-                }
+                let mut found = vec![];
+                roots.get(name).inspect(|r| self.node(r, 0, &mut found));
+                self.bookmarks.extend(found.into_iter().filter(|n| n["children"].as_array().is_some_and(|c| !c.is_empty())));
             }
             return Ok(());
         }
@@ -74,22 +78,25 @@ impl Found {
             }
             let Some(url) = h["url"].as_str().filter(|u| is_web(u)) else { continue };
             let last = h["time_usec"].as_f64().unwrap_or_default() / 1e6;
-            self.history.push(json!({ "url": url, "title": h["title"].as_str().unwrap_or_default(), "last": last, "count": h["visits_count"].as_u64().unwrap_or(1).max(1) }));
+            self.history.push(json!({ "url": url, "title": short(h["title"].as_str().unwrap_or_default()), "last": last, "count": h["visits_count"].as_u64().unwrap_or(1).clamp(1, 1_000_000) }));
         }
         Ok(())
     }
 
     /// Chromium's own format.
-    fn node(&mut self, n: &Value, depth: usize) -> Option<Value> {
+    fn node(&mut self, n: &Value, depth: usize, out: &mut Vec<Value>) {
         let name = n["name"].as_str().unwrap_or_default();
-        if let Some(children) = n["children"].as_array() {
-            if depth >= MAX_DEPTH {
-                return None;
+        if let Some(all) = n["children"].as_array() {
+            let mut children = vec![];
+            for c in all {
+                self.node(c, depth + 1, if depth < MAX_DEPTH { &mut children } else { out });
             }
-            let children: Vec<Value> = children.iter().filter_map(|c| self.node(c, depth + 1)).collect();
-            return Some(json!({ "name": name, "children": children }));
+            if depth < MAX_DEPTH {
+                out.push(json!({ "name": short(name), "children": children }));
+            }
+        } else if let Some(url) = n["url"].as_str() {
+            out.extend(self.bookmark(name, url));
         }
-        self.bookmark(name, n["url"].as_str()?)
     }
 
     /// Only web pages: a script or a file that opens on a tap is a risk, and
@@ -99,7 +106,7 @@ impl Found {
             self.skipped += 1;
             return None;
         }
-        Some(json!({ "name": if name.trim().is_empty() { url } else { name.trim() }, "url": url }))
+        Some(json!({ "name": if name.trim().is_empty() { url } else { short(name.trim()) }, "url": url }))
     }
 
     /// The bookmarks page: `<DL>` holds `<DT><H3>folder</H3><DL>…</DL>` and
@@ -168,24 +175,20 @@ fn tag_at(s: &str) -> &str {
     s
 }
 
+fn short(s: &str) -> &str {
+    &s[..s.floor_char_boundary(MAX_NAME)]
+}
+
+/// The name of a bookmark or folder, up to the tag that ends it. If that's
+/// nowhere near, only as far as the next tag, so a file full of names that
+/// never end is still read once.
 fn text_until(rest: &mut &str, end: &str) -> String {
-    let mut at = 0;
-    while let Some(i) = rest[at..].find('<') {
-        at += i;
-        if starts_with(&rest[at..], end) {
-            break;
-        }
-        at += 1;
-    }
-    let text = if at == 0 || !starts_with(&rest[at..], end) {
-        // Not closed: only as far as the next tag.
-        let n = rest.find('<').unwrap_or(rest.len());
-        &rest[..n]
-    } else {
-        &rest[..at]
-    };
+    let near = short(rest);
+    let next = near.match_indices('<').map(|(i, _)| &near[i..]).find(|t| ["</a", "</h3", "</dl", "<a", "<h3", "<dl", "<dt"].iter().any(|n| starts_with(t, n)));
+    let close = next.filter(|t| starts_with(t, end)).map(|t| near.len() - t.len());
+    let text = &rest[..close.or_else(|| rest.find('<')).unwrap_or(rest.len())];
     *rest = &rest[text.len()..];
-    decode(text)
+    decode(short(text))
 }
 
 fn attribute(tag: &str, name: &str) -> Option<String> {
@@ -211,7 +214,7 @@ fn decode(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let c = rest.find(';').filter(|n| *n <= 10).and_then(|n| {
+        let c = rest.bytes().take(11).position(|b| b == b';').and_then(|n| {
             let c = match &rest[1..n] {
                 "amp" => Some('&'),
                 "lt" => Some('<'),
@@ -404,6 +407,37 @@ mod tests {
         let s = got.to_string();
         assert!(s.contains("a.test") && s.contains("b.test"));
         assert!(serde_json::from_str::<Value>(&s).is_ok());
+    }
+
+    #[test]
+    fn too_deep_in_chromiums_file_moves_up() {
+        let mut v = json!({ "name": "A", "url": "https://a.test/" });
+        for _ in 0..60 {
+            v = json!({ "name": "f", "children": [v, { "name": "S", "url": "javascript:1" }] });
+        }
+        let got = from(json!({ "roots": { "other": v } }).to_string().as_bytes()).unwrap();
+        assert_eq!(got["skipped"], 60);
+        assert_eq!(got.to_string().matches("https://a.test/").count(), 1);
+        assert_eq!(got.to_string().matches("children").count(), MAX_DEPTH);
+    }
+
+    /// Files made to waste time: each takes seconds at most, not hours.
+    #[test]
+    fn floods_end_soon() {
+        for flood in ["<a>", "<h3>", "<a href=http://a.test/>", "&", "<a href='", "<a =", "<b", "<dl>", "<a>&&&&&&&&&&&&&&&&"] {
+            let page = format!("<!DOCTYPE NETSCAPE-Bookmark-file-1>{}", flood.repeat(3_000_000 / flood.len()));
+            let began = std::time::Instant::now();
+            let _ = from(page.as_bytes());
+            let took = began.elapsed();
+            println!("{flood}: {took:?}");
+            assert!(took.as_secs() < 10, "{flood}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn a_count_too_big_to_be_true() {
+        let h = history("history").replace("\"visits_count\":3", "\"visits_count\":9223372036854775807");
+        assert_eq!(from(h.as_bytes()).unwrap()["history"][0]["count"], 1_000_000);
     }
 
     /// Any damage at all: an answer or a reason, never a panic.

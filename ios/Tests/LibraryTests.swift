@@ -27,7 +27,7 @@ import XCTest
         p.stop()
         let all = e.library.history()
         XCTAssertEqual(all.map(\.url.absoluteString), ["/inside", "/page?t=B", "/page?t=A"].map { "https://\(site)\($0)" }, "what never arrived isn't there")
-        XCTAssertEqual(all.map(\.title).dropFirst(), ["B", "A"])
+        try await until("their names") { e.library.history().map(\.title) == ["B", "B", "A"] }
         // Waking a tab isn't a visit.
         let was = all[0].last
         t.open()
@@ -35,6 +35,57 @@ import XCTest
         try await until("it to be back") { p.web != nil && !p.loading && p.web?.url != nil }
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(e.library.history().first?.last, was)
+    }
+
+    /// A site that changes its address and title without loading.
+    func testEachAddressKeepsItsOwnName() async throws {
+        let e = engine(), p = page(e)
+        p.go("https://\(site)/page?t=First")
+        try await until("its name") { e.library.history().first?.title == "First" }
+        for (n, script) in ["history.pushState(null, '', '/1'); document.title = 'One'", "history.pushState(null, '', '/2'); setTimeout(() => document.title = 'Two', 100)", "document.title = 'Three'; history.pushState(null, '', '/3')"].enumerated() {
+            try await js(p, script)
+            try await until("page \(n + 1)") { e.library.history().first?.title == ["One", "Two", "Three"][n] }
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        XCTAssertEqual(e.library.history().map(\.title), ["Three", "Two", "One", "First"])
+        // One that never stops changing its name.
+        try await js(p, "let n = 0; setInterval(() => document.title = 'x'.repeat(5000) + n++, 1)")
+        let was = e.library.turns
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertLessThan(e.library.turns - was, 6)
+        XCTAssertLessThanOrEqual(e.library.history().first?.title.count ?? 0, 300)
+    }
+
+    func testOtherAlphabets() {
+        let l = library()
+        l.visited(url("https://a.test/")); l.named(url("https://a.test/"), "Мій Київ")
+        l.visited(url("https://uk.test/%D0%9A%D0%B8%D1%97%D0%B2"))
+        l.visited(url("https://b.test/")); l.named(url("https://b.test/"), "Café")
+        XCTAssertEqual(l.history("київ").map(\.url.host), ["a.test"])
+        XCTAssertEqual(Set(l.history("Київ").map(\.url.host)), ["a.test", "uk.test"])
+        XCTAssertEqual(l.history("мій київ").count, 1)
+        XCTAssertEqual(l.history("CAFÉ").count, 1)
+    }
+
+    /// A damaged file is put aside, and history goes on.
+    func testDamagedHistoryStartsAgain() throws {
+        let dir = folder(), f = dir.appending(path: "History/history"), a = url("https://a.test/")
+        try FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 9000).write(to: f)
+        let l = library(dir)
+        l.visited(a)
+        XCTAssertEqual(l.history().count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.path + ".damaged"))
+        l.forgetAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.path + ".damaged"))
+        // One that just can't be opened now is left alone.
+        l.visited(a)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.path)
+        let locked = library(dir)
+        locked.visited(a)
+        XCTAssertEqual(locked.history().count, 0)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.path)
+        XCTAssertEqual(locked.history().count, 1)
     }
 
     func testSearchingAndForgetting() throws {
@@ -95,14 +146,25 @@ import XCTest
         try Data("<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><DT><A HREF=\"https://b.test/\">B</A><DT><A HREF=\"javascript:1\">S</A></DL>".utf8).write(to: page)
         let marks = await l.bring(page)
         XCTAssertEqual(marks, "Added 1 bookmark and 0 pages of history. Left out 1 bookmark that isn't a web page.")
+        // A count that's too big, and history that can't be opened.
+        try Data(#"{"metadata":{"data_type":"history"},"history":[{"url":"https://big.test/","time_usec":\#(now),"visits_count":9223372036854775807}]}"#.utf8).write(to: file)
+        _ = await l.bring(file)
+        XCTAssertEqual(l.history("big").first?.count, 1_000_000)
+        let zip = dir.appending(path: "broken.zip")
+        try Data("PK".utf8).write(to: zip)
+        l.bringOver(zip)
+        XCTAssertTrue(l.bringing)
+        try await until("an answer") { l.said != nil }
+        XCTAssertTrue(l.said!.contains("damaged") && l.said!.contains("Delete the file now"), l.said!)
         let bad = await l.bring(dir.appending(path: "Morph"))
         XCTAssertFalse(bad.hasPrefix("Added"), bad)
     }
 
-    func testALongHistoryIsQuick() throws {
+    func testALongHistoryIsQuick() async throws {
         let l = library()
         let began = ContinuousClock.now
-        XCTAssertEqual(try l.add((0..<50_000).map { Visit(url: url("https://s\($0 % 900).test/page/\($0)"), title: "Page number \($0)", last: .now - Double($0)) }), 50_000)
+        let new = try await l.add((0..<50_000).map { Visit(url: url("https://s\($0 % 900).test/page/\($0)"), title: "Page number \($0)", last: .now - Double($0)) })
+        XCTAssertEqual(new, 50_000)
         let added = ContinuousClock.now
         XCTAssertEqual(l.history("number 49999").count, 1)
         let found = ContinuousClock.now

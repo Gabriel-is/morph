@@ -84,9 +84,11 @@ struct Found: Sendable {
         var n = 0
         func merge(_ new: [Bookmark], into old: inout [Bookmark]) {
             var urls = Set(old.compactMap(\.url))
+            var folders = Dictionary(old.indices.filter { old[$0].children != nil }.map { (old[$0].name, $0) }, uniquingKeysWith: { a, _ in a })
             for b in new {
                 if let c = b.children {
-                    let i = old.firstIndex { $0.children != nil && $0.name == b.name } ?? { old.append(Bookmark(name: b.name, children: [])); return old.count - 1 }()
+                    let i = folders[b.name] ?? { old.append(Bookmark(name: b.name, children: [])); return old.count - 1 }()
+                    folders[b.name] = i
                     merge(c, into: &old[i].children!)
                 } else if let u = b.url, urls.insert(u).inserted { old.append(b); n += 1 }
             }
@@ -99,29 +101,47 @@ struct Found: Sendable {
 
     /// Nil while the phone is locked.
     private func database() -> Database? {
-        if opened == nil {
+        // One that's damaged is put aside, once.
+        for _ in 0..<2 where opened == nil {
             do {
                 try FileManager.default.createDirectory(at: past, withIntermediateDirectories: true)
                 // The files made in it take this over.
                 try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: past.path)
                 try past.keepOutOfBackups()
-                let db = try Database(past.appending(path: "history"))
+                let db = try Database(past.appending(path: Self.file))
                 try db.run("CREATE TABLE IF NOT EXISTS visits (url TEXT PRIMARY KEY, title TEXT NOT NULL, last REAL NOT NULL, count INTEGER NOT NULL) WITHOUT ROWID")
                 try db.run("CREATE INDEX IF NOT EXISTS by_time ON visits (last)")
                 try db.run("DELETE FROM visits WHERE last < ?", [Date.now.timeIntervalSince1970 - Self.remembers])
                 opened = db
-            } catch { print("morph: no history: \(error)") }
+            } catch {
+                print("morph: no history: \(error)")
+                if !putAside(error) { break }
+            }
         }
         return opened
+    }
+    private static let file = "history"
+
+    /// Only a file SQLite can't make sense of, never one that's just locked.
+    private func putAside(_ e: Error) -> Bool {
+        guard (e as? Database.Failed)?.damaged == true else { return false }
+        opened = nil
+        let f = past.appending(path: Self.file), aside = f.appendingPathExtension("damaged")
+        try? FileManager.default.removeItem(at: aside)
+        try? FileManager.default.removeItem(at: past.appending(path: Self.file + "-journal"))
+        return (try? FileManager.default.moveItem(at: f, to: aside)) != nil
     }
 
     private func write(_ go: (Database) throws -> Void) {
         guard let db = database() else { return }
-        do { try go(db) } catch { print("morph: history wasn't written: \(error)") }
+        do { try go(db) } catch {
+            print("morph: history wasn't written: \(error)")
+            _ = putAside(error)
+        }
         turns += 1
     }
 
-    private static func isPage(_ u: URL) -> Bool { ["http", "https"].contains(u.scheme?.lowercased() ?? "") }
+    static func isPage(_ u: URL) -> Bool { ["http", "https"].contains(u.scheme?.lowercased() ?? "") }
 
     func visited(_ url: URL) {
         guard Self.isPage(url) else { return }
@@ -130,28 +150,45 @@ struct Found: Sendable {
 
     func named(_ url: URL, _ title: String) {
         guard Self.isPage(url), !title.isEmpty else { return }
-        write { try $0.run("UPDATE visits SET title = ? WHERE url = ?", [title, url.absoluteString]) }
+        write { try $0.run("UPDATE visits SET title = ?1 WHERE url = ?2 AND title != ?1", [title, url.absoluteString]) }
     }
 
     /// The latest first; with words, only pages that have all of them.
     func history(_ words: String = "", limit: Int = 300) -> [Visit] {
-        let words = words.split(separator: " ").map { "%" + $0.replacing(/[\\%_]/) { "\\" + $0.output } + "%" }
-        let match = words.map { _ in "(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')" }.joined(separator: " AND ")
-        var out: [Visit] = []
-        try? database()?.run("SELECT url, title, last, count FROM visits \(words.isEmpty ? "" : "WHERE " + match) ORDER BY last DESC LIMIT \(limit)", words.flatMap { [$0, $0] }) { r in
-            if let u = URL(string: r.text(0)) { out.append(Visit(url: u, title: r.text(1), last: Date(timeIntervalSince1970: r.number(2)), count: Int(r.number(3)))) }
+        // LIKE only knows that "A" is "a". Addresses have other letters encoded.
+        let words = words.split(separator: " ").map(String.init)
+        let match = words.map { ($0.utf8.allSatisfy { $0 < 128 } ? "(title LIKE ? ESCAPE '\\'" : "(holds(title, ?)") + " OR url LIKE ? ESCAPE '\\') AND " }.joined()
+        func like(_ s: String) -> String { "%" + s.replacing(/[\\%_]/) { "\\" + $0.output } + "%" }
+        let values = words.flatMap { w in
+            w.utf8.allSatisfy { $0 < 128 } ? [like(w), like(w)] : [w, like(w.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? w)]
         }
+        var out: [Visit] = []
+        do {
+            try database()?.run("SELECT url, title, last, count FROM visits WHERE \(match) last > ? ORDER BY last DESC LIMIT \(limit)", values + [Date.now.timeIntervalSince1970 - Self.remembers]) { r in
+                if let u = URL(string: r.text(0)) { out.append(Visit(url: u, title: r.text(1), last: Date(timeIntervalSince1970: r.number(2)), count: r.whole(3))) }
+            }
+        } catch { _ = putAside(error) }
         return out
     }
 
-    /// Returns how many pages weren't there yet.
-    func add(_ found: [Visit]) throws -> Int {
-        guard let db = database() else { throw Morphs.Failed(why: "The history can't be opened right now. Nothing was added.") }
+    /// Returns how many pages weren't there yet. A bit at a time, so the app
+    /// stays quick; adding the same again is harmless.
+    func add(_ found: [Visit]) async throws -> Int {
+        var n = 0
+        for i in stride(from: 0, to: found.count, by: 1000) {
+            n += try add(found[i..<min(i + 1000, found.count)])
+            await Task.yield()
+        }
+        return n
+    }
+
+    private func add(_ some: ArraySlice<Visit>) throws -> Int {
+        guard let db = database() else { throw Morphs.Failed(why: "The history can't be opened right now.") }
         defer { turns += 1 }
         let now = Date.now.timeIntervalSince1970
         return try db.together {
             let before = try db.count("visits")
-            for v in found where Self.isPage(v.url) && v.last.timeIntervalSince1970 > now - Self.remembers {
+            for v in some where Self.isPage(v.url) && v.last.timeIntervalSince1970 > now - Self.remembers {
                 try db.run("INSERT INTO visits VALUES (?, ?, ?, ?) ON CONFLICT (url) DO UPDATE SET last = max(last, excluded.last), count = max(count, excluded.count), title = CASE title WHEN '' THEN excluded.title ELSE title END",
                            [v.url.absoluteString, v.title, min(v.last.timeIntervalSince1970, now), v.count])
             }
@@ -160,16 +197,34 @@ struct Found: Sendable {
     }
 
     func forget(_ url: URL) { write { try $0.run("DELETE FROM visits WHERE url = ?", [url.absoluteString]) } }
-    func forgetAll() { write { try $0.run("DELETE FROM visits"); try $0.run("VACUUM") } }
+    func forgetAll() {
+        write { try $0.run("DELETE FROM visits"); try $0.run("VACUUM") }
+        try? FileManager.default.removeItem(at: past.appending(path: Self.file + ".damaged"))
+    }
+
+    // ---- Bringing them over ----
+
+    /// Here and not in the screen, so closing that loses nothing.
+    private(set) var bringing = false
+    /// What came of it, until you've seen it.
+    var said: String?
+
+    func bringOver(_ file: URL) {
+        guard !bringing else { return }
+        bringing = true
+        Task { said = await bring(file); bringing = false }
+    }
 }
 
 /// A little SQLite.
 @MainActor final class Database {
-    struct Failed: Error { var why: String }
+    struct Failed: Error { var why: String, damaged = false }
+    private func failed() -> Failed { Failed(why: String(cString: sqlite3_errmsg(db)), damaged: [SQLITE_NOTADB, SQLITE_CORRUPT].contains(sqlite3_errcode(db) & 0xff)) }
     struct Row {
         fileprivate let q: OpaquePointer?
         func text(_ i: Int32) -> String { sqlite3_column_text(q, i).map { String(cString: $0) } ?? "" }
         func number(_ i: Int32) -> Double { sqlite3_column_double(q, i) }
+        func whole(_ i: Int32) -> Int { Int(sqlite3_column_int64(q, i)) }
     }
     private nonisolated(unsafe) var db: OpaquePointer?
     private nonisolated(unsafe) var ready: [String: OpaquePointer] = [:]
@@ -178,6 +233,12 @@ struct Found: Sendable {
         guard sqlite3_open(file.path, &db) == SQLITE_OK else { throw Failed(why: "can't open") }
         // What's deleted is overwritten, not just marked as free.
         try run("PRAGMA secure_delete = ON")
+        // Whether a text has a word in it, in any alphabet.
+        sqlite3_create_function(db, "holds", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { c, _, v in
+            guard let v, let text = sqlite3_value_text(v[0]), let word = sqlite3_value_text(v[1]) else { return }
+            let found = String(cString: text).range(of: String(cString: word), options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            sqlite3_result_int(c, found ? 1 : 0)
+        }, nil, nil)
     }
 
     deinit {
@@ -188,7 +249,7 @@ struct Found: Sendable {
     func run(_ sql: String, _ values: [Any] = [], each: (Row) -> Void = { _ in }) throws {
         var q = ready[sql]
         if q == nil {
-            guard sqlite3_prepare_v2(db, sql, -1, &q, nil) == SQLITE_OK else { throw Failed(why: String(cString: sqlite3_errmsg(db))) }
+            guard sqlite3_prepare_v2(db, sql, -1, &q, nil) == SQLITE_OK else { throw failed() }
             ready[sql] = q
         }
         defer { sqlite3_reset(q); sqlite3_clear_bindings(q) }
@@ -205,14 +266,14 @@ struct Found: Sendable {
             switch sqlite3_step(q) {
             case SQLITE_ROW: each(Row(q: q))
             case SQLITE_DONE: return
-            default: throw Failed(why: String(cString: sqlite3_errmsg(db)))
+            default: throw failed()
             }
         }
     }
 
     func count(_ table: String) throws -> Int {
         var n = 0
-        try run("SELECT count(*) FROM \(table)") { n = Int($0.number(0)) }
+        try run("SELECT count(*) FROM \(table)") { n = $0.whole(0) }
         return n
     }
 

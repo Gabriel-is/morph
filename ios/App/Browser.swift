@@ -91,6 +91,9 @@ private struct Bar: View {
         // Letting go resets it, and so does anything that interrupts the hold.
         .gesture(LongPressGesture(minimumDuration: 0.3).sequenced(before: DragGesture(minimumDistance: 0)).updating($held) { v, held, _ in if case .second = v { held = true } })
         .onChange(of: held) { _, h in page.peek(h) }
+        // The bar can shrink, or show another tab, during a hold.
+        .onDisappear { page.peek(false) }
+        .id(page.id)
         .accessibilityElement().accessibilityAddTraits(.isButton).accessibilityAction { changing = true }
         .accessibilityLabel(page.morph.on ? "Morph. This page is remixed" : page.morph.again ? "Morph. This is the original" : "Morph this page")
     }
@@ -99,7 +102,7 @@ private struct Bar: View {
     private var count: some View {
         Menu {
             Button("New tab", systemImage: "plus") { tabs.open() }
-            if let u = page.url, !Address.host(u).isEmpty {
+            if let u = page.url, Library.isPage(u) {
                 let library = page.engine.library, has = library.has(u)
                 Button(has ? "Remove bookmark" : "Bookmark this page", systemImage: has ? "bookmark.slash" : "bookmark") {
                     do { if has { try library.remove { $0.url == u } } else { try library.add(u, page.title) } } catch { print("morph: the bookmark: \(error)") }

@@ -23,6 +23,7 @@ struct TabsScreen: View {
                 ToolbarItem(placement: .principal) { Picker("Show", selection: $part) { ForEach(Part.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented) }
             }
         }
+        .alert(library.said ?? "", isPresented: Binding { library.said != nil } set: { if !$0 { library.said = nil } }) {}
     }
 
     private func go(_ u: URL) { tabs.open(u); dismiss() }

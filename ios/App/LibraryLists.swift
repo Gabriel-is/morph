@@ -80,35 +80,35 @@ private struct PageRow: View {
 private struct ImportButton: View {
     let library: Library
     @State private var choosing = false
-    @State private var busy = false
-    @State private var result: String?
 
     var body: some View {
         Section {
-            Button { choosing = true } label: { HStack { Label("Bring over from another browser", systemImage: "square.and.arrow.down"); if busy { Spacer(); ProgressView() } } }.disabled(busy)
+            Button { choosing = true } label: { HStack { Label("Bring over from another browser", systemImage: "square.and.arrow.down"); if library.bringing { Spacer(); ProgressView() } } }.disabled(library.bringing)
         } footer: {
             Text("From Safari: open Settings > Apps > Safari > Export, then choose the file here. From a computer: save the browser's bookmarks as a file and send it to this iPhone.")
         }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.zip, .html, .json, .data]) { r in
-            guard case .success(let file) = r else { return }
-            busy = true
-            Task { result = await library.bring(file); busy = false }
+            if case .success(let file) = r { library.bringOver(file) }
         }
-        .alert(result ?? "", isPresented: Binding { result != nil } set: { if !$0 { result = nil } }) {}
     }
 }
 
 extension Library {
     /// Imports a file and says what came of it.
     func bring(_ file: URL) async -> String {
+        func many(_ n: Int, _ one: String, _ more: String) -> String { "\(n.formatted()) \(n == 1 ? one : more)" }
+        var say: [String] = []
         do {
             let f = try await Found.read(file)
-            let (marks, pages) = (try add(f.bookmarks), try add(f.history))
-            func many(_ n: Int, _ one: String, _ more: String) -> String { "\(n.formatted()) \(n == 1 ? one : more)" }
-            var say = marks + pages == 0 ? "Nothing new: it's all here already." : "Added \(many(marks, "bookmark", "bookmarks")) and \(many(pages, "page", "pages")) of history."
-            if f.skipped > 0 { say += " Left out \(many(f.skipped, "bookmark that isn't a web page", "bookmarks that aren't web pages"))." }
-            if file.pathExtension.lowercased() == "zip" { say += "\n\nSafari's export can also hold your passwords and cards, readable by anyone who gets the file. Morph didn't use them. Delete the file now, in the Files app." }
-            return say
-        } catch { return error.localizedDescription }
+            // One that fails doesn't stop the other, and each says so.
+            var (marks, pages, wrong) = (0, 0, [String]())
+            do { marks = try add(f.bookmarks) } catch { wrong.append(error.localizedDescription) }
+            do { pages = try await add(f.history) } catch { wrong.append((error as? Morphs.Failed)?.why ?? "The history couldn't be added.") }
+            if marks + pages > 0 { say.append("Added \(many(marks, "bookmark", "bookmarks")) and \(many(pages, "page", "pages")) of history.") } else if wrong.isEmpty { say.append("Nothing new: it's all here already.") }
+            say += wrong
+            if f.skipped > 0 { say.append("Left out \(many(f.skipped, "bookmark that isn't a web page", "bookmarks that aren't web pages")).") }
+        } catch { say.append(error.localizedDescription) }
+        let all = say.joined(separator: " ")
+        return file.pathExtension.lowercased() != "zip" ? all : all + "\n\nSafari's export can also hold your passwords and cards, readable by anyone who gets the file. Morph didn't use them. Delete the file now, in the Files app."
     }
 }
