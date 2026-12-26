@@ -38,6 +38,7 @@ test('general and site rules hide boxes, exceptions keep them, in a window and o
     await page.evaluate(() => history.back()); // Playwright's goBack never hears a page Chromium kept whole
     await page.waitForURL(/adboxes/, { waitUntil: 'commit' });
     await settles(REST);
+    assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 1, 'no second set of rules');
     await page.reload();
     await settles(REST);
   }
@@ -74,5 +75,8 @@ test('the first page of a tab a link opens is covered too', async (t) => {
 
 test('a site the lists except from general rules keeps those boxes', async (t) => {
   const { settles } = await start(t, { other: true });
-  await settles(['top', 'general, by class', 'general, inside', 'general, by attribute', 'kept on this site', 'for another site', 'the news']);
+  const all = ['top', 'general, by class', 'general, inside', 'general, by attribute', 'kept on this site', 'for another site', 'the news'];
+  await settles(all);
+  await new Promise((r) => setTimeout(r, 500)); // general rules come a moment after the site's own
+  await settles(all);
 });

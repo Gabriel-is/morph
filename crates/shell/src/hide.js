@@ -3,6 +3,7 @@
 // general rules apply too, which are looked up by the page's own class names
 // and ids as they appear, since there are too many to give every page.
 (css, general) => {
+  globalThis.__morphHide?.stop(); // a page brought back whole by Back
   const sheet = new CSSStyleSheet();
   const names = { classes: new Set(), ids: new Set() };
   let fresh = { classes: [], ids: [] };
@@ -21,7 +22,8 @@
     done(news);
   };
   const note = (kind, name) => {
-    if (!name || names[kind].has(name)) return;
+    // The limits are for a page that makes up names without end.
+    if (!name || name.length > 200 || names[kind].size >= 20000 || names[kind].has(name)) return;
     names[kind].add(name);
     fresh[kind].push(name);
   };
@@ -47,8 +49,12 @@
       put();
       return next();
     },
+    stop() {
+      watcher.disconnect();
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+    },
   };
-  new MutationObserver((changes) => {
+  const watcher = new MutationObserver((changes) => {
     put();
     if (!general) return;
     for (const { type, target, addedNodes } of changes) {
@@ -57,7 +63,8 @@
     }
     // At once for the first names, then in groups.
     timer ||= setTimeout(tell, names.classes.size > 200 ? 100 : 0);
-  }).observe(document, { childList: true, subtree: true, attributeFilter: ['class', 'id'] });
+  });
+  watcher.observe(document, { childList: true, subtree: true, attributeFilter: ['class', 'id'] });
   if (general && document.documentElement) scan(document.documentElement);
   const first = globalThis.__morphHide.add(css);
   return general ? first : null;
