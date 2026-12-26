@@ -117,7 +117,7 @@ import XCTest
         func orders() async throws -> Int { try await arrived().filter { $0.method == "POST" }.count }
         try await opened(p, "/form")
         try await js(p, "document.forms[0].submit()")
-        try await until("the order") { p.title == "Ordered" && !p.loading }
+        try await until("the order") { p.title == "/order" && !p.loading }
         t.open()
         XCTAssertNil(p.web)
         await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
@@ -127,7 +127,7 @@ import XCTest
         XCTAssertEqual(n, 1)
         XCTAssertEqual(p.url?.path(), "/order")
         p.reload() // "Send again"
-        try await until("the page") { p.trouble == nil && p.title == "Ordered" && !p.loading && p.web?.url != nil }
+        try await until("the page") { p.trouble == nil && p.title == "/order" && !p.loading && p.web?.url != nil }
         n = try await orders()
         XCTAssertEqual(n, 2)
         // The page is there now, and Reload would send too.
@@ -135,6 +135,98 @@ import XCTest
         try await until("the question again") { p.trouble == .sentForm(site) }
         n = try await orders()
         XCTAssertEqual(n, 2)
+    }
+
+    /// Two forms, then Back: what's sent again is the one you're asked about.
+    func testBackToAFormAsksAboutThatForm() async throws {
+        let e = engine()
+        let t = tabs(e)
+        t.awake = 1
+        let p = t.current
+        func posts() async throws -> [String] { try await arrived().filter { $0.method == "POST" }.map(\.path) }
+        try await opened(p, "/page?t=Start")
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].action = '/cart'; document.forms[0].submit()")
+        try await until("the cart") { p.title == "/cart" && !p.loading }
+        try await opened(p, "/page?t=C")
+        try await Task.sleep(for: .seconds(1))
+        t.open()
+        await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+        t.show(p)
+        try await until("C") { p.web != nil && p.title == "C" && !p.loading }
+
+        p.back()
+        try await until("the question") { p.trouble == .sentForm(site) }
+        XCTAssertTrue(p.hasBack)
+        try await Task.sleep(for: .milliseconds(200)) // nobody answers faster
+        p.back() // no
+        XCTAssertNil(p.trouble)
+        XCTAssertEqual(p.url?.query(), "t=C", "the page that was there still is")
+        p.back()
+        try await until("the page before the form") { p.title == "Form" && !p.loading }
+        XCTAssertNil(p.trouble)
+        var sent = try await posts()
+        XCTAssertEqual(sent, ["/cart"])
+
+        // Forward to the cart: yes this time, and then an order from there.
+        p.web!.goForward()
+        try await until("the question") { p.trouble != nil }
+        p.reload()
+        try await until("the cart") { p.title == "/cart" && p.trouble == nil && !p.loading }
+        try await js(p, "document.forms[0].submit()")
+        try await until("the order") { p.title == "/order" && !p.loading }
+        try await Task.sleep(for: .seconds(1))
+        t.open()
+        await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+        t.show(p)
+        try await until("the question") { p.trouble != nil }
+        p.reload()
+        try await until("the order") { p.title == "/order" && p.trouble == nil && !p.loading && p.web?.url != nil }
+        p.back()
+        try await until("the question about the cart") { p.trouble != nil }
+        p.reload()
+        try await until("the cart") { p.title == "/cart" && p.trouble == nil && !p.loading }
+        sent = try await posts()
+        XCTAssertEqual(sent, ["/cart", "/cart", "/order", "/order", "/cart"], "the order went twice because we said so once")
+    }
+
+    /// A yes doesn't outlive the load it was for.
+    func testSayingYesCountsOnce() async throws {
+        let t = tabs(engine())
+        let p = t.current
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].action = '/once'; document.forms[0].submit()")
+        try await until("the answer") { p.title == "Once" && !p.loading }
+        p.reload()
+        try await until("the question") { p.trouble != nil }
+        p.reload()
+        try await until("it to go out") { try await arrived().filter { $0.path == "/once" }.count == 2 }
+        p.stop() // it's slow
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNil(p.trouble)
+        p.reload()
+        try await until("the question again") { p.trouble == .sentForm(site) }
+        p.back()
+        XCTAssertEqual(p.title, "Once", "no leaves the page that's there")
+        XCTAssertNil(p.trouble)
+        let n = try await arrived().filter { $0.path == "/once" }.count
+        XCTAssertEqual(n, 2)
+    }
+
+    /// Typing an address in a tab that's still asleep.
+    func testGoingElsewhereFromASleepingTabKeepsItsHistory() async throws {
+        let t = tabs(engine())
+        t.awake = 1
+        let p = t.current
+        try await opened(p, "/page?t=A")
+        try await opened(p, "/page?t=B")
+        t.open()
+        XCTAssertNil(p.web)
+        try await opened(p, "/page?t=C")
+        p.back()
+        try await until("B") { p.title == "B" && !p.loading }
+        p.back()
+        try await until("A") { p.title == "A" }
     }
 
     // ---- The file ----
@@ -167,6 +259,7 @@ import XCTest
         t.restore()
         XCTAssertEqual(t.all.count, 1)
         t.saveNow()
+        XCTAssertEqual(try f.deletingLastPathComponent().resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
         XCTAssertEqual(try Data(contentsOf: f.appendingPathExtension("damaged")), Data("rubbish".utf8))
         XCTAssertNotEqual(try Data(contentsOf: f), Data("rubbish".utf8))
     }
@@ -302,6 +395,36 @@ import XCTest
         try await opened(t.current, "/page?t=Typed", host: "shop.test")
         let typed = try await arrived().last { $0.query == "?t=Typed" }
         XCTAssertEqual(typed?.cookie, "strict=1", "typed, it goes along")
+    }
+
+    func testWindowsAndTheirPagesSleepTogether() async throws {
+        let t = tabs(engine())
+        let a = t.current
+        try await opened(a, "/page?t=A")
+        try await js(a, "open('https://\(site)/page?t=B')")
+        try await until("B") { t.current.title == "B" && !t.current.loading }
+        let b = t.current
+        try await js(b, "open('https://\(site)/page?t=C')")
+        try await until("C") { t.current.title == "C" && !t.current.loading }
+        let c = t.current
+        t.rest(keeping: 1)
+        XCTAssertEqual([a, b, c].map { $0.web != nil }, [true, true, true])
+        t.show(a)
+        t.rest(keeping: 1)
+        XCTAssertEqual([a, b, c].map { $0.web != nil }, [true, true, true])
+        t.open()
+        t.rest(keeping: 1)
+        XCTAssertEqual([a, b, c].map { $0.web != nil }, [false, false, false])
+    }
+
+    func testAWindowDoesNotInterruptTyping() async throws {
+        let t = tabs(engine())
+        let p = t.current
+        try await opened(p, "/page?t=A")
+        t.typing = true
+        try await js(p, "open('https://\(site)/page?t=W')")
+        try await until("W") { t.all.last?.title == "W" }
+        XCTAssertTrue(t.current === p)
     }
 
     // ---- The screen ----
