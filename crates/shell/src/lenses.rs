@@ -14,7 +14,7 @@
 use crate::cookies::Ask;
 use crate::marks;
 use cef::*;
-use morph_lens::{Kept, LENS_JS, THEMES, lens_js_with_themes};
+use morph_lens::{Kept, THEMES, script};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -75,34 +75,13 @@ fn load() {
         }
         kept.iter().filter_map(Kept::without_themes).collect()
     };
-    *IDS.lock().unwrap() = kept.iter().map(|k| (k.site.clone(), id(k))).collect();
+    *IDS.lock().unwrap() = kept.iter().map(|k| (k.site.clone(), k.id())).collect();
     *SCRIPT.lock().unwrap() = script(&kept);
-}
-
-/// Names a lens by what it does. A page can still have the one it replaced.
-fn id(k: &Kept) -> String {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut h = DefaultHasher::new();
-    json!(k.calls).to_string().hash(&mut h);
-    format!("{:016x}", h.finish())
 }
 
 /// Is this the lens kept for `site` now?
 pub fn is_current(site: &str, lens: &str) -> bool {
     IDS.lock().unwrap().get(site).is_some_and(|i| i == lens)
-}
-
-fn script(kept: &[Kept]) -> String {
-    if kept.is_empty() {
-        return String::new();
-    }
-    let js = if kept.iter().any(|k| k.themes().next().is_some()) { lens_js_with_themes() } else { LENS_JS };
-    let sites: Vec<Value> = kept.iter().map(|k| json!([k.site, { "kept": k.calls, "id": id(k) }])).collect();
-    format!(
-        "(() => {{ if (top !== self || !/^https?:$/.test(location.protocol)) return; \
-         const kept = new Map({}).get(location.host); if (kept) ({js})(kept); }})()",
-        Value::from(sites)
-    )
 }
 
 /// Give a browser the current script, replacing the one it had. UI thread.
@@ -173,7 +152,7 @@ fn list(s: &Settings) -> Value {
         .iter()
         .map(|k| {
             let fit = marks::fit(&k.site).map(|(total, matched)| json!({ "rules": total, "matched": matched }));
-            let mut item = json!({ "site": k.site, "does": summary(k), "last_visit": fit });
+            let mut item = json!({ "site": k.site, "does": k.summary(), "last_visit": fit });
             if !s.themes && k.themes().next().is_some() {
                 item["themes_off"] = json!(true);
             }
@@ -238,7 +217,7 @@ fn decide(s: &Settings, lens: Kept) -> Result<Value, String> {
         Ask::Nobody => None,
         Ask::Window => crate::platform::ask(
             &format!("Keep this remix on {}?", lens.site),
-            &question(&lens),
+            &lens.question(),
             "Keep it",
             "Not now",
             true,
@@ -265,68 +244,4 @@ fn decide(s: &Settings, lens: Kept) -> Result<Value, String> {
     load();
     post_task(ThreadId::UI, Some(&mut ReinstallTask::new(lens.site.clone(), true)));
     Ok(json!({ "kept": true, "waiting": false, "file": Kept::file(&s.profile, &lens.site) }))
-}
-
-/// What the person is asked to agree to.
-fn question(lens: &Kept) -> String {
-    let theme = lens.themes().next();
-    let safe = match (theme, lens.without_themes()) {
-        (Some(t), None) => format!("The {t} theme is part of Morph and sends nothing."),
-        (Some(t), Some(_)) => format!("The {t} theme is part of Morph and sends nothing. The other changes can't run scripts or send anything."),
-        (None, _) => "A remix can't run scripts or send anything.".into(),
-    };
-    format!("Morph will change {} this way every time you visit: {}. {safe}", lens.site, summary(lens))
-}
-
-/// "new styling, 2 parts hidden, 1 part rewritten"
-fn summary(lens: &Kept) -> String {
-    let count = |kind: &str| lens.calls.iter().flat_map(|c| c["changes"].as_array().into_iter().flatten()).filter(|c| c["do"] == kind).count();
-    let mut parts: Vec<String> = lens.themes().map(|t| format!("the {t} theme")).collect();
-    if lens.calls.iter().any(|c| c["css"].is_string()) {
-        parts.push("new styling".to_string());
-    }
-    for (kind, what) in [("hide", "hidden"), ("move", "moved"), ("text", "rewritten")] {
-        match count(kind) {
-            0 => {}
-            1 => parts.push(format!("1 part {what}")),
-            n => parts.push(format!("{n} parts {what}")),
-        }
-    }
-    parts.join(", ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn says_what_the_remix_does() {
-        let k = Kept::new(
-            "a.b",
-            &json!([{ "css": "p { color: red }", "changes": [{ "do": "hide", "selector": "a" }, { "do": "hide", "selector": "b" }] }, { "changes": [{ "do": "text", "selector": "h1", "text": "x" }] }]),
-        )
-        .unwrap();
-        assert_eq!(summary(&k), "new styling, 2 parts hidden, 1 part rewritten");
-    }
-
-    #[test]
-    fn the_question_is_true_of_a_theme() {
-        let ask = |calls| question(&Kept::new("a.b", &calls).unwrap());
-        let (theme, css) = (json!({ "theme": "sweater" }), json!({ "css": "p { color: red }" }));
-        assert_eq!(ask(json!([theme])), "Morph will change a.b this way every time you visit: the sweater theme. The sweater theme is part of Morph and sends nothing.");
-        assert_eq!(ask(json!([css])), "Morph will change a.b this way every time you visit: new styling. A remix can't run scripts or send anything.");
-        assert!(ask(json!([css, theme])).ends_with("the sweater theme, new styling. The sweater theme is part of Morph and sends nothing. The other changes can't run scripts or send anything."));
-    }
-
-    #[test]
-    fn only_a_kept_theme_brings_the_themes_along() {
-        let of = |calls| script(&[Kept::new("a.b", &calls).unwrap()]);
-        assert!(of(json!([{ "theme": "sweater" }])).contains("__morphThemes ??="));
-        assert!(!of(json!([{ "css": "p { color: red }" }])).contains("__morphThemes ??="));
-    }
-
-    #[test]
-    fn no_kept_lens_means_no_script() {
-        assert_eq!(script(&[]), "");
-    }
 }

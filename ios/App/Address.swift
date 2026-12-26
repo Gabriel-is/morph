@@ -56,6 +56,13 @@ enum Address {
         return (host.hasPrefix("www.") ? String(host.dropFirst(4)) : host) + (url.port.map { ":\($0)" } ?? "")
     }
 
+    /// The site as morphs name it, the same as a page's `location.host`.
+    static func host(_ url: URL?) -> String {
+        guard let url, let usual = ["http": 80, "https": 443][url.scheme?.lowercased() ?? ""], let host = url.host()?.lowercased() else { return "" }
+        let name = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return name + (url.port.flatMap { $0 == usual ? nil : ":\($0)" } ?? "")
+    }
+
     /// The address a page says it has. WebKit allows names that `URL` doesn't,
     /// such as "a{b.test". No name at all is better than an earlier guess.
     static func said(_ s: Any) -> URL {

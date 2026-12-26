@@ -32,7 +32,10 @@ const site = https(tls, (req, res) => {
   const u = note(req, false);
   const html = (body) => res.writeHead(200, { 'content-type': TYPES['.html'] }).end(body);
   if (u.pathname === '/__redirect') return res.writeHead(302, { location: u.searchParams.get('to') }).end();
+  if (u.pathname === '/__resend') return res.writeHead(307, { location: u.searchParams.get('to') }).end();
   if (u.pathname === '/page') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><h1>${u.searchParams.get('t')}</h1>`);
+  // Writes down its own colour and sidebar while it's read, then frame by frame.
+  if (u.pathname === '/flash') return html('<!doctype html><title>flash</title><style>body{background:rgb(255,255,255)}</style><body><h1>Original</h1><aside>Side</aside><script>window.seen=[];const look=()=>seen.push([getComputedStyle(document.body).backgroundColor,document.querySelector("aside").checkVisibility()].join());look();let n=0;const f=()=>{look();if(++n<10)requestAnimationFrame(f)};requestAnimationFrame(f)</script>');
   // A page as tall as a long article, and a shop's order form.
   if (u.pathname === '/tall') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><div style="height: 9000px">tall</div>`);
   if (u.pathname === '/form') return html('<!doctype html><title>Form</title><form method="post" action="/order"><input name="what" value="one"></form>');
@@ -68,7 +71,7 @@ const proxy = http((req, res) => {
 });
 proxy.on('connect', (req, s, head) => {
   s.on('error', () => {});
-  if (down) return s.destroy();
+  if (down || req.url.startsWith('nowhere.test')) return s.destroy();
   const to = connect(site.address().port, '127.0.0.1', () => { s.write('HTTP/1.1 200 OK\r\n\r\n'); to.write(head); s.pipe(to).pipe(s); });
   for (const x of [s, to]) x.on('error', () => { s.destroy(); to.destroy(); });
 });

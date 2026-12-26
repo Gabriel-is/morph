@@ -18,10 +18,16 @@ let site = "news.morph.test"
     func arrived() async throws -> [Request] { try JSONDecoder().decode([Request].self, from: await tell("__log")) }
 
     /// Every request goes to the fixture server.
-    func engine(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil)) -> Engine {
+    func engine(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil), home: URL? = nil) -> Engine {
         let store = WKWebsiteDataStore.nonPersistent()
         store.proxyConfigurations = [ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: .init(rawValue: port)!))]
-        return Engine(rules: rules, store: store)
+        return Engine(rules: rules, store: store, home: home ?? folder())
+    }
+
+    func folder() -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
     }
 
     func page(_ e: Engine) -> TestPage {
@@ -37,6 +43,7 @@ let site = "news.morph.test"
         throw CancellationError()
     }
 
+    func value(_ p: Page, _ s: String) async throws -> Any? { try await p.web!.callAsyncJavaScript("return \(s)", arguments: [:], in: nil, contentWorld: .page) }
     func js(_ p: Page, _ s: String) async throws { _ = try await p.web!.callAsyncJavaScript(s, arguments: [:], in: nil, contentWorld: .page) }
 }
 

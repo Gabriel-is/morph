@@ -16,6 +16,8 @@ import WebKit
     /// would sit there under that name.
     private(set) var covered = false
     private(set) var bar = Shrink()
+    /// What morphs did to the page on screen.
+    private(set) var morph = Morphed()
     /// Nil when blank or asleep.
     private(set) var web: WKWebView?
     @ObservationIgnored weak var tabs: Tabs?
@@ -25,7 +27,7 @@ import WebKit
     @ObservationIgnored private(set) var talks = false
     /// Opened by a page, so it may close itself, even after that page is gone.
     @ObservationIgnored private var isWindow = false
-    @ObservationIgnored private let engine: Engine
+    @ObservationIgnored let engine: Engine
     @ObservationIgnored private var watching: [NSKeyValueObservation] = []
     @ObservationIgnored private var stopped: ContinuousClock.Instant?
     /// The page that's really on screen. WebKit's own `url` changes as soon as a
@@ -41,6 +43,10 @@ import WebKit
     @ObservationIgnored private var waiting: UUID?
     /// What WebKit needs to bring the page back.
     @ObservationIgnored private var state: Data?
+    /// A morph you hadn't kept, to put back on when the page returns.
+    @ObservationIgnored private var worn: Morphed?
+    @ObservationIgnored private var looks = 0
+    @ObservationIgnored private var peeking = false
     /// The page on screen is on its way elsewhere, maybe with a form.
     private struct Leaving { var sending: Bool, load: WKNavigation? = nil }
     @ObservationIgnored private var leaving: Leaving?
@@ -173,7 +179,7 @@ import WebKit
         waiting = nil
         guard let w = web, let s = saved else { return }
         // One that never loaded has nothing newer than what it woke up with.
-        if shown != nil { state = s.state }
+        if shown != nil { state = s.state; rememberMorph() }
         leave(w)
     }
 
@@ -192,6 +198,7 @@ import WebKit
         (web, shown, asked, opener) = (nil, nil, nil, nil)
         arrivals += 1 // what it still answers doesn't count
         (loading, progress, bar, trouble) = (false, 1, Shrink(), nil)
+        (morph, peeking) = (Morphed(), false)
         (resend, covered, questioned, declined) = (.no, false, nil, nil)
         (leaving, step, form, talks, isWindow) = (nil, nil, nil, false, false)
     }
@@ -238,6 +245,81 @@ import WebKit
     private var hasOpener: Bool { opener.map { o in tabs?.all.contains { $0 === o } ?? false } ?? false }
 
     func showBar() { bar = Shrink() }
+
+    // ---- Morphs ----
+
+    /// Runs lens.js on the page, in Morph's own script world.
+    @discardableResult func lens(_ payload: [String: Any]) async -> [String: Any]? {
+        try? await web?.callAsyncJavaScript("return (\(Morphs.js))(payload)", arguments: ["payload": payload], in: nil, contentWorld: Morphs.world) as? [String: Any]
+    }
+
+    /// Ask the page what it looks like now. Only the last answer counts.
+    func lookAgain() {
+        looks += 1
+        let n = looks
+        Task { if let now = await lens(["state": true]).map(Morphed.init), n == looks { morph = now } }
+    }
+
+    /// Adds a look. Returns why not, if it can't.
+    /// The page itself checks that it's still the site this was meant for.
+    func add(_ look: Look, on site: String) async -> String? { await lens(["site": site, "css": look.css, "changes": look.changes])?["error"] as? String }
+
+    /// Gives the page these changes and no others. Returns why not, if it can't.
+    @discardableResult func wear(_ calls: [Any], on site: String) async -> String? { await lens(["site": site, "again": calls])?["error"] as? String }
+
+    /// Holding the Morph button shows the original; letting go brings the morph
+    /// back. WebKit runs these in the order they were asked for.
+    func peek(_ on: Bool) {
+        guard on ? morph.on && !peeking : peeking else { return }
+        peeking = on
+        showOriginal(on)
+    }
+
+    func showOriginal(_ original: Bool) { Task { _ = await lens(original ? ["remove": true, "shelve": true] : ["again": true]) } }
+
+    /// Only your own tap calls this. `site` is the one that was on the button.
+    func keep(on site: String) async throws {
+        guard let now = await lens(["state": true]).map(Morphed.init), now.on, now.site == site else { throw Morphs.Failed(why: "The page changed meanwhile. Nothing was kept.") }
+        let old = engine.morphs.kept[site]
+        try engine.morphs.keep(site: site, calls: now.calls)
+        engine.loadMorphs()
+        lookAgain()
+        for p in others { p.morphChanged(on: site, from: old?.calls, to: now.calls) }
+    }
+
+    func forget(on site: String) async throws {
+        let old = engine.morphs.kept[site]
+        try engine.morphs.forget(site)
+        engine.loadMorphs()
+        await lens(["site": site, "remove": true])
+        lookAgain()
+        for p in others { p.morphChanged(on: site, from: old?.calls, to: []) }
+    }
+
+    /// Another tab kept or stopped a morph. Where the old one still is, it goes;
+    /// something you're only trying out stays.
+    private func morphChanged(on site: String, from old: [Any]?, to new: [Any]) {
+        guard let old else { return }
+        if let w = worn, w.site == site, w.has(old) { worn = nil }
+        if morph.site == site, morph.on || morph.again, morph.has(old) { Task { await wear(new, on: site) } }
+    }
+    private var others: [Page] { tabs?.all.filter { $0 !== self } ?? [] }
+
+    private func rememberMorph() {
+        if peeking { (morph.on, morph.again) = (true, false) } // a hold ends here
+        let kept = engine.morphs.kept[morph.site].map { morph.has($0.calls) } ?? false
+        worn = (morph.on || morph.again) && !kept ? morph : nil
+    }
+
+    /// Put back what you were trying out, the way you left it.
+    private func wearAgain() {
+        guard let w = worn else { return }
+        worn = nil
+        Task {
+            guard await wear(w.calls, on: w.site) == nil, w.again else { return }
+            await lens(["site": w.site, "remove": true, "shelve": true])
+        }
+    }
 }
 
 extension Page: WKNavigationDelegate, WKUIDelegate {
@@ -246,11 +328,19 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         if leaving?.load == nil { leaving?.load = n }
     }
 
+    /// Sent on elsewhere: still the same load.
+    func webView(_: WKWebView, didReceiveServerRedirectForProvisionalNavigation n: WKNavigation!) {
+        if leaving?.load == nil { leaving?.load = n }
+    }
+
     func webView(_ w: WKWebView, didCommit _: WKNavigation!) {
         arrivals += 1
         // Only a first guess: see `arrived`.
         (shown, leaving, step) = (w.backForwardList.currentItem?.url ?? w.url, nil, nil)
         if waiting == nil { url = shown }
+        (morph, peeking) = (Morphed(), false)
+        wearAgain()
+        lookAgain()
         (trouble, resend, covered) = (nil, .no, false)
         (questioned, declined) = (nil, nil)
         bar = Shrink()
@@ -303,6 +393,11 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         // One you can't see can wait until you go back to it.
         leaving = nil
         if let tabs, tabs.current !== self { sleep(); if web == nil { return } }
+        // Nothing is on screen now, and an empty page's address isn't this one's.
+        if shown != nil { state = saved?.state; rememberMorph() }
+        (morph, peeking) = (Morphed(), false)
+        shown = nil
+        arrivals += 1
         let now = ContinuousClock.now
         if let stopped, now - stopped < .seconds(60) {
             trouble = .crashed(Address.shown(url))

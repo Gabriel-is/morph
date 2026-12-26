@@ -6,6 +6,7 @@ struct Browser: View {
     let tabs: Tabs
     @State private var typing = false
     @State private var choosing = false
+    @State private var changing = false
 
     var body: some View {
         let page = tabs.current
@@ -15,7 +16,7 @@ struct Browser: View {
                 if let t = page.trouble { TroubleView(trouble: t) { page.reload() } } else if page.url != nil, !page.covered, let web = page.web { WebPage(web: web).id(ObjectIdentifier(web)) }
             }
             if page.loading { ProgressView(value: page.progress).progressViewStyle(.linear).frame(height: 2) } else { Divider() }
-            Bar(tabs: tabs, page: page, typing: $typing, choosing: $choosing)
+            Bar(tabs: tabs, page: page, typing: $typing, choosing: $choosing, changing: $changing)
         }
         // Typing in a page: the keyboard covers the bar, to leave the page more room.
         .ignoresSafeArea(typing ? [] : .keyboard, edges: .bottom)
@@ -23,6 +24,10 @@ struct Browser: View {
         .onChange(of: typing) { _, t in tabs.typing = t }
         // A blank tab is ready to type in, once the list is out of the way.
         .sheet(isPresented: $choosing, onDismiss: { typing = tabs.current.url == nil }) { TabList(tabs: tabs) }
+        .sheet(isPresented: $changing) {
+            MorphSheet(page: page).presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
+        .onChange(of: page.id) { changing = false }
     }
 }
 
@@ -37,6 +42,8 @@ private struct Bar: View {
     let page: Page
     @Binding var typing: Bool
     @Binding var choosing: Bool
+    @Binding var changing: Bool
+    @GestureState private var held = false
     @State private var text = ""
     @State private var selection: TextSelection?
     @State private var refused = false
@@ -45,7 +52,7 @@ private struct Bar: View {
     var body: some View {
         Group {
             if page.bar.small, !typing {
-                Button { page.showBar() } label: { name.font(.caption).frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(.rect) }
+                Button { page.showBar() } label: { HStack(spacing: 6) { name; if page.morph.on { Label("Remixed", systemImage: "wand.and.stars").fixedSize() } }.font(.caption).frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(.rect) }
                     .accessibilityHint("Shows the whole bar")
             } else {
                 HStack(spacing: 12) {
@@ -54,6 +61,7 @@ private struct Bar: View {
                             .labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44).disabled(!page.hasBack)
                     }
                     address
+                    if !typing, page.url != nil { morph }
                     if typing, page.url != nil { Button("Cancel") { focused = false } } else { count }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 6)
@@ -68,6 +76,23 @@ private struct Bar: View {
         .onChange(of: typing, initial: true) { _, t in if t { edit() } else { focused = false } }
         .onChange(of: page.id) { if typing { edit() } }
         .onChange(of: focused) { _, f in if !f { typing = false } }
+    }
+
+    /// Tap to change the page, hold to see the original. It says so when the
+    /// page is changed; the page can't cover or fake it here.
+    private var morph: some View {
+        VStack(spacing: 1) {
+            Image(systemName: page.morph.on ? "wand.and.stars" : page.morph.again ? "wand.and.stars.inverse" : "wand.and.rays").font(.body)
+            if page.morph.on || page.morph.again { Text(page.morph.on ? "Remixed" : "Original").font(.system(size: 9, weight: .semibold)) }
+        }
+        .foregroundStyle(page.morph.on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+        .frame(width: 50, height: 44).background(page.morph.on ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 12)).contentShape(.rect)
+        .onTapGesture { changing = true }
+        // Letting go resets it, and so does anything that interrupts the hold.
+        .gesture(LongPressGesture(minimumDuration: 0.3).sequenced(before: DragGesture(minimumDistance: 0)).updating($held) { v, held, _ in if case .second = v { held = true } })
+        .onChange(of: held) { _, h in page.peek(h) }
+        .accessibilityElement().accessibilityAddTraits(.isButton).accessibilityAction { changing = true }
+        .accessibilityLabel(page.morph.on ? "Morph. This page is remixed" : page.morph.again ? "Morph. This is the original" : "Morph this page")
     }
 
     /// Tap for the tabs, hold for a new one.

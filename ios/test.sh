@@ -6,7 +6,7 @@
 # The whole log is in ios/build/test.log.
 set -euo pipefail
 cd "$(dirname "$0")"
-./build.sh
+./build.sh sim
 mkdir -p build
 : >build/port # not the last run's
 node Tests/server.mjs >build/port & server=$!
