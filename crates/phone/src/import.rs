@@ -264,7 +264,7 @@ fn unzip(zip: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let from = zip.len().saturating_sub(22 + 65_535);
     let end = zip[from..].windows(4).rposition(|w| w == b"PK\x05\x06").ok_or_else(bad)? + from;
     let (count, mut at) = (n16(end + 10).ok_or_else(bad)?, n32(end + 16).ok_or_else(bad)?);
-    let (mut files, mut left) = (vec![], MAX_UNPACKED);
+    let (mut files, mut left, mut unread) = (vec![], MAX_UNPACKED, zip.len());
     for _ in 0..count {
         if zip.get(at..at + 4) != Some(b"PK\x01\x02") {
             return Err(bad());
@@ -280,6 +280,9 @@ fn unzip(zip: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         }
         let data = start + 30 + n16(start + 26).ok_or_else(bad)? + n16(start + 28).ok_or_else(bad)?;
         let Some(raw) = zip.get(data..data.saturating_add(packed)) else { return Err(bad()) };
+        // Files don't overlap, so together they're no bigger than the zip. One
+        // that says otherwise wants the same bytes read over and over.
+        unread = unread.checked_sub(packed).ok_or_else(bad)?;
         // The start of a file says what kind it is.
         if json && !is_history(&unpack(raw, method, 1024, true).unwrap_or_default()) {
             continue;
@@ -450,6 +453,17 @@ mod tests {
             println!("{flood}: {took:?}");
             assert!(took.as_secs() < 10, "{flood}: {took:?}");
         }
+    }
+
+    #[test]
+    fn a_zip_with_the_same_file_many_times() {
+        let z = zip(&[("a.html", PAGE.as_bytes(), true)]);
+        let end = z.len() - 22;
+        let list = u32::from_le_bytes(z[end + 16..end + 20].try_into().unwrap()) as usize;
+        let mut b = [&z[..list], &z[list..end].repeat(1000), &z[end..]].concat();
+        let end = b.len() - 22;
+        b[end + 8..end + 12].copy_from_slice(&[0xe8, 3, 0xe8, 3]);
+        assert_eq!(from(&b).unwrap_err(), "This export is damaged.");
     }
 
     /// Little in the file, a lot in memory.

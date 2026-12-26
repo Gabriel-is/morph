@@ -41,7 +41,9 @@ struct Found: Sendable {
 }
 
 @MainActor @Observable final class Library {
-    private(set) var bookmarks: [Bookmark] = []
+    private(set) var bookmarks: [Bookmark] = [] { didSet { saved = Self.urls(bookmarks) } }
+    /// The bar asks while you scroll.
+    private var saved: Set<URL> = []
     /// Goes up when the history changes.
     private(set) var turns = 0
     @ObservationIgnored private let marks: KeptFile
@@ -68,8 +70,8 @@ struct Found: Sendable {
         bookmarks = new
     }
 
-    func has(_ url: URL) -> Bool { Self.any(bookmarks) { $0.url == url } }
-    private static func any(_ all: [Bookmark], _ ok: (Bookmark) -> Bool) -> Bool { all.contains { ok($0) || any($0.children ?? [], ok) } }
+    func has(_ url: URL) -> Bool { saved.contains(url) }
+    private static func urls(_ all: [Bookmark]) -> Set<URL> { all.reduce(into: []) { s, b in if let u = b.url { s.insert(u) }; if let c = b.children { s.formUnion(urls(c)) } } }
 
     func add(_ url: URL, _ name: String) throws { try change { $0.append(Bookmark(name: name.isEmpty ? Address.site(url) : name, url: url)) } }
 
@@ -136,28 +138,33 @@ struct Found: Sendable {
         return (try? FileManager.default.removeItem(at: past.appending(path: Self.file))) != nil
     }
 
-    private func write(_ go: (Database) throws -> Void) {
-        guard let db = database() else { return }
-        do { try go(db) } catch {
+    @discardableResult private func write(_ go: (Database) throws -> Void) -> Bool {
+        guard let db = database() else { return false }
+        defer { turns += 1 }
+        do { try go(db); return true } catch {
             print("morph: history wasn't written: \(error)")
-            _ = startAgain(error)
+            return startAgain(error)
         }
-        turns += 1
     }
 
     /// A page can give itself an address of megabytes; the import has the same limit.
     static func isPage(_ u: URL) -> Bool { ["http", "https"].contains(u.scheme?.lowercased() ?? "") && u.absoluteString.utf8.count < 20_000 }
 
-    /// When pages from too long ago were last deleted.
+    /// When pages from too long ago were last deleted, and how many have come since.
     @ObservationIgnored var swept = Date.distantPast
+    @ObservationIgnored private var since = 0
+    /// A page left open can go on giving itself new addresses.
+    static let most = 100_000, longest = 2000
 
     func visited(_ url: URL) {
-        guard Self.isPage(url) else { return }
+        guard Self.isPage(url), url.absoluteString.utf8.count <= Self.longest else { return }
+        since += 1
         write {
             try $0.run("INSERT INTO visits VALUES (?, '', ?, 1) ON CONFLICT (url) DO UPDATE SET last = excluded.last, count = count + 1", [url.absoluteString, Date.now.timeIntervalSince1970])
-            guard abs(swept.timeIntervalSinceNow) > 86_400 else { return }
+            guard abs(swept.timeIntervalSinceNow) > 86_400 || since >= 1000 else { return }
             try $0.run("DELETE FROM visits WHERE last < ?", [Date.now.timeIntervalSince1970 - Self.remembers])
-            swept = .now
+            try $0.run("DELETE FROM visits WHERE last < (SELECT last FROM visits ORDER BY last DESC LIMIT 1 OFFSET \(Self.most))")
+            (swept, since) = (.now, 0)
         }
     }
 
@@ -188,7 +195,9 @@ struct Found: Sendable {
     /// stays quick; adding the same again is harmless.
     func add(_ found: [Visit]) async throws -> Int {
         var n = 0
+        let was = cleared
         for i in stride(from: 0, to: found.count, by: 1000) {
+            guard cleared == was else { throw Morphs.Failed(why: "You cleared the history, so the rest of it wasn't added.") }
             n += try add(found[i..<min(i + 1000, found.count)])
             await Task.yield()
         }
@@ -209,10 +218,14 @@ struct Found: Sendable {
         }
     }
 
-    func forget(_ url: URL) { write { try $0.run("DELETE FROM visits WHERE url = ?", [url.absoluteString]) } }
+    func forget(_ url: URL) { if !write({ try $0.run("DELETE FROM visits WHERE url = ?", [url.absoluteString]) }) { said = Self.kept } }
     func forgetAll() {
-        write { try $0.run("DELETE FROM visits"); try $0.run("VACUUM") }
+        cleared += 1
+        if !write({ try $0.run("DELETE FROM visits"); try $0.run("VACUUM") }) { said = Self.kept }
     }
+    private static let kept = "Your history can't be changed right now. It may still be there."
+    /// Stops an import that's still adding pages.
+    @ObservationIgnored private var cleared = 0
 
     // ---- Bringing them over ----
 

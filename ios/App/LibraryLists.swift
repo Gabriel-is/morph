@@ -84,11 +84,11 @@ private struct ImportButton: View {
     var body: some View {
         Section {
             Button { choosing = true } label: { HStack { Label("Bring over from another browser", systemImage: "square.and.arrow.down"); if library.bringing { Spacer(); ProgressView() } } }.disabled(library.bringing)
+                .fileImporter(isPresented: $choosing, allowedContentTypes: [.zip, .html, .json, .data]) { r in
+                    if case .success(let file) = r { library.bringOver(file) }
+                }
         } footer: {
             Text("From Safari: open Settings > Apps > Safari > Export, then choose the file here. From a computer: save the browser's bookmarks as a file and send it to this iPhone.")
-        }
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.zip, .html, .json, .data]) { r in
-            if case .success(let file) = r { library.bringOver(file) }
         }
     }
 }
@@ -102,11 +102,13 @@ extension Library {
             let f = try await Found.read(file)
             // One that fails doesn't stop the other, and each says so.
             var (marks, pages, wrong) = (0, 0, [String]())
+            let old = f.history.count { $0.last < .now - Self.remembers }
             do { marks = try add(f.bookmarks) } catch { wrong.append(error.localizedDescription) }
             do { pages = try await add(f.history) } catch { wrong.append((error as? Morphs.Failed)?.why ?? "The history couldn't be added.") }
-            if marks + pages > 0 { say.append("Added \(many(marks, "bookmark", "bookmarks")) and \(many(pages, "page", "pages")) of history.") } else if wrong.isEmpty { say.append("Nothing new: it's all here already.") }
+            if marks + pages > 0 { say.append("Added \(many(marks, "bookmark", "bookmarks")) and \(many(pages, "page", "pages")) of history.") } else if wrong.isEmpty { say.append(f.skipped + old == 0 ? "Nothing new: it's all here already." : "Nothing was added.") }
             say += wrong
             if f.skipped > 0 { say.append("Left out \(many(f.skipped, "bookmark that isn't a web page", "bookmarks that aren't web pages")).") }
+            if old > 0 { say.append("Left out \(many(old, "page", "pages")) from more than 90 days ago: Morph doesn't keep those.") }
         } catch { say.append(error.localizedDescription) }
         let all = say.joined(separator: " ")
         return file.pathExtension.lowercased() != "zip" ? all : all + "\n\nSafari's export can also hold your passwords and cards, readable by anyone who gets the file. Morph didn't use them. Delete the file now, in the Files app."
