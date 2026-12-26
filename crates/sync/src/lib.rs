@@ -281,6 +281,10 @@ impl Store {
     /// None: this site has no morph, or none this version may use. An error:
     /// there is something, but no version of it is usable.
     pub fn morph(&self, site: &str) -> Result<Option<Merged>> {
+        guarded(|| self.merged(site))
+    }
+
+    fn merged(&self, site: &str) -> Result<Option<Merged>> {
         let Some(doc) = self.docs.get(&Item::morph(site)) else { return Ok(None) };
         let mut doc = doc.clone();
         let when = History::of(&mut doc);
@@ -303,6 +307,10 @@ impl Store {
 
     /// Every version there's been, oldest first, also the ones that lost.
     pub fn versions(&self, site: &str) -> Result<Vec<Version>> {
+        guarded(|| self.every_version(site))
+    }
+
+    fn every_version(&self, site: &str) -> Result<Vec<Version>> {
         let Some(doc) = self.docs.get(&Item::morph(site)) else { return Ok(vec![]) };
         let mut doc = doc.clone();
         let when = History::of(&mut doc);
@@ -401,13 +409,29 @@ impl Store {
         if doc.get_changes_meta(&[]).iter().any(|c| c.seq == raw.seq() && *c.actor == *raw.actor_id()) {
             return Ok(Took::TwoFaced(device(raw.actor_id().to_bytes())));
         }
-        // On a copy, so one that fails changes nothing.
+        // On copies, so one that fails changes nothing. First on exactly what
+        // the change says it knew: one that points at anything else is
+        // refused whether or not that's here, and couldn't be shown later.
+        let all_known = doc.get_heads().iter().collect::<HashSet<_>>() == raw.deps().iter().collect();
         let doc = guarded(move || {
-            doc.apply_changes([raw])?;
-            // The document must give it back as it came, to pass it on.
-            let back = doc.get_change_by_hash(&hash).context("lost")?;
+            let mut knew = if all_known {
+                doc.clone()
+            } else if raw.deps().is_empty() {
+                AutoCommit::new()
+            } else {
+                doc.fork_at(raw.deps())?
+            };
+            knew.apply_changes([raw.clone()])?;
+            // It must come back out as it went in, to be passed on.
+            let back = knew.get_change_by_hash(&hash).context("lost")?;
             ensure!(back.raw_bytes() == c.bytes, "written in an unusual way");
             // Look at it once too, as `morph` will.
+            let when = History::of(&mut knew);
+            visible(&knew, &when)?;
+            if all_known {
+                return Ok(knew);
+            }
+            doc.apply_changes([raw])?;
             let when = History::of(&mut doc);
             visible(&doc, &when)?;
             Ok(doc)
@@ -435,7 +459,7 @@ impl Store {
             if !ours || !doc.get_changes_meta(&[]).iter().any(|c| ahead(c.timestamp)) {
                 continue;
             }
-            if let Err(e) = next.redo(item, doc, now, ahead) {
+            if let Err(e) = guarded(|| next.redo(item, doc, now, ahead)) {
                 next.docs.insert(item.clone(), doc.clone());
                 failed.push(format!("{:?} {:?}: {e:#}", item.kind, item.name));
             }

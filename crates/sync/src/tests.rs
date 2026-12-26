@@ -545,6 +545,57 @@ fn a_small_change_that_claims_millions_is_refused_at_once() {
     assert_eq!(shown(&a), [css(1)]);
 }
 
+/// As if `c` were made knowing only what's in `like`.
+fn pretend(c: Change, like: &Change, deps: &[ChangeHash]) -> Change {
+    let mut e = Raw::from_bytes(c.bytes).unwrap().decode();
+    e.deps = deps.to_vec();
+    e.start_op = Raw::from_bytes(like.bytes.clone()).unwrap().start_op();
+    e.actor_id = ActorId::from(vec![8; 20]);
+    e.hash = None;
+    Change { item: c.item, bytes: Raw::from(e).raw_bytes().to_vec() }
+}
+
+#[test]
+fn a_change_that_hides_what_it_knew_is_refused_in_any_order() {
+    let p = Folder::new("h");
+    let mut a = dev(1);
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    let before = a.have()[&Item::morph(SITE)].clone();
+    let x = raw(&mut a, SITE, |d, l| (0..60).for_each(|i| d.insert(l, 0, css(format!("x{i}")).to_string()).unwrap()));
+    let mut b = a.clone();
+    b.take(vec![x.clone()], NOW);
+    // Goes in after one of x's calls, and says it never saw x.
+    let mut doc = b.docs[&Item::morph(SITE)].clone();
+    let heads = doc.get_heads();
+    act_as(&mut doc, ActorId::from(vec![8; 20])).unwrap();
+    doc.insert(&blank().calls, 5, css("z").to_string()).unwrap();
+    doc.commit_with(CommitOptions::default().with_time(NOW as i64 + 2));
+    let z = Change { item: x.item.clone(), bytes: doc.get_changes(&heads)[0].raw_bytes().to_vec() };
+    let z = pretend(z, &x, &before);
+    for order in [[&x, &z], [&z, &x]] {
+        let mut s = a.clone();
+        let report = s.take(order.map(Clone::clone).to_vec(), NOW);
+        assert_eq!((report.new, report.refused.len()), (1, 1), "{report:?}");
+        assert!(s.morph(SITE).unwrap().unwrap().choose);
+        assert_eq!(s.versions(SITE).unwrap().len(), 2);
+        assert_eq!(s.write(&p.0).unwrap().failed, [""; 0]);
+    }
+}
+
+#[test]
+fn pointing_at_what_a_wrong_clock_made_does_not_stop_mending() {
+    let mut b = dev(2);
+    b.keep(&morph(&[css(1)]), NOW).unwrap();
+    let before = b.have();
+    b.keep(&morph(&[css(1), css(2), css(3)]), NOW + 9 * DAY).unwrap();
+    let ahead = b.missing(&before).remove(0);
+    let z = raw(&mut b, SITE, |d, l| d.insert(l, 3, css("z").to_string()).unwrap());
+    let z = pretend(z, &ahead, &before[&Item::morph(SITE)]);
+    assert_eq!(b.take(vec![z], NOW + 9 * DAY).refused.len(), 1);
+    assert_eq!(b.mend(NOW + 100), [""; 0]);
+    assert_eq!(shown(&b), [css(1), css(2), css(3)]);
+}
+
 /// Any bytes at all: refused or taken, never a panic, and the person can
 /// still keep their morph.
 #[test]
