@@ -19,6 +19,8 @@ import WebKit
     /// page asks for another one; a page could ask for your bank's address,
     /// never get an answer, and sit under the bank's name.
     @ObservationIgnored private var shown: URL?
+    /// The load you asked for last. The bar already has its name.
+    @ObservationIgnored private var asked: WKNavigation?
 
     init(_ engine: Engine) {
         self.engine = engine
@@ -59,7 +61,7 @@ import WebKit
         bar = Shrink()
         Task {
             guard await engine.ready() else { trouble = .noBlocking; return }
-            if url == u { web.load(URLRequest(url: u)) } // unless another was asked for meanwhile
+            if url == u { asked = web.load(URLRequest(url: u)) } // unless another was asked for meanwhile
         }
     }
 
@@ -101,10 +103,11 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         bar = Shrink()
     }
 
-    func webView(_ w: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError e: Error) {
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
         guard let t = Trouble(e, asked: url) else {
-            // Given up, with nothing else on its way: the page before is still here.
-            if !w.isLoading, let shown { url = shown }
+            // Given up, or the page on screen went somewhere else instead: that
+            // page is still here. Unless you've asked for another since.
+            if n === asked || !w.isLoading, let shown { url = shown }
             return
         }
         // The bar keeps the address that failed, to fix or try again.

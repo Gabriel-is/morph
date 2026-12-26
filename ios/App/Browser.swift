@@ -83,9 +83,14 @@ private struct Bar: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// A long name loses its start, never its end: the end says whose site it is.
+    /// A long name loses its start, never its end: the end says whose site it
+    /// is. A site can choose a long name, so it can't push the warning out.
     private var name: some View {
-        Text(page.url == nil ? "Address or search" : Address.shown(page.url)).lineLimit(1).truncationMode(.head).foregroundStyle(page.url == nil ? .secondary : .primary)
+        HStack(spacing: 0) {
+            Text(Address.warning(page.url)).fixedSize()
+            Text(page.url == nil ? "Address or search" : Address.site(page.url)).truncationMode(.head)
+        }
+        .lineLimit(1).foregroundStyle(page.url == nil ? .secondary : .primary)
     }
 
     /// The whole address, selected, so typing replaces it.

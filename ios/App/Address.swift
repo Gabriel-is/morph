@@ -43,9 +43,12 @@ enum Address {
 
     /// The site's name for the bar. "Not secure" when anyone on the way can
     /// read or change the page.
-    static func shown(_ url: URL?) -> String {
+    static func shown(_ url: URL?) -> String { warning(url) + site(url) }
+
+    static func site(_ url: URL?) -> String {
         guard let url, let host = url.host(), !host.isEmpty else { return "" }
-        let name = (host.hasPrefix("www.") ? String(host.dropFirst(4)) : host) + (url.port.map { ":\($0)" } ?? "")
-        return url.scheme == "https" ? name : "Not secure · \(name)"
+        return (host.hasPrefix("www.") ? String(host.dropFirst(4)) : host) + (url.port.map { ":\($0)" } ?? "")
     }
+
+    static func warning(_ url: URL?) -> String { site(url).isEmpty || url?.scheme == "https" ? "" : "Not secure · " }
 }

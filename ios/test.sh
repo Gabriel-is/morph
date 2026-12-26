@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ./build.sh
 mkdir -p build
+: >build/port # not the last run's
 node Tests/server.mjs >build/port & server=$!
 trap 'kill $server 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [ -s build/port ] && break; sleep 0.1; done

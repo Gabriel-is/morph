@@ -111,6 +111,30 @@ private let site = "news.morph.test"
         XCTAssertNil(p.trouble)
     }
 
+    /// Names that only start like a tracker's aren't trackers.
+    func testOnlyTheNamedSitesAreBlocked() async throws {
+        let p = page(engine())
+        p.go("https://\(site)/page?t=A")
+        try await until("A") { p.title == "A" && !p.loading }
+        try await js(p, """
+            for (const u of ['google-analytics.com/x', 'google-analytics.community/x', 'www.facebook.com/tr?id=1', 'www.facebook.com/tr', 'www.facebook.com/translations'])
+              await fetch('https://' + u, { mode: 'no-cors' }).catch(() => {});
+            """)
+        let got = try await arrived().filter { $0.host != site }.map { $0.host + $0.path }
+        XCTAssertEqual(got, ["google-analytics.community/x", "www.facebook.com/translations"])
+    }
+
+    func testAdsLeaveNoHole() async throws {
+        let p = page(engine())
+        p.go("https://\(site)/page?t=A")
+        try await until("A") { p.title == "A" && !p.loading }
+        let seen = try await p.web.callAsyncJavaScript("""
+            document.body.insertAdjacentHTML('beforeend', '<div id="ad_banner">ad</div><div id="story">story</div>');
+            return ['ad_banner', 'story'].map((id) => getComputedStyle(document.getElementById(id)).display).join();
+            """, arguments: [:], in: nil, contentWorld: .page) as? String
+        XCTAssertEqual(seen, "none,block")
+    }
+
     func testATrackersOwnSiteStillOpensWhenYouGoThere() async throws {
         let p = page(engine())
         p.go("https://www.google-analytics.com/page?t=Itself")
@@ -188,6 +212,23 @@ private let site = "news.morph.test"
             XCTAssertEqual(p.url?.host(), site, way)
             p.stop()
         }
+    }
+
+    /// You type an address, and the page still on screen goes somewhere that
+    /// never answers. It can't stay there under the name you typed.
+    func testAPageCannotTakeTheNameYouTyped() async throws {
+        let p = page(engine())
+        p.go("https://\(site)/page?t=A")
+        try await until("A") { p.title == "A" && !p.loading }
+        p.go("https://bank.test/never")
+        try await until("the bank's request") { try await arrived().contains { $0.host == "bank.test" } }
+        try await js(p, "location.href = 'https://slow.test/never'")
+        try await until("the page's own request") { try await arrived().contains { $0.host == "slow.test" } }
+        try await until("the page's own name") { p.url?.host() == site }
+        // Asking again, in the middle of that, does what you ask.
+        p.go("https://bank.test/page?t=Bank")
+        try await until("the bank") { p.title == "Bank" }
+        XCTAssertEqual(p.url?.host(), "bank.test")
     }
 
     func testTheBarFollowsAPageThatChangesItsOwnAddress() async throws {

@@ -34,7 +34,66 @@ fn convert(list: &str, kind: RuleTypes) -> anyhow::Result<(Vec<serde_json::Value
     let Ok((rules, used)) = set.into_content_blocking() else { anyhow::bail!("the converter needs debug mode") };
     let used: HashSet<&str> = used.iter().map(String::as_str).collect();
     let lost = list.lines().map(str::trim).filter(|l| is_rule(l) && hides(l) == cosmetic && !used.contains(l)).collect();
-    Ok((rules.iter().map(serde_json::to_value).collect::<Result<_, _>>()?, lost))
+    let mut rules = rules.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?;
+    if !cosmetic {
+        rules = with_ends(list, rules);
+    }
+    Ok((rules, lost))
+}
+
+/// How the converter starts a rule for a host ("||").
+const HOST: &str = r"^[^:]+:(//)?([^/]+\.)?";
+/// What "^" stands for in these lists: anything that can't be part of a name.
+const END: &str = "[^a-z0-9_.%-]";
+
+/// "^" says a name ends there. The converter leaves it out at the end of a
+/// rule, so "||memo.co^" would block memo.com too, and takes it literally
+/// anywhere else, so those rules would never match. This puts both right.
+fn with_ends(list: &str, rules: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    let (mut ends, mut open) = (HashSet::new(), HashSet::new());
+    for line in list.lines().map(str::trim).filter(|l| is_rule(l) && !hides(l)) {
+        let line = line.strip_prefix("@@").unwrap_or(line);
+        let body = match line.rsplit_once('$') {
+            Some((b, options)) if options.starts_with(|c: char| c.is_ascii_alphabetic() || c == '~') => b,
+            _ => line,
+        };
+        let (start, rest) = if let Some(r) = body.strip_prefix("||") { (HOST, r) } else if let Some(r) = body.strip_prefix('|') { ("^", r) } else { ("", body) };
+        let (name, set) = match rest.strip_suffix('^') { Some(n) => (n, &mut ends), None => (rest, &mut open) };
+        set.insert(format!("{start}{}", pattern(name)));
+    }
+    let mut out = Vec::with_capacity(rules.len());
+    for mut rule in rules {
+        let was = rule["trigger"]["url-filter"].as_str().unwrap_or_default().to_owned();
+        let now = was.replace(r"\^", END);
+        let key = was.to_ascii_lowercase();
+        let mut say = |p: String| {
+            rule["trigger"]["url-filter"] = p.into();
+            out.push(rule.clone());
+        };
+        if !ends.contains(&key) || open.contains(&key) {
+            say(now);
+        } else if was.strip_prefix(HOST).is_some_and(|h| !h.contains('/')) {
+            say(now + "[/:]"); // a host always has one of these after it
+        } else {
+            // The end of the address counts too, and WebKit has no "or".
+            say(format!("{now}{END}"));
+            say(now + "$");
+        }
+    }
+    out
+}
+
+/// Part of a rule as the converter writes it.
+fn pattern(name: &str) -> String {
+    let mut p = String::new();
+    for c in name.to_ascii_lowercase().chars() {
+        match c {
+            '*' => p.push_str(".*"),
+            '.' | '+' | '?' | '^' | '$' | '{' | '}' | '(' | ')' | '|' | '[' | ']' | '\\' => p.extend(['\\', c]),
+            _ => p.push(c),
+        }
+    }
+    p
 }
 
 /// Morph's own list has to arrive whole, so a rule that's lost is an error.
@@ -113,6 +172,22 @@ mod tests {
     fn a_built_in_rule_that_cannot_be_said_stops_the_build() {
         let e = floor("||fine.test^\n/^https?:\\/\\/(a|b)\\.test\\//").unwrap_err().to_string();
         assert!(e.contains("(a|b)"), "{e}");
+    }
+
+    #[test]
+    fn a_name_ends_where_the_list_says() {
+        // The last rule is the converter's own: a page you go to always opens.
+        let say = |l: &str| convert(l, RuleTypes::NetworkOnly).unwrap().0.iter().map(|r| r["trigger"]["url-filter"].as_str().unwrap().to_owned()).filter(|p| p != ".*").collect::<Vec<_>>();
+        let is = |l: &str, want: &[&str]| assert_eq!(say(l), want.iter().map(|w| w.replace("HOST", HOST).replace("END", END)).collect::<Vec<_>>(), "{l}");
+        is("||memo.co^", &[r"HOSTmemo\.co[/:]"]);
+        is("||memo.co^$third-party", &[r"HOSTmemo\.co[/:]"]);
+        is("@@||memo.co^$script", &[r"HOSTmemo\.co[/:]"]);
+        is("||a.test/tr^", &[r"HOSTa\.test/trEND", r"HOSTa\.test/tr$"]);
+        is("||a.test^*/ad.js", &[r"HOSTa\.testEND.*/ad\.js"]);
+        is("/banner^", &["/bannerEND", "/banner$"]);
+        // Nothing says these end.
+        is("||a.test/tr", &[r"HOSTa\.test/tr"]);
+        is("/banner/x", &["/banner/x"]);
     }
 
     #[test]
