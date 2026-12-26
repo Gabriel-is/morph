@@ -12,7 +12,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApp, NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSControlSize,
-    NSEvent, NSFont, NSTextField, NSTitlePosition, NSView,
+    NSEvent, NSFont, NSTextField, NSTitlePosition, NSScreen, NSView,
 };
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSPoint, NSRect, NSSize, NSString};
 use std::cell::Cell;
@@ -188,6 +188,36 @@ pub fn come_forward() {
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
     }
+}
+
+/// Put a popup's window where its page asked, on the screen it's on. False if
+/// it has no window yet. UI thread.
+pub fn place_window(view: *mut std::ffi::c_void, place: crate::popups::Place) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return true };
+    // SAFETY: as in show_mark.
+    let Some(all) = (unsafe { view.cast::<NSView>().as_ref() }) else { return false };
+    let Some(window) = all.window() else { return false };
+    let now = window.frame();
+    // CEF's view covers the window, bars and all; the page is a view in it.
+    let frame = if place.inside {
+        let Some(page) = page_view(all).map(|v| v.frame().size).filter(|s| s.height > 0.0) else { return false };
+        ((now.size.width - page.width).round() as i32, (now.size.height - page.height).round() as i32)
+    } else {
+        (0, 0)
+    };
+    // Pages count down from the top of the first screen, AppKit up from its bottom.
+    let Some(top) = NSScreen::screens(mtm).firstObject().map(|s| s.frame().size.height) else { return true };
+    let Some(screen) = window.screen().or_else(|| NSScreen::mainScreen(mtm)) else { return true };
+    let rect = |r: NSRect| cef::Rect { x: r.origin.x as i32, y: (top - r.origin.y - r.size.height) as i32, width: r.size.width as i32, height: r.size.height as i32 };
+    let to = crate::popups::fit(place, rect(screen.visibleFrame()), frame, rect(now));
+    let (w, h) = (f64::from(to.width), f64::from(to.height));
+    window.setFrame_display(NSRect::new(NSPoint::new(f64::from(to.x), top - f64::from(to.y) - h), NSSize::new(w, h)), true);
+    true
+}
+
+/// Chromium's view for the page itself, somewhere under `view`.
+fn page_view(view: &NSView) -> Option<Retained<NSView>> {
+    view.subviews().iter().find_map(|v| if v.class().name().to_bytes() == b"WebContentsViewCocoa" { Some(v) } else { page_view(&v) })
 }
 
 thread_local! {

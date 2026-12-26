@@ -20,6 +20,11 @@ pub fn ask_allow(_label: &str, _timeout: std::time::Duration) -> Option<bool> {
     None
 }
 
+/// No native window yet.
+pub fn place_window<W>(_view: W, _place: crate::popups::Place) -> bool {
+    true
+}
+
 /// No native window yet, so nothing to mark.
 pub fn show_mark<W>(_browser: i32, _view: W, _say: Option<(&str, &str)>) {}
 pub fn drop_mark(_browser: i32) {}

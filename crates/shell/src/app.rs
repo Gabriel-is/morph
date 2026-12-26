@@ -196,6 +196,10 @@ wrap_client! {
             Some(self.render_handler.clone())
         }
 
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(MorphDisplayHandler::new())
+        }
+
         fn dialog_handler(&self) -> Option<DialogHandler> {
             crate::picker::handler()
         }
@@ -210,6 +214,16 @@ impl MorphClient {
     /// The render handler is only consulted for windowless browsers.
     pub fn uses_render_handler(surface: Surface) -> bool {
         surface == Surface::Offscreen
+    }
+}
+
+wrap_display_handler! {
+    struct MorphDisplayHandler;
+
+    impl DisplayHandler {
+        fn on_contents_bounds_change(&self, browser: Option<&mut Browser>, new_bounds: Option<&Rect>) -> ::std::os::raw::c_int {
+            browser.zip(new_bounds).is_some_and(|(b, to)| crate::popups::moved(b, to)).into()
+        }
     }
 }
 
@@ -265,9 +279,9 @@ wrap_life_span_handler! {
             _target_frame_name: Option<&CefString>,
             _target_disposition: WindowOpenDisposition,
             _user_gesture: ::std::os::raw::c_int,
-            _popup_features: Option<&PopupFeatures>,
+            popup_features: Option<&PopupFeatures>,
             window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
+            client: Option<&mut Option<Client>>,
             _settings: Option<&mut BrowserSettings>,
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
@@ -275,6 +289,12 @@ wrap_life_span_handler! {
             let offscreen = browser.and_then(|b| b.host()).is_some_and(|h| h.is_window_rendering_disabled() != 0);
             if let Some(info) = window_info.filter(|_| offscreen) {
                 info.windowless_rendering_enabled = true as _;
+            }
+            // A window of its own: Morph gives it the size the page asked for.
+            if !offscreen
+                && let (Some(to), Some(popup)) = (client, popup_features.and_then(crate::popups::client))
+            {
+                *to = Some(popup);
             }
             0 // let it open
         }
@@ -311,6 +331,7 @@ wrap_life_span_handler! {
             let id = browser.map(|b| b.identifier());
             if let Some(id) = id {
                 crate::marks::forget(id);
+                crate::popups::forget(id);
             }
             let empty = BROWSERS.with(|v| {
                 let mut v = v.borrow_mut();
