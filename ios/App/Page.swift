@@ -302,6 +302,11 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         if leaving?.load == nil { leaving?.load = n }
     }
 
+    /// Sent on elsewhere: still the same load.
+    func webView(_: WKWebView, didReceiveServerRedirectForProvisionalNavigation n: WKNavigation!) {
+        if leaving?.load == nil { leaving?.load = n }
+    }
+
     func webView(_ w: WKWebView, didCommit _: WKNavigation!) {
         arrivals += 1
         // Only a first guess: see `arrived`.
@@ -363,11 +368,15 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         // One you can't see can wait until you go back to it.
         leaving = nil
         if let tabs, tabs.current !== self { sleep(); if web == nil { return } }
+        // Nothing is on screen now, and an empty page's address isn't this one's.
+        if shown != nil { state = saved?.state }
+        rememberMorph()
+        shown = nil
+        arrivals += 1
         let now = ContinuousClock.now
         if let stopped, now - stopped < .seconds(60) {
             trouble = .crashed(Address.shown(url))
         } else {
-            rememberMorph()
             w.reload()
         }
         stopped = now
