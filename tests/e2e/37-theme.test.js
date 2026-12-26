@@ -233,6 +233,49 @@ test('colours that fade are read as the site means them', async (t) => {
   assert.equal((await look('b')).split(/,(?=rgb)/)[0], behind, 'inside it too');
 });
 
+test('it follows the pointer, the focus and what is ticked, and lets go again', async (t) => {
+  const s = await serve(t, { '/': `<!doctype html><title>Page</title><style>
+      div, button, label { display: block; width: 300px; height: 40px } button { background: rgb(255, 255, 255) }
+      #fades { transition: background-color .15s } #fades:hover, #plain:hover, #menu:hover { background: rgb(0, 60, 200); color: rgb(255, 255, 255) }
+      #field:focus { background: rgb(255, 255, 0) } #tick:checked + label { background: rgb(0, 60, 200); color: rgb(255, 255, 255) }
+    </style><div id="fades">Row <b>one</b></div><div id="plain">Row two</div><button id="menu" onclick="this.setAttribute('aria-expanded', 'true')">Menu</button>
+    <input id="field"><input type="checkbox" id="tick"><label id="ticked">On</label><my-row id="row"></my-row>
+    <script>customElements.define('my-row', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>p { background: rgb(255, 255, 255); margin: 0 } p:hover { background: rgb(0, 60, 200); color: rgb(255, 255, 255) }</style><p>Inside</p>'; } })</script>` });
+  const { mcp, page } = await open(t, { url: s.url('/'), extraArgs: ['--themes'] });
+  await page.mouse.move(700, 500);
+  await mcp.tool('apply_theme', { theme: 'sweater' });
+  await until(async () => await dressed(page) > 5, 'dressed');
+  const look = (sel) => page.evaluate((q) => { const e = q === '#row' ? document.querySelector(q).shadowRoot.querySelector('p') : document.querySelector(q), c = getComputedStyle(e); return [c.color, c.backgroundColor].join(); }, sel);
+  const rest = () => new Promise((r) => setTimeout(r, 700));
+  const light = (c) => c.match(/\d+/g).slice(0, 3).reduce((n, v) => n + +v, 0) / 3;
+  for (const sel of ['#fades', '#plain', '#menu', '#row']) {
+    const before = await look(sel);
+    await page.hover(sel);
+    await rest();
+    if (sel === '#menu') { await page.click(sel); await rest(); }
+    const [text, behind] = (await look(sel)).split(/,(?=rgb)/);
+    assert.ok(light(text) - light(behind) > 80, `${sel}: light text on the site's dark hover colour, in wool: ${text} on ${behind}`);
+    assert.notEqual(behind, 'rgb(0, 60, 200)', `${sel}: dyed`);
+    await page.mouse.move(700, 500);
+    await until(async () => await look(sel) === before, `${sel}: as before once the pointer has left`);
+    await page.evaluate(() => document.activeElement.blur());
+  }
+  for (const [sel, on, off] of [['#field', () => page.focus('#field'), () => page.evaluate(() => document.activeElement.blur())], ['#ticked', () => page.check('#tick'), () => page.uncheck('#tick')]]) {
+    const before = await look(sel);
+    await on();
+    await until(async () => await look(sel) !== before, `${sel} changes`);
+    await off();
+    await until(async () => await look(sel) === before, `${sel} changes back`);
+  }
+  // A component that sets its own sheets.
+  const row = await look('#row');
+  await page.evaluate(() => { const r = document.getElementById('row').shadowRoot; r.adoptedStyleSheets = [new CSSStyleSheet()]; r.append(document.createElement('i')); });
+  await until(async () => await look('#row') === row, 'a component setting its own sheets');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[data-morph-yarn~=still]').length), 0);
+  await mcp.tool('remove_lens');
+  assert.equal(await dressed(page), 0);
+});
+
 test('the same fields are private as for snapshots', async (t) => {
   const names = JSON.parse(readFileSync(new URL('../fixtures/field-names.json', import.meta.url), 'utf8'));
   const s = await serve(t, { '/': `<!doctype html><title>Page</title>${[...names.secret, ...names.plain].map((n) => `<input name="${n}">`).join('')}` });

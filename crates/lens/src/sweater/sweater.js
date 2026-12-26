@@ -115,6 +115,7 @@
     ${Y('bt')} { border-top-style: dashed !important } ${Y('br')} { border-right-style: dashed !important }
     ${Y('bb')} { border-bottom-style: dashed !important } ${Y('bl')} { border-left-style: dashed !important }
     ${Y('pic')} { outline: 2px dashed rgb(255 250 240 / .85) !important; outline-offset: -6px !important; box-shadow: 0 2px 7px rgb(38 22 14 / .45) !important }
+    ${['', '::before', '::after'].map((p) => Y('still') + p).join(', ')} { transition-duration: 0s !important; transition-delay: 0s !important }
     a { text-decoration-style: dashed !important; text-decoration-thickness: 1.5px }
     :is(input[${MARK}], progress) { accent-color: #9b2f36 }
     :is(a, button, summary, select, :is(input, textarea)[${MARK}], :is([tabindex]:not([tabindex="-1"]), [contenteditable]):not(input, textarea, iframe, object, embed)):focus-visible { outline: 3px solid #1d5fc4 !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px #fff8ea, 0 0 0 6px #fff8ea !important }
@@ -285,18 +286,40 @@
 
   // ---- Following the page ----
   let stopped = false, queued = false, restUntil = 0;
-  let todo = [], stale = new Set(), gone = new Set(), all = false;
+  let todo = [], stale = new Set(), gone = new Set(), alone = new Set(), all = false;
   const roots = new Set([document]), marked = new Set();
   const collect = (from, out) => {
     if (from.nodeType === 1) out.push(from);
     if (from.nodeType === 1 && from.shadowRoot) enter(from.shadowRoot, out);
     for (const el of from.querySelectorAll?.('*') ?? []) { out.push(el); if (el.shadowRoot) enter(el.shadowRoot, out); }
   };
+  // The site's look also depends on where the pointer and the focus are, and
+  // on what's ticked, which changes nothing in the page itself. Read what that
+  // touches again, both when it starts and when it ends: the biggest part
+  // around it that's still small, and just the elements outside that.
+  const again = (path) => { // innermost first
+    let part = null;
+    for (const el of path) if (el.getElementsByTagName('*').length <= 200) part = el; else alone.add(el);
+    if (part) stale.add(part);
+    if (path.length) queue();
+  };
+  const pathOf = (e) => e.composedPath().filter((n) => n.nodeType === 1);
+  let under = [];
+  const hover = (e) => {
+    if (e.type === 'mouseout' && e.relatedTarget) return; // a mouseover follows
+    const now_ = e.type === 'mouseout' ? [] : pathOf(e), left = under.filter((el) => !now_.includes(el)), came = now_.filter((el) => !under.includes(el));
+    under = now_;
+    again(left);
+    again(came);
+  };
+  const touched = (e) => again(pathOf(e));
+  const EVENTS = [['load', (e) => loaded(e)], ['mouseover', hover], ['mouseout', hover], ...['pointerdown', 'pointerup', 'focusin', 'focusout', 'change'].map((t) => [t, touched])];
+  const listen = (root, on) => { for (const [type, f] of EVENTS) root[on ? 'addEventListener' : 'removeEventListener'](type, f, { capture: true, passive: true }); };
   const enter = (root, out) => {
     if (!roots.has(root)) {
       roots.add(root);
-      root.adoptedStyleSheets = [...root.adoptedStyleSheets, still, fixed, dyed];
-      root.addEventListener('load', loaded, true);
+      adopt(root);
+      listen(root, true);
       watch.observe(root, OBSERVE);
     }
     collect(root, out);
@@ -304,11 +327,16 @@
   const put = (el, marks) => {
     if (marks === null) { if (el.hasAttribute(MARK)) el.removeAttribute(MARK); marked.delete(el); } else if (el.getAttribute(MARK) !== marks) { el.setAttribute(MARK, marks); marked.add(el); }
   };
-  const batch = (els) => {
+  const draw = () => document.documentElement?.getBoundingClientRect();
+  // `few`: hold fades still on these elements alone. The sheet for that
+  // (`still`) styles the whole page anew, too slow for each hover.
+  const batch = (all_, few) => {
+    const els = all_.filter((el) => !el.matches(SKIP));
     // The marks change what's read, so they go first.
-    for (const el of els) { inked.delete(el); if (el.hasAttribute(MARK)) el.removeAttribute(MARK); }
+    for (const el of els) { inked.delete(el); if (few) el.setAttribute(MARK, 'still'); else if (el.hasAttribute(MARK)) el.removeAttribute(MARK); }
     inking = [];
     const out = els.map((el) => (el.isConnected ? look(el) : null));
+    if (few) { els.forEach((el, i) => el.setAttribute(MARK, `${out[i] ?? ''} still`)); draw(); }
     els.forEach((el, i) => put(el, out[i]));
     for (const [el, k] of inking) inked.set(el, k);
   };
@@ -321,8 +349,12 @@
     }
   };
   const bare = (root) => {
-    root.removeEventListener('load', loaded, true);
+    listen(root, false);
     root.adoptedStyleSheets = [...root.adoptedStyleSheets].filter((s) => s !== still && s !== fixed && s !== dyed);
+  };
+  const adopt = (root) => {
+    const ours = root === document ? state.sheets : [fixed, dyed];
+    root.adoptedStyleSheets = [...[...root.adoptedStyleSheets].filter((s) => s !== still && !ours.includes(s)), still, ...ours];
   };
   const run = () => {
     queued = false;
@@ -330,18 +362,22 @@
     const began = now();
     for (const n of gone) if (!n.isConnected) strip(n);
     gone = new Set();
-    // A page that sets its own adopted sheets drops ours.
-    if (!document.adoptedStyleSheets.includes(dyed)) document.adoptedStyleSheets = [...[...document.adoptedStyleSheets].filter((s) => s !== still && !state.sheets.includes(s)), still, ...state.sheets];
-    if (all) { all = false; stale = new Set(); todo = []; if (document.documentElement) collect(document.documentElement, todo); }
+    // A page or component that sets its own adopted sheets drops ours.
+    for (const r of roots) if (!r.adoptedStyleSheets.includes(dyed)) adopt(r);
+    if (all) { all = false; stale = new Set(); alone = new Set(); todo = []; if (document.documentElement) collect(document.documentElement, todo); }
+    for (const el of alone) if (el.isConnected) todo.push(el);
+    alone = new Set();
     if (stale.size) { const add = []; for (const n of stale) if (n.isConnected) collect(n, add); stale = new Set(); todo.push(...add); }
     // In order, a slice at a time, so the top of the page is dressed first.
-    if (todo.length) {
-      const draw = () => document.documentElement?.getBoundingClientRect();
-      // Off again only when all is dressed: each switch styles the whole page.
-      if (still.disabled) { draw(); still.disabled = false; } // the site's own changes start moving first
-      while (todo.length && now() - began < BUDGET) batch([...new Set(todo.splice(0, 800))]);
-      if (!todo.length) { draw(); still.disabled = true; }
-    }
+    try {
+      if (todo.length) draw(); // the site's own changes start moving first
+      if (still.disabled && todo.length <= 400) batch([...new Set(todo.splice(0))], true);
+      else if (todo.length) {
+        still.disabled = false;
+        while (todo.length && now() - began < BUDGET) batch([...new Set(todo.splice(0, 800))]);
+        if (!todo.length) { draw(); still.disabled = true; } // each switch styles the whole page
+      }
+    } catch (e) { stop(); throw e; } // half a theme is worse than none
     watch.takeRecords(); // our own changes aren't news
     restUntil = first ? 0 : now() + Math.min(1000, 5 * (now() - began));
     if (todo.length) queue(); else first = false;
@@ -393,8 +429,8 @@
   try {
     document.addEventListener('securitypolicyviolation', plain);
     state.sheets.push(fixed, dyed);
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, still, fixed, dyed];
-    document.addEventListener('load', loaded, true);
+    adopt(document);
+    listen(document, true);
     addEventListener('load', restyled);
     dark.addEventListener('change', restyled);
     watch.observe(document, OBSERVE);
