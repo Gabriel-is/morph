@@ -56,11 +56,19 @@ define_class!(
         }
 
         /// Chromium needs to leave its run loop to shut down cleanly, so turn
-        /// Cocoa's quit (Cmd-Q, Dock > Quit) into the same orderly close as
-        /// SIGTERM instead of calling exit().
+        /// Cocoa's quit (Cmd-Q, Dock > Quit) into an orderly close instead of
+        /// calling exit().
         #[unsafe(method(terminate:))]
         unsafe fn terminate(&self, _sender: Option<&AnyObject>) {
-            crate::app::begin_shutdown("quit requested (Cmd-Q)");
+            crate::quit::requested();
+        }
+
+        /// Chromium calls this on its own application class when the person
+        /// chooses to stay in any "Leave site?". Without it, that choice
+        /// crashed Morph.
+        #[unsafe(method(cancelTerminate:))]
+        unsafe fn cancel_terminate(&self, _sender: Option<&AnyObject>) {
+            crate::quit::stayed();
         }
     }
 

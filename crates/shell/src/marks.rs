@@ -171,6 +171,7 @@ pub fn forget(browser: i32) {
     asked.into_iter().for_each(|then| then(None));
     MARKS.lock().unwrap().remove(&browser);
     crate::platform::drop_mark(browser);
+    crate::quit::question(browser, false);
 }
 
 wrap_dev_tools_message_observer! {
@@ -185,7 +186,11 @@ wrap_dev_tools_message_observer! {
         fn on_dev_tools_event(&self, browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
             let (Some(browser), Some(method)) = (browser, method) else { return };
             let method = method.to_string();
+            if method == "Page.javascriptDialogClosed" {
+                return crate::quit::question(browser.identifier(), false);
+            }
             if method == "Page.javascriptDialogOpening" {
+                crate::quit::question(browser.identifier(), true);
                 let kind = serde_json::from_slice::<Value>(params.unwrap_or_default()).unwrap_or_default();
                 return dialog(browser, kind["type"].as_str().unwrap_or_default());
             }

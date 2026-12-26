@@ -56,6 +56,10 @@ pub struct Config {
     /// Test hook (`--test-only-no-keychain-prompt`): where macOS would ask
     /// about the Keychain, act as if the person refused.
     pub no_keychain_prompt: bool,
+    /// Test hook (`--test-only-quit-signal`): SIGUSR2 is Cmd-Q.
+    pub quit_signal: bool,
+    /// Test hook (`--test-only-stuck-windows`): windows ignore being closed.
+    pub stuck_windows: bool,
     /// Test hook (`--test-only-app-link=open|stay`): see applinks.rs.
     pub test_app_link: Option<bool>,
     /// Test hook (`--test-only-pick-file`): see picker.rs.
@@ -208,7 +212,9 @@ impl Config {
             Some(v) => return Err(format!("invalid --test-only-app-link: {v} (open or stay)")),
         };
         let background = switch(cmd, "test-only-background").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, test_app_link, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        let quit_signal = switch(cmd, "test-only-quit-signal").is_some();
+        let stuck_windows = switch(cmd, "test-only-stuck-windows").is_some();
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, test_app_link, background, quit_signal, stuck_windows, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 
