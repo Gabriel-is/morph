@@ -25,6 +25,7 @@ mod loopback;
 mod marks;
 mod picker;
 mod platform;
+mod popups;
 mod profile;
 mod runtime;
 mod session;
