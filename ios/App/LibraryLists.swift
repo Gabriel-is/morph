@@ -95,7 +95,8 @@ private struct ImportButton: View {
 
 extension Library {
     /// Imports a file and says what came of it.
-    func bring(_ file: URL) async -> String {
+    func bring(_ file: URL, since: Int? = nil) async -> String {
+        let was = since ?? cleared
         func many(_ n: Int, _ one: String, _ more: String) -> String { "\(n.formatted()) \(n == 1 ? one : more)" }
         var say: [String] = []
         do {
@@ -104,7 +105,7 @@ extension Library {
             var (marks, pages, wrong) = (0, 0, [String]())
             let old = f.history.count { $0.last < .now - Self.remembers }
             do { marks = try add(f.bookmarks) } catch { wrong.append(error.localizedDescription) }
-            do { pages = try await add(f.history) } catch { wrong.append((error as? Morphs.Failed)?.why ?? "The history couldn't be added.") }
+            do { pages = try await add(f.history, since: was) } catch { wrong.append((error as? Morphs.Failed)?.why ?? "The history couldn't be added.") }
             if marks + pages > 0 { say.append("Added \(many(marks, "bookmark", "bookmarks")) and \(many(pages, "page", "pages")) of history.") } else if wrong.isEmpty { say.append(f.skipped + old == 0 ? "Nothing new: it's all here already." : "Nothing was added.") }
             say += wrong
             if f.skipped > 0 { say.append("Left out \(many(f.skipped, "bookmark that isn't a web page", "bookmarks that aren't web pages")).") }

@@ -139,6 +139,23 @@ import XCTest
         XCTAssertEqual(l.history().count, 0)
     }
 
+    /// Also one that's still reading its file.
+    func testClearingStopsAnImportThatIsStillReading() async throws {
+        let l = library(), dir = folder(), file = dir.appending(path: "h.json")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{"metadata":{"data_type":"history"},"history":[{"url":"https://a.test/","time_usec":\#(Int(Date.now.timeIntervalSince1970 * 1e6))}]}"#.utf8).write(to: file)
+        l.bringOver(file)
+        l.forgetAll()
+        try await until("the import to end") { !l.bringing }
+        XCTAssertEqual(l.history().count, 0)
+        XCTAssertEqual(l.said, "You cleared the history meanwhile, so it wasn't added.")
+        // What went wrong before isn't lost, and the next import works.
+        l.bringOver(file)
+        try await until("the second") { !l.bringing }
+        XCTAssertEqual(l.history().count, 1)
+        XCTAssertTrue(l.said!.contains("meanwhile") && l.said!.contains("Added 0 bookmarks and 1 page"), l.said!)
+    }
+
     func testClearingThatFailsSaysSo() throws {
         let dir = folder(), f = dir.appending(path: "History/history")
         library(dir).visited(url("https://a.test/"))
