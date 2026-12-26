@@ -175,9 +175,11 @@ type Opened = Box<dyn FnOnce(&Browser)>;
 
 /// Morph's handlers for a new browser.
 pub fn client(opened: Option<Opened>) -> Client {
+    let opened = Rc::new(RefCell::new(opened));
     MorphClient::new(
         OffscreenRenderHandler::new(OFFSCREEN_WIDTH, OFFSCREEN_HEIGHT),
-        MorphLifeSpanHandler::new(Rc::new(RefCell::new(opened))),
+        MorphLifeSpanHandler::new(opened.clone()),
+        MorphLoadHandler::new(opened),
     )
 }
 
@@ -185,6 +187,7 @@ wrap_client! {
     pub struct MorphClient {
         render_handler: RenderHandler,
         life_span_handler: LifeSpanHandler,
+        load_handler: LoadHandler,
     }
 
     impl Client {
@@ -200,8 +203,12 @@ wrap_client! {
             crate::picker::handler()
         }
 
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(self.load_handler.clone())
+        }
+
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(self.life_span_handler.clone())
+            hears_life_span().then(|| self.life_span_handler.clone())
         }
     }
 }
@@ -246,6 +253,8 @@ wrap_render_handler! {
 thread_local! {
     /// Open browsers, touched only on the UI thread.
     static BROWSERS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
+    /// How many are about to say they closed.
+    static LEAVING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 wrap_life_span_handler! {
@@ -281,47 +290,137 @@ wrap_life_span_handler! {
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let Some(b) = browser {
-                let first = BROWSERS.with(|v| v.borrow().is_empty());
-                BROWSERS.with(|v| v.borrow_mut().push(b.clone()));
-                crate::lenses::install(b, true);
-                // The first is the one asked for; a tab it opens shares this handler.
-                let opened = self.opened.borrow_mut().take();
-                if let Some(f) = opened {
-                    f(b);
-                }
-                crate::surface::opened(b);
-                // Too late for `close_all_browsers`, which would wait for it.
-                if closing() {
-                    if let Some(host) = b.host() {
-                        host.close_browser(1);
-                    }
-                }
-                if first {
-                    crate::cookies::start();
-                    crate::session::start(b);
-                }
-                if first && crate::cdp_socket::enabled() {
-                    crate::cdp_socket::start();
-                }
-                OPEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                arrived(b, &self.opened);
             }
         }
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
-            let id = browser.map(|b| b.identifier());
-            if let Some(id) = id {
-                crate::marks::forget(id);
+            if let Some(b) = browser {
+                LEAVING.set(LEAVING.get().saturating_sub(1));
+                left(b.identifier());
             }
-            let empty = BROWSERS.with(|v| {
-                let mut v = v.borrow_mut();
-                v.retain(|b| Some(b.identifier()) != id);
-                v.is_empty()
-            });
-            OPEN.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-            // Last browser gone: the app is done.
-            if empty {
-                quit_message_loop();
+        }
+    }
+}
+
+// How a visible Morph gets Chromium's own tabs.
+//
+// CEF asks the client for a life-span handler before a page opens a tab, and
+// if it gets one, puts the tab in a new window, whatever the page or the
+// person asked for (`CefBrowserInfoManager::CanCreateWindow`, CEF 158). With
+// none, it leaves the tab to Chromium: a link gets a tab, Cmd-click a tab in
+// the background, and a popup a window of the size it wants.
+//
+// So in a window Morph has no such handler, except to hear of its first
+// browser and of ones closing. A new browser shows itself by starting to load,
+// which comes before its first request.
+wrap_load_handler! {
+    struct MorphLoadHandler {
+        opened: Rc<RefCell<Option<Opened>>>,
+    }
+
+    impl LoadHandler {
+        fn on_loading_state_change(
+            &self,
+            browser: Option<&mut Browser>,
+            _is_loading: ::std::os::raw::c_int,
+            _can_go_back: ::std::os::raw::c_int,
+            _can_go_forward: ::std::os::raw::c_int,
+        ) {
+            if let Some(b) = browser.filter(|_| !crate::cdp_socket::offscreen()) {
+                arrived(b, &self.opened);
             }
+        }
+    }
+}
+
+/// Should CEF have the life-span handler now?
+fn hears_life_span() -> bool {
+    crate::cdp_socket::offscreen() || LEAVING.get() > 0 || BROWSERS.with(|v| v.borrow().is_empty())
+}
+
+/// Browsers that are about to say they closed. UI thread.
+pub fn leaving() {
+    if !crate::cdp_socket::offscreen() {
+        LEAVING.set(LEAVING.get() + 1);
+    }
+}
+
+/// A browser is there. Does nothing if we knew. UI thread.
+fn arrived(b: &Browser, opened: &RefCell<Option<Opened>>) {
+    if BROWSERS.with(|v| v.borrow().iter().any(|k| k.identifier() == b.identifier())) {
+        return;
+    }
+    let first = BROWSERS.with(|v| v.borrow().is_empty());
+    BROWSERS.with(|v| v.borrow_mut().push(b.clone()));
+    crate::lenses::install(b, true);
+    // The first is the one asked for; a tab it opens shares this handler.
+    let opened = opened.borrow_mut().take();
+    if let Some(f) = opened {
+        f(b);
+    }
+    // Not from in here: this may be Chromium saying it has begun to load.
+    post_task(ThreadId::UI, Some(&mut OpenedTask::new(b.clone())));
+    // Too late for `close_all_browsers`, which would wait for it.
+    if closing() {
+        if let Some(host) = b.host() {
+            host.close_browser(1);
+        }
+    }
+    if first {
+        crate::cookies::start();
+        crate::session::start(b);
+        post_delayed_task(ThreadId::UI, Some(&mut ReapTask::new()), REAP_MS);
+    }
+    if first && crate::cdp_socket::enabled() {
+        crate::cdp_socket::start();
+    }
+    OPEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A browser is gone. UI thread.
+fn left(id: i32) {
+    crate::marks::forget(id);
+    let (known, empty) = BROWSERS.with(|v| {
+        let mut v = v.borrow_mut();
+        let had = v.len();
+        v.retain(|b| b.identifier() != id);
+        (v.len() < had, v.is_empty())
+    });
+    if known {
+        OPEN.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // Last browser gone: the app is done.
+    if empty {
+        quit_message_loop();
+    }
+}
+
+const REAP_MS: i64 = 1000;
+
+wrap_task! {
+    struct OpenedTask {
+        browser: Browser,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            crate::surface::opened(&self.browser);
+        }
+    }
+}
+
+wrap_task! {
+    // In case one closed without a word: Morph mustn't wait for it to quit.
+    struct ReapTask;
+
+    impl Task {
+        fn execute(&self) {
+            for b in browsers().iter().filter(|b| b.is_valid() == 0) {
+                log!("morph: a tab closed without saying so");
+                left(b.identifier());
+            }
+            post_delayed_task(ThreadId::UI, Some(&mut ReapTask::new()), REAP_MS);
         }
     }
 }

@@ -177,6 +177,11 @@ wrap_dev_tools_message_observer! {
     struct MarkObserver;
 
     impl DevToolsMessageObserver {
+        /// The page is going away for good, just before its browser does.
+        fn on_dev_tools_agent_detached(&self, _browser: Option<&mut Browser>) {
+            crate::app::leaving();
+        }
+
         fn on_dev_tools_event(&self, browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
             let (Some(browser), Some(method)) = (browser, method) else { return };
             let method = method.to_string();
