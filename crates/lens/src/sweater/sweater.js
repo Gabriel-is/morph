@@ -15,9 +15,10 @@
     if (!el.matches('input, textarea')) return false;
     if (el.type === 'password' || /(^|\s)(cc-\S*|one-time-code|\S*-password)(\s|$)/i.test(el.getAttribute('autocomplete') ?? '')) return true;
     return ['name', 'id'].some((a) => {
-      const words = (el.getAttribute(a) ?? '').replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$1$2 ').toLowerCase();
-      return /passw|passcode|passphrase|pwd|cvv|cvc/.test(words) || /cardnum|ccnum|onetime|securitycode|verificationcode|socialsecurity|otpcode/.test(words.replace(/[^a-z0-9]/g, ''))
-        || /(^|[^a-z])(otp|pin|csc|ssn)([^a-z]|$)/.test(words);
+      const raw = el.getAttribute(a) ?? '', n = raw.toLowerCase();
+      const words = raw.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$1$2 ').toLowerCase().split(/[^a-z0-9]/);
+      return words.some((w) => /^(otp|pin|csc|ssn)$/.test(w)) || /passw|passcode|passphrase|pwd|cvv|cvc/.test(n)
+        || /cardnum|ccnum|onetime|securitycode|verificationcode|socialsecurity|otpcode/.test(n.replace(/[-_]/g, ''));
     });
   };
   const now = () => performance.now();
@@ -118,6 +119,12 @@
     :is(input[${MARK}], progress) { accent-color: #9b2f36 }
     :is(a, button, summary, select, :is(input, textarea)[${MARK}], :is([tabindex]:not([tabindex="-1"]), [contenteditable]):not(input, textarea, iframe, object, embed)):focus-visible { outline: 3px solid #1d5fc4 !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px #fff8ea, 0 0 0 6px #fff8ea !important }
   }`);
+  // On while the theme reads and writes: a colour that fades would read as the
+  // one before. Only the length is changed, so what a site has already set
+  // moving carries on.
+  const still = new CSSStyleSheet();
+  still.replaceSync('@layer morph-theme { *, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important } }');
+  still.disabled = true;
   const layer = dyed.cssRules[0];
   const tokens = new Map();
   // A page that never runs out of new colours can't grow the sheet forever:
@@ -188,6 +195,16 @@
   };
   const ownText = (el) => { let t = ''; for (let n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) t += n.data; return t.trim(); };
 
+  // Text takes on the colour of what it's in, so inside something already dyed
+  // it reads as dyed: that stands for the site's own colour there.
+  const inked = new WeakMap(); // element -> { to, was }
+  let inking = [];
+  const siteColor = (el, c) => {
+    const v = rgba(c);
+    for (let n = flatParent(el); n; n = flatParent(n)) { const k = inked.get(n); if (k) return k.to === v.join() ? k.was : v; }
+    return v;
+  };
+
   // Reads only; returns the marks.
   const look = (el) => {
     if (el.matches(SKIP) || secret(el) || tokens.size > FULL) return null;
@@ -215,7 +232,7 @@
       const isButton = button && r.height >= 18 && r.height <= 90 && r.width <= 520 && (tag !== 'a' || s.display !== 'inline');
       const tile = picture || field ? 'none' : isButton ? 'btn' : root || body ? 'chunky' : r.height < 14 || r.width < 14 ? 'none' : edge ? 'rib'
         : r.width > innerWidth * 0.95 || (ratio(to, outer.now) > 1.6 && r.height > 60) ? 'chunky' : 'fine';
-      to = carry(to, tile, lum(rgba(s.color)) > lum(was));
+      to = carry(to, tile, lum(siteColor(el, s.color)) > lum(was));
       here = { was, now: to, tile };
       surfaces.set(el, here);
       marks.push(token('s', to.join(), `background-color: ${css(to)} !important; --mw: ${css(to)}`));
@@ -236,7 +253,7 @@
     const lined = !media && el.localName !== 'hr' && ['Top', 'Right', 'Bottom', 'Left'].some((side) => s[`border${side}Style`] === 'solid' && parseFloat(s[`border${side}Width`]) >= 1);
     if (lined && Math.max(rect().width, rect().height) >= 30) for (const [side, t] of [['Top', 'bt'], ['Right', 'br'], ['Bottom', 'bb'], ['Left', 'bl']]) {
       if (s[`border${side}Style`] !== 'solid' || !(parseFloat(s[`border${side}Width`]) >= 1)) continue;
-      const c = rgba(s[`border${side}Color`]);
+      const c = siteColor(el, s[`border${side}Color`]);
       if (c[3] < 0.15) continue;
       const to = ink(mix(c.slice(0, 3), outer.was, c[3]), outer.now, outer.tile, undefined, field ? 3.1 : 2);
       marks.push(t, token('b', side + to.join(), `border-${side.toLowerCase()}-color: ${css(to)} !important`));
@@ -251,7 +268,7 @@
 
     const text = field || el.matches('input') ? 'x' : ownText(el);
     if (text && !here.picture && !textClip) {
-      const c = rgba(s.color);
+      const c = siteColor(el, s.color);
       if (c[3] > 0.3) {
         const was = mix(c.slice(0, 3), here.was, c[3]);
         // Text that couldn't be seen must stay that way: it's a common way
@@ -259,6 +276,7 @@
         const to = ratio(was, here.was) < 1.15 ? here.now : ink(was, here.now, here.tile, lum(was) > lum(here.was));
         // currentcolor: a colour here would reach into password fields, which
         // take on the fill of what they're in.
+        inking.push([el, { to: [...to, 1].join(), was: c }]);
         marks.push(token('i', to.join(), `color: ${css(to)} !important; -webkit-text-fill-color: currentcolor !important`));
       }
     }
@@ -267,7 +285,7 @@
 
   // ---- Following the page ----
   let stopped = false, queued = false, restUntil = 0;
-  let todo = [], stale = new Set(), gone = new Set();
+  let todo = [], stale = new Set(), gone = new Set(), all = false;
   const roots = new Set([document]), marked = new Set();
   const collect = (from, out) => {
     if (from.nodeType === 1) out.push(from);
@@ -277,7 +295,8 @@
   const enter = (root, out) => {
     if (!roots.has(root)) {
       roots.add(root);
-      root.adoptedStyleSheets = [...root.adoptedStyleSheets, fixed, dyed];
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets, still, fixed, dyed];
+      root.addEventListener('load', loaded, true);
       watch.observe(root, OBSERVE);
     }
     collect(root, out);
@@ -287,9 +306,11 @@
   };
   const batch = (els) => {
     // The marks change what's read, so they go first.
-    for (const el of els) if (el.hasAttribute(MARK)) el.removeAttribute(MARK);
+    for (const el of els) { inked.delete(el); if (el.hasAttribute(MARK)) el.removeAttribute(MARK); }
+    inking = [];
     const out = els.map((el) => (el.isConnected ? look(el) : null));
     els.forEach((el, i) => put(el, out[i]));
+    for (const [el, k] of inking) inked.set(el, k);
   };
   // What the page took out goes back as it was, and isn't held on to.
   const strip = (from) => {
@@ -299,7 +320,10 @@
       if (root && roots.delete(root)) { bare(root); strip(root); }
     }
   };
-  const bare = (root) => { root.adoptedStyleSheets = [...root.adoptedStyleSheets].filter((s) => s !== fixed && s !== dyed); };
+  const bare = (root) => {
+    root.removeEventListener('load', loaded, true);
+    root.adoptedStyleSheets = [...root.adoptedStyleSheets].filter((s) => s !== still && s !== fixed && s !== dyed);
+  };
   const run = () => {
     queued = false;
     if (stopped) return;
@@ -307,10 +331,17 @@
     for (const n of gone) if (!n.isConnected) strip(n);
     gone = new Set();
     // A page that sets its own adopted sheets drops ours.
-    if (!document.adoptedStyleSheets.includes(dyed)) document.adoptedStyleSheets = [...[...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s)), ...state.sheets];
+    if (!document.adoptedStyleSheets.includes(dyed)) document.adoptedStyleSheets = [...[...document.adoptedStyleSheets].filter((s) => s !== still && !state.sheets.includes(s)), still, ...state.sheets];
+    if (all) { all = false; stale = new Set(); todo = []; if (document.documentElement) collect(document.documentElement, todo); }
     if (stale.size) { const add = []; for (const n of stale) if (n.isConnected) collect(n, add); stale = new Set(); todo.push(...add); }
     // In order, a slice at a time, so the top of the page is dressed first.
-    while (todo.length && now() - began < BUDGET) batch([...new Set(todo.splice(0, 800))]);
+    if (todo.length) {
+      const draw = () => document.documentElement?.getBoundingClientRect();
+      // Off again only when all is dressed: each switch styles the whole page.
+      if (still.disabled) { draw(); still.disabled = false; } // the site's own changes start moving first
+      while (todo.length && now() - began < BUDGET) batch([...new Set(todo.splice(0, 800))]);
+      if (!todo.length) { draw(); still.disabled = true; }
+    }
     watch.takeRecords(); // our own changes aren't news
     restUntil = first ? 0 : now() + Math.min(1000, 5 * (now() - began));
     if (todo.length) queue(); else first = false;
@@ -327,9 +358,13 @@
   };
   const OBSERVE = { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-theme', 'aria-expanded', 'aria-selected', 'type', 'autocomplete', 'name', 'id'] };
   const watch = new MutationObserver((records) => {
-    for (const r of records) { if (r.type === 'attributes') stale.add(r.target); else { for (const n of r.addedNodes) if (n.nodeType === 1) stale.add(n); for (const n of r.removedNodes) if (n.nodeType === 1) gone.add(n); } }
-    if (stale.size || gone.size || !document.adoptedStyleSheets.includes(dyed)) queue();
+    for (const r of records) { if (r.type === 'attributes') stale.add(r.target); else { for (const n of r.addedNodes) if (n.nodeType === 1) stale.add(n); for (const n of r.removedNodes) if (n.nodeType === 1) { gone.add(n); if (n.matches('link, style')) all = true; } } }
+    if (stale.size || gone.size || all || !document.adoptedStyleSheets.includes(dyed)) queue();
   });
+  // Styles that arrive or change later mean every colour has to be read again.
+  const restyled = () => { all = true; queue(); };
+  const loaded = (e) => { if (e.target.nodeType === 1 && e.target.matches('link, style')) restyled(); };
+  const dark = matchMedia('(prefers-color-scheme: dark)');
   const settle = (e) => { if (/color|background/.test(e.propertyName) && e.target.nodeType === 1) { stale.add(e.target); queue(); } };
 
   // A strict site's own rules (CSP) also block our pictures. Plain gradients
@@ -349,6 +384,8 @@
     watch.disconnect();
     document.removeEventListener('transitionend', settle, true);
     document.removeEventListener('securitypolicyviolation', plain);
+    removeEventListener('load', restyled);
+    dark.removeEventListener('change', restyled);
     for (const el of marked) el.removeAttribute(MARK);
     for (const r of roots) { bare(r); for (const el of r.querySelectorAll(`[${MARK}]`)) el.removeAttribute(MARK); } // the page's own copies too
     state.sheets.splice(0, state.sheets.length, ...state.sheets.filter((s) => s !== fixed && s !== dyed));
@@ -356,7 +393,10 @@
   try {
     document.addEventListener('securitypolicyviolation', plain);
     state.sheets.push(fixed, dyed);
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, fixed, dyed];
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, still, fixed, dyed];
+    document.addEventListener('load', loaded, true);
+    addEventListener('load', restyled);
+    dark.addEventListener('change', restyled);
     watch.observe(document, OBSERVE);
     document.addEventListener('transitionend', settle, true);
     if (document.documentElement) { collect(document.documentElement, todo); run(); }

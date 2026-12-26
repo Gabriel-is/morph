@@ -38,6 +38,7 @@ A remix needs an idea and an agent. A theme is a finished remix you put on with 
 - **A theme is trusted code on every page it's worn on.** It runs in Morph's script world, takes no input but its name, and never puts page text into markup or CSS. A site's own fades are made again from parsed colours and numbers; one that isn't a single plain `linear-gradient` is left as the site drew it.
 - **It can hide a warning's colour.** Red stays reddish, since hues are kept, but calmer. The mark and "Show original" are the way back.
 - **Private fields inherit.** A field Morph never marks still takes on some of what's set around it. T1 found the theme's text fill reaching into password fields, where it could have hidden the dots; a test now compares the field's whole computed look.
+- **Read at the wrong moment.** Colours read before a style sheet arrives, or halfway through a fade, are wrong ones, and `!important` makes them stick. The theme reads again when a sheet loads, and without fades. A sheet that a page's script edits in place isn't noticed until something else changes.
 - **Planted text.** On textured wool, text in the background's colour can show faintly to a person. Agents still see it as hidden.
 - **Pages can tell** from the marks and styles that a theme is on, as they can with a lens.
 - **It beats an agent's CSS** on the same page. Fine for now; the tool's reply should say so.

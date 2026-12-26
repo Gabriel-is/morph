@@ -34,9 +34,11 @@ async function open(t, opts) {
   return { morph, mcp, pw, page };
 }
 async function serve(t, pages) {
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     if (!pages[req.url]) return res.writeHead(404).end();
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(pages[req.url]);
+    const late = req.url.match(/late(\d+)/);
+    if (late) await new Promise((r) => setTimeout(r, +late[1]));
+    res.writeHead(200, { 'content-type': req.url.endsWith('.css') ? 'text/css' : 'text/html; charset=utf-8' }).end(pages[req.url]);
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => new Promise((r) => { server.close(r); server.closeAllConnections(); }));
@@ -188,6 +190,56 @@ test("it follows the page, and makes a site's fades again from their colours", a
   await page.evaluate(() => { const c = document.getElementById('p').cloneNode(true); document.body.append(c); c.remove(); document.body.lastChild.remove(); });
   await mcp.tool('remove_lens');
   assert.equal((await html(page)).trim(), original.replace('id="field" value="x"', 'id="field" value="x" type="text"').trim());
+});
+
+test('a style sheet that arrives late is read again', async (t) => {
+  const page_ = (css) => `<!doctype html><title>Page</title><link rel="stylesheet" href="${css}"><h1>Title</h1><p>Text</p>`;
+  const css = 'body { background: rgb(17, 17, 17); color: rgb(238, 238, 238) } p { background: rgb(34, 34, 34); padding: 20px }';
+  const s = await serve(t, { '/': page_('/now.css'), '/slow': page_('/late1200.css'), '/now.css': css, '/late1200.css': css });
+  const profileDir = newProfile(t);
+  write(profileDir, s.site, [{ theme: 'sweater' }]);
+  const { page } = await open(t, { url: s.url('/'), profileDir, extraArgs: ['--themes'] });
+  const look = () => page.evaluate(() => ['body', 'p'].map((q) => { const c = getComputedStyle(document.querySelector(q)); return [c.color, c.backgroundColor]; }).join());
+  await until(async () => await dressed(page) > 1, 'worn');
+  await new Promise((r) => setTimeout(r, 500));
+  const quick = await look();
+  assert.notEqual(quick.split('rgb(34, 34, 34)').length, 2, 'the card is dyed');
+  await page.goto(s.url('/slow'));
+  await until(async () => await look() === quick, 'the same as with a quick one');
+});
+
+test('colours that fade are read as the site means them', async (t) => {
+  const s = await serve(t, { '/': `<!doctype html><title>Page</title><style>
+      * { transition: color .3s, background-color .3s, transform 2s linear }
+      body { background: rgb(255, 255, 255) } button { background: rgb(255, 255, 255); color: rgb(0, 0, 0); width: 90px; height: 40px }
+      .on { background: rgb(0, 60, 200); color: rgb(255, 255, 255) } .away { transform: translateX(200px) }
+      section { background: rgb(136, 136, 136); color: rgb(136, 136, 136) }
+    </style><button id="b">Tab</button><button id="same" class="on">Tab</button><section>Planted <b>words</b></section>` });
+  const { mcp, page } = await open(t, { url: s.url('/'), extraArgs: ['--themes'] });
+  const look = (sel) => page.evaluate((q) => { const c = getComputedStyle(document.querySelector(q)); return [c.color, c.backgroundColor].join(); }, sel);
+  await mcp.tool('apply_theme', { theme: 'sweater' });
+  await until(async () => await dressed(page) > 3, 'dressed');
+  const plain = await look('#b');
+  await page.evaluate(() => { document.getElementById('b').className = 'on away'; });
+  await until(async () => await look('#b') !== plain, 'it changes with the site');
+  const x = () => page.evaluate(() => new DOMMatrix(getComputedStyle(document.getElementById('b')).transform).e);
+  assert.ok(await x() < 190, "the site's own movement isn't cut short");
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal(await look('#b'), await look('#same'), 'and ends up like any other of its kind');
+  await page.evaluate(() => { document.querySelector('section').className = 'again'; });
+  await new Promise((r) => setTimeout(r, 1000));
+  const [text, behind] = (await look('section')).split(/,(?=rgb)/);
+  assert.equal(text, behind, "text in the background's colour stays that way");
+  assert.equal((await look('b')).split(/,(?=rgb)/)[0], behind, 'inside it too');
+});
+
+test('the same fields are private as for snapshots', async (t) => {
+  const names = JSON.parse(readFileSync(new URL('../fixtures/field-names.json', import.meta.url), 'utf8'));
+  const s = await serve(t, { '/': `<!doctype html><title>Page</title>${[...names.secret, ...names.plain].map((n) => `<input name="${n}">`).join('')}` });
+  const { mcp, page } = await open(t, { url: s.url('/'), extraArgs: ['--themes'] });
+  await mcp.tool('apply_theme', { theme: 'sweater' });
+  await until(async () => await dressed(page) > 3, 'dressed');
+  assert.deepEqual(await page.evaluate((y) => [...document.querySelectorAll(`input${y}`)].map((e) => e.name), YARN), names.plain);
 });
 
 test('taken off while a long page is still being dressed', async (t) => {

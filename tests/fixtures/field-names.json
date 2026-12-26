@@ -1,0 +1,4 @@
+{
+  "secret": ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "cc-number", "cc_num", "one-time-code", "otp", "user[pin]", "card-csc", "ssn", "security-code", "userPin", "otpInput", "cardCsc", "OTPCode", "newSSN", "PIN", "passCode", "passPhrase", "userPassWord"],
+  "plain": ["note", "email", "passenger", "discard", "compass", "phone", "shipping", "hotpink", "spinner", "pinnedNote", "Pinterest", "stopTime", "pin2"]
+}
