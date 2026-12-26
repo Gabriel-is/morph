@@ -5,3 +5,8 @@ node_modules/
 *.log
 .DS_Store
 /probe-tmp
+# Made by ios/build.sh
+/ios/App/Rules
+/ios/App/Info.plist
+/ios/*.xcodeproj
+/ios/build

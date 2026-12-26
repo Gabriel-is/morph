@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod filters;
 #[cfg(target_os = "macos")]
+mod ios;
+#[cfg(target_os = "macos")]
 mod keychain;
 #[cfg(target_os = "macos")]
 mod app;
@@ -26,6 +28,10 @@ fn blocking(resources: &Path) -> anyhow::Result<()> {
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
     use cef::build_util::mac::{BundleInfo, build_bundle};
+    if std::env::args().nth(1).as_deref() == Some("--ios-rules") {
+        let out = std::env::args().nth(2).unwrap_or_else(|| "ios/App/Rules".into());
+        return ios::bundle(filters::read(Path::new(LISTS))?.as_deref(), FLOOR, Path::new(&out));
+    }
     let output = std::env::args()
         .nth(1)
         .map(PathBuf::from)

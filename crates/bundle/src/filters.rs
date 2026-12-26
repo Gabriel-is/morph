@@ -7,7 +7,7 @@ use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use std::path::Path;
 
-const LISTS: [&str; 2] = ["easylist", "easyprivacy"];
+pub const LISTS: [&str; 2] = ["easylist", "easyprivacy"];
 
 /// Value of a `! Key: value` header line.
 fn header<'a>(text: &'a str, key: &str) -> &'a str {
@@ -42,14 +42,8 @@ pub fn read(lists: &Path) -> anyhow::Result<Option<Vec<String>>> {
     Ok(Some(texts))
 }
 
-/// Write `filters.dat`, `VERSION.txt` and `NOTICE.txt` to `out`. Without
-/// downloaded lists the bundle still blocks, with the built-in list only.
-pub fn bundle(lists: Option<&[String]>, out: &Path) -> anyhow::Result<()> {
-    if out.exists() {
-        std::fs::remove_dir_all(out)?;
-    }
-    let Some(lists) = lists else { return Ok(()) };
-    let mut set = FilterSet::new(false);
+/// Each list's name and version, and where its text comes from, for the notice.
+pub fn versions(lists: &[String]) -> (Vec<String>, String) {
     let mut versions = Vec::new();
     let mut sources = String::new();
     for (name, text) in LISTS.iter().zip(lists) {
@@ -58,8 +52,22 @@ pub fn bundle(lists: Option<&[String]>, out: &Path) -> anyhow::Result<()> {
         sources.push_str(&format!(
             "{title}, version {version}\n  List:   https://easylist.to/easylist/{name}.txt\n  Source: https://github.com/easylist/easylist/tree/{commit}\n\n"
         ));
+    }
+    (versions, sources)
+}
+
+/// Write `filters.dat`, `VERSION.txt` and `NOTICE.txt` to `out`. Without
+/// downloaded lists the bundle still blocks, with the built-in list only.
+pub fn bundle(lists: Option<&[String]>, out: &Path) -> anyhow::Result<()> {
+    if out.exists() {
+        std::fs::remove_dir_all(out)?;
+    }
+    let Some(lists) = lists else { return Ok(()) };
+    let mut set = FilterSet::new(false);
+    for text in lists {
         set.add_filter_list(text.clone(), ParseOptions::default());
     }
+    let (versions, sources) = versions(lists);
     std::fs::create_dir_all(out)?;
     std::fs::write(out.join("filters.dat"), Engine::new_with_filter_set(set).serialize())?;
     std::fs::write(out.join("VERSION.txt"), versions.join(", "))?;
