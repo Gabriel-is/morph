@@ -56,6 +56,8 @@ pub struct Config {
     /// Test hook (`--test-only-no-keychain-prompt`): where macOS would ask
     /// about the Keychain, act as if the person refused.
     pub no_keychain_prompt: bool,
+    /// Test hook (`--test-only-app-link=open|stay`): see applinks.rs.
+    pub test_app_link: Option<bool>,
     /// Test hook (`--test-only-pick-file`): see picker.rs.
     pub test_pick_file: Option<String>,
     /// Test hook (`--test-only-background`): a window that never takes the
@@ -199,8 +201,14 @@ impl Config {
             return Err("Morph is running with this profile; quit it before importing".into());
         }
         let test_pick_file = switch(cmd, "test-only-pick-file");
+        let test_app_link = match switch(cmd, "test-only-app-link").as_deref() {
+            None => None,
+            Some("open") => Some(true),
+            Some("stay") => Some(false),
+            Some(v) => return Err(format!("invalid --test-only-app-link: {v} (open or stay)")),
+        };
         let background = switch(cmd, "test-only-background").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, test_app_link, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 

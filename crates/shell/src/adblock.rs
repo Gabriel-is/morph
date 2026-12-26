@@ -195,8 +195,15 @@ wrap_request_handler! {
             _is_redirect: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
             // A private window forgets every cookie anyway, so nothing to keep.
-            let private = browser.is_some_and(|b| crate::app::private(b));
+            let private = browser.as_deref().is_some_and(crate::app::private);
             if let (Some(f), Some(r)) = (frame, request) {
+                let url = CefString::from(&r.url()).to_string();
+                if crate::applinks::elsewhere(&url) {
+                    crate::applinks::offer(browser.as_deref(), f, &url, user_gesture != 0);
+                    // The request is cancelled below, not here: that way
+                    // agents are told the navigation ended.
+                    return 0;
+                }
                 if f.is_main() != 0 && !private {
                     let from = CefString::from(&f.url()).to_string();
                     crate::cookies::on_navigate(r, user_gesture != 0, &from);
@@ -270,6 +277,9 @@ wrap_resource_request_handler! {
             // without per-click tracking IDs. Setting the URL here makes
             // Chromium redirect internally, so the address bar and page agree.
             let mut url = CefString::from(&request.url()).to_string();
+            if crate::applinks::elsewhere(&url) {
+                return ReturnValue::CANCEL; // stay on the page
+            }
             if kind == ResourceType::MAIN_FRAME || kind == ResourceType::SUB_FRAME {
                 if let Some(clean) = crate::linkparams::strip(&url) {
                     request.set_url(Some(&CefString::from(clean.as_str())));
