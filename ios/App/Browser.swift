@@ -3,21 +3,26 @@ import SwiftUI
 import WebKit
 
 struct Browser: View {
-    let page: Page
+    let tabs: Tabs
     @State private var typing = false
+    @State private var choosing = false
 
     var body: some View {
+        let page = tabs.current
         VStack(spacing: 0) {
             ZStack {
                 Color(.systemBackground)
-                if let t = page.trouble { TroubleView(trouble: t) { page.reload() } } else if page.url != nil { WebPage(web: page.web) }
+                if let t = page.trouble { TroubleView(trouble: t) { page.reload() } } else if page.url != nil, !page.covered, let web = page.web { WebPage(web: web).id(ObjectIdentifier(web)) }
             }
             if page.loading { ProgressView(value: page.progress).progressViewStyle(.linear).frame(height: 2) } else { Divider() }
-            Bar(page: page, typing: $typing)
+            Bar(tabs: tabs, page: page, typing: $typing, choosing: $choosing)
         }
         // Typing in a page: the keyboard covers the bar, to leave the page more room.
         .ignoresSafeArea(typing ? [] : .keyboard, edges: .bottom)
-        .onAppear { typing = page.url == nil }
+        .onChange(of: page.id, initial: true) { if !choosing { typing = page.url == nil } }
+        .onChange(of: typing) { _, t in tabs.typing = t }
+        // A blank tab is ready to type in, once the list is out of the way.
+        .sheet(isPresented: $choosing, onDismiss: { typing = tabs.current.url == nil }) { TabList(tabs: tabs) }
     }
 }
 
@@ -28,8 +33,10 @@ private struct WebPage: UIViewRepresentable {
 }
 
 private struct Bar: View {
+    let tabs: Tabs
     let page: Page
     @Binding var typing: Bool
+    @Binding var choosing: Bool
     @State private var text = ""
     @State private var selection: TextSelection?
     @State private var refused = false
@@ -47,7 +54,7 @@ private struct Bar: View {
                             .labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44).disabled(!page.hasBack)
                     }
                     address
-                    if typing, page.url != nil { Button("Cancel") { focused = false } }
+                    if typing, page.url != nil { Button("Cancel") { focused = false } } else { count }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 6)
             }
@@ -56,8 +63,23 @@ private struct Bar: View {
         .background(.bar)
         .animation(.snappy(duration: 0.2), value: page.bar.small)
         .animation(.snappy(duration: 0.2), value: typing)
-        .onChange(of: typing, initial: true) { _, t in if t { edit() } }
+        // Along the bar, to the next tab. Not while typing: there it moves the cursor.
+        .highPriorityGesture(DragGesture(minimumDistance: 25).onEnded { d in if let by = Swipe.step(d.translation) { tabs.step(by) } }, including: typing ? .subviews : .all)
+        .onChange(of: typing, initial: true) { _, t in if t { edit() } else { focused = false } }
+        .onChange(of: page.id) { if typing { edit() } }
         .onChange(of: focused) { _, f in if !f { typing = false } }
+    }
+
+    /// Tap for the tabs, hold for a new one.
+    private var count: some View {
+        Menu {
+            Button("New tab", systemImage: "plus") { tabs.open() }
+            if page.url != nil { Button("Close this tab", systemImage: "xmark", role: .destructive) { tabs.close(page) } }
+        } label: {
+            Text(tabs.all.count > 99 ? "∞" : "\(tabs.all.count)").font(.footnote.weight(.semibold)).monospacedDigit().frame(width: 24, height: 24)
+                .overlay { RoundedRectangle(cornerRadius: 6).stroke(lineWidth: 1.5) }.frame(width: 44, height: 44).contentShape(.rect)
+        } primaryAction: { focused = false; choosing = true }
+        .accessibilityLabel("Tabs, \(tabs.all.count) open")
     }
 
     private var address: some View {
@@ -71,7 +93,7 @@ private struct Bar: View {
             } else {
                 HStack(spacing: 0) {
                     Button { typing = true } label: { name.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.leading, 44).contentShape(.rect) }
-                        .accessibilityLabel(page.url == nil ? "Address or search" : "Address, \(Address.shown(page.url))")
+                        .accessibilityLabel(page.url == nil ? "Address or search" : "Address, \(Address.warning(page.url))\(Address.name(page.url))")
                     Button(page.loading ? "Stop" : "Reload", systemImage: page.loading ? "xmark" : "arrow.clockwise") { if page.loading { page.stop() } else { page.reload() } }
                         .labelStyle(.iconOnly).font(.footnote).frame(width: 44, height: 44).opacity(page.url == nil ? 0 : 1).disabled(page.url == nil)
                 }
@@ -88,7 +110,7 @@ private struct Bar: View {
     private var name: some View {
         HStack(spacing: 0) {
             Text(Address.warning(page.url)).fixedSize()
-            Text(page.url == nil ? "Address or search" : Address.site(page.url)).truncationMode(.head)
+            Text(page.url == nil ? "Address or search" : Address.name(page.url)).truncationMode(.head)
         }
         .lineLimit(1).foregroundStyle(page.url == nil ? .secondary : .primary)
     }
@@ -113,7 +135,12 @@ private struct TroubleView: View {
         ContentUnavailableView {
             Label(trouble.title, systemImage: trouble == .offline ? "wifi.slash" : "exclamationmark.triangle")
         } description: { Text(trouble.words) } actions: {
-            if trouble.canRetry { Button("Try again", action: retry).buttonStyle(.borderedProminent) }
+            if trouble.canRetry { Button(trouble.retry, action: retry).buttonStyle(.borderedProminent) }
         }
     }
+}
+
+enum Swipe {
+    /// Which way a drag along the bar goes: left is on to the next tab.
+    static func step(_ d: CGSize) -> Int? { abs(d.width) > 50 && abs(d.width) > 2 * abs(d.height) ? (d.width < 0 ? 1 : -1) : nil }
 }

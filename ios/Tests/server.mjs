@@ -23,14 +23,30 @@ rmSync(dir, { recursive: true, force: true });
 
 const note = (req, ws) => {
   const u = new URL(req.url, 'http://x');
-  requests.push({ host: (req.headers.host ?? '').split(':')[0], path: u.pathname, query: u.search, ws });
+  requests.push({ host: (req.headers.host ?? '').split(':')[0], path: u.pathname, query: u.search, ws, method: req.method, cookie: req.headers.cookie ?? '', body: '' });
+  const r = requests.at(-1);
+  req.on('data', (d) => (r.body += d));
   return u;
 };
 const site = https(tls, (req, res) => {
   const u = note(req, false);
   const html = (body) => res.writeHead(200, { 'content-type': TYPES['.html'] }).end(body);
   if (u.pathname === '/__redirect') return res.writeHead(302, { location: u.searchParams.get('to') }).end();
-  if (u.pathname === '/page') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><h1>${u.searchParams.get('t')}</h1><a id="new" target="_blank" href="https://slow.test/never">new window</a>`);
+  if (u.pathname === '/page') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><h1>${u.searchParams.get('t')}</h1>`);
+  // A page as tall as a long article, and a shop's order form.
+  if (u.pathname === '/tall') return html(`<!doctype html><title>${u.searchParams.get('t')}</title><div style="height: 9000px">tall</div>`);
+  if (u.pathname === '/form') return html('<!doctype html><title>Form</title><form method="post" action="/order"><input name="what" value="one"></form>');
+  if (u.pathname === '/order' || u.pathname === '/cart') return html(`<!doctype html><title>${u.pathname}</title><form method="post" action="/order"><input name="pay" value="now"></form>`);
+  if (u.pathname === '/cookie') return res.writeHead(200, { 'content-type': TYPES['.html'], 'set-cookie': 'strict=1; SameSite=Strict; Secure; Path=/' }).end('<!doctype html><title>Cookie</title>');
+  // Answers once, and then never again.
+  if (u.pathname === '/once') return requests.filter((r) => r.path === '/once').length > 1 ? undefined : html('<!doctype html><title>Once</title>');
+  // Steps of a checkout that all have the same address.
+  if (u.pathname === '/step') return void req.on('end', () => html(`<!doctype html><title>${requests.findLast((r) => r.path === '/step' && r.method === req.method).body || 'start'}</title><form method="post" action="/step"><input name="n"></form>`));
+  // Says it's coming, and takes its time.
+  if (u.pathname === '/drip') { res.writeHead(200, { 'content-type': TYPES['.html'] }); res.flushHeaders(); return void setTimeout(() => res.end(`<!doctype html><title>Drip</title>${' '.repeat(4096)}`), 300); }
+  if (u.pathname === '/empty') return res.writeHead(204).end();
+  // Allowed to do nothing at all.
+  if (u.pathname === '/strict') return res.writeHead(200, { 'content-type': TYPES['.html'], 'content-security-policy': 'sandbox' }).end('<!doctype html><title>Strict</title>');
   if (u.pathname === '/never') return; // no answer at all
   const file = join(FIXTURES, normalize(u.pathname));
   if (!file.startsWith(FIXTURES + sep) || !existsSync(file) || !extname(file)) return res.writeHead(404).end();

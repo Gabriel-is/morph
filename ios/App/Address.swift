@@ -41,13 +41,26 @@ enum Address {
         return parts.last!.count > 1 && parts.last!.contains(where: \.isLetter)
     }
 
-    /// The site's name for the bar. "Not secure" when anyone on the way can
+    /// The name in the bar. A page without a site of its own says what it is.
+    static func name(_ url: URL?) -> String {
+        let site = site(url)
+        return !site.isEmpty ? site : url?.scheme == "about" ? "about:blank" : url?.scheme.map { "\($0): page" } ?? ""
+    }
+
+    /// The site's name, for sentences. "Not secure" when anyone on the way can
     /// read or change the page.
     static func shown(_ url: URL?) -> String { warning(url) + site(url) }
 
     static func site(_ url: URL?) -> String {
         guard let url, let host = url.host(), !host.isEmpty else { return "" }
         return (host.hasPrefix("www.") ? String(host.dropFirst(4)) : host) + (url.port.map { ":\($0)" } ?? "")
+    }
+
+    /// The address a page says it has. WebKit allows names that `URL` doesn't,
+    /// such as "a{b.test". No name at all is better than an earlier guess.
+    static func said(_ s: Any) -> URL {
+        let s = s as? String ?? ""
+        return URL(string: s) ?? s.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed.union(.init(charactersIn: "%#[]"))).flatMap { URL(string: $0) } ?? URL(string: "about:blank")!
     }
 
     static func warning(_ url: URL?) -> String { site(url).isEmpty || url?.scheme == "https" ? "" : "Not secure · " }

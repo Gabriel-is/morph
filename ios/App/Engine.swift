@@ -18,6 +18,8 @@ import WebKit
 
     init(rules: URL? = Bundle.main.url(forResource: "Rules", withExtension: nil), store: WKWebsiteDataStore = .default()) {
         (self.rules, self.store) = (rules, store)
+        content.add(Arrival(), contentWorld: .defaultClient, name: Arrival.name)
+        content.addUserScript(Arrival.script)
     }
 
     /// Loads the lists once; everyone who asks waits for the same work. False
@@ -62,16 +64,31 @@ import WebKit
         timings.append((name, compiled, Int((ContinuousClock.now - began) / .milliseconds(1))))
     }
 
-    func webView() -> WKWebView {
-        let c = WKWebViewConfiguration()
-        c.userContentController = content
-        c.websiteDataStore = store
-        c.allowsInlineMediaPlayback = true
+    /// A window another page opens has to be made from what WebKit gives for it,
+    /// a copy of that page's settings: same rules, same store.
+    func webView(_ window: WKWebViewConfiguration? = nil) -> WKWebView {
+        let c = window ?? WKWebViewConfiguration()
+        if window == nil {
+            c.userContentController = content
+            c.websiteDataStore = store
+            c.allowsInlineMediaPlayback = true
+        }
         let w = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 700), configuration: c)
         w.allowsBackForwardNavigationGestures = true
         #if DEBUG
             w.isInspectable = true
         #endif
         return w
+    }
+}
+
+/// Every page says its own address before any of its scripts run, from a script
+/// world it can't reach. WebKit's `url` and Back list can both already be at
+/// another page that never came.
+private final class Arrival: NSObject, WKScriptMessageHandler {
+    static let name = "arrival"
+    static let script = WKUserScript(source: "webkit.messageHandlers.\(name).postMessage(location.href)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+    func userContentController(_: WKUserContentController, didReceive m: WKScriptMessage) {
+        (m.webView?.navigationDelegate as? Page)?.arrived(at: Address.said(m.body))
     }
 }
