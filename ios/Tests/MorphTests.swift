@@ -124,7 +124,7 @@ import XCTest
 
     /// Byte for byte what the Mac writes.
     func testAFileFromTheMacGoesOnBeforeThePageFirstDraws() async throws {
-        let home = folder(), dir = home.appending(path: "lenses")
+        let home = folder(), dir = home.appending(path: "Morph/lenses")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data(#"{"version":1,"site":"news.morph.test","calls":[{"css":"body { background: rgb(9, 0, 0) !important }","changes":[]},{"css":null,"changes":[{"do":"hide","selector":"aside"},{"do":"text","selector":"h1","text":"Mine"}]}]}"#.utf8).write(to: dir.appending(path: "news.morph.test.json"))
         try Data(#"{"version":1,"site":"other.test","calls":[{"css":"body { background: url(https://evil.test/x) }"}]}"#.utf8).write(to: dir.appending(path: "other.test.json"))
@@ -168,14 +168,7 @@ import XCTest
         try await until("the page again") { !later.loading && later.title.contains("Lens") }
         now = try await bg(later)
         XCTAssertEqual(now, "rgb(255, 255, 255)")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: "lenses/\(site).json.forgotten").path), "a mistake can be undone")
-    }
-
-    /// The names have to match the page's `location.host`.
-    func testSitesAreNamedAsThePageNamesItself() {
-        for (url, host) in ["https://News.Morph.test/a": "news.morph.test", "https://a.test:8443/": "a.test:8443", "about:blank": "", "http://[::1]:80/x": "[::1]", "https://[::1]:8443/": "[::1]:8443", "https://a.test:80/": "a.test:80"] {
-            XCTAssertEqual(Address.host(URL(string: url)), host, url)
-        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: "Morph/lenses/\(site).json.forgotten").path), "a mistake can be undone")
     }
 
     /// A tab that slept has the morph you were trying, not the original.
@@ -253,6 +246,67 @@ import XCTest
         try await until("it to be back") { asleep.web != nil && asleep.title.contains("Lens") && !asleep.loading }
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertFalse(asleep.morph.on)
+    }
+
+    /// Back can bring a page back whole, with a morph you've stopped since.
+    func testBackDoesNotBringAStoppedMorph() async throws {
+        let e = engine()
+        let p = try await opened(e, "lens.html")
+        _ = await p.add(red, on: site)
+        try await p.keep(on: site)
+        for replace in [true, false] {
+            try await go(p, "tall")
+            try await until("the kept morph") { p.morph.on }
+            if replace { _ = await p.add(Look(id: "wide", css: "h1 { width: 50px }"), on: site); try await p.keep(on: site) } else { try await p.forget(on: site) }
+            p.back()
+            try await until("the first page") { p.url?.path() == "/lens.html" && !p.loading }
+            try await until("what's kept now") { try await self.bg(p) == (replace ? "rgb(9, 0, 0)" : "rgb(255, 255, 255)") && p.morph.calls.count == (replace ? 2 : 0) }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(p.morph.on, replace)
+        }
+    }
+
+    /// The same one, stopped and then tried again, is one you want.
+    func testBackLeavesWhatYouAreTryingAgain() async throws {
+        let e = engine()
+        let p = try await opened(e, "lens.html")
+        _ = await p.add(red, on: site)
+        try await p.keep(on: site)
+        try await p.forget(on: site)
+        _ = await p.add(red, on: site)
+        try await go(p, "tall")
+        p.back()
+        try await until("the first page") { p.url?.path() == "/lens.html" && !p.loading }
+        try await Task.sleep(for: .milliseconds(500))
+        let now = try await bg(p)
+        XCTAssertEqual(now, "rgb(9, 0, 0)")
+    }
+
+    /// Asleep again before the page could say what's on it.
+    func testAMorphSurvivesFallingAsleepWhileWaking() async throws {
+        let p = try await opened(engine(), "lens.html")
+        _ = await p.add(red, on: site)
+        try await until("the mark") { p.morph.on }
+        p.sleep()
+        for _ in 0..<3 {
+            let w = p.web
+            XCTAssertNil(w)
+            p.wake()
+            try await until("the page to arrive") { p.canSleep && p.web?.url != nil && p.web?.isLoading == true }
+            p.sleep()
+        }
+        p.wake()
+        try await until("the morph") { p.morph.on && !p.loading }
+    }
+
+    /// A footer inside a link can't be hidden; that doesn't stop the rest.
+    func testLessClutterSkipsWhatItCannotHide() async throws {
+        let p = try await opened(engine(), "lens.html")
+        try await js(p, "document.body.insertAdjacentHTML('beforeend', '<a href=\"/x\"><footer id=\"f1\">by me</footer></a><footer id=\"f2\">end</footer>')")
+        let why = await p.add(Look.all[3], on: site)
+        XCTAssertNil(why)
+        let seen = try await value(p, "['f1', 'f2'].map((i) => document.getElementById(i).checkVisibility()).join()") as? String
+        XCTAssertEqual(seen, "true,false")
     }
 
     /// What was meant for one site does nothing on another.

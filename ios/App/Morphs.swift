@@ -16,9 +16,21 @@ import WebKit
     @ObservationIgnored private(set) var script = ""
     @ObservationIgnored private let home: URL
 
+    /// What you kept earlier, since the app started: a page that Back brings
+    /// back whole can still have it on.
+    @ObservationIgnored private var former: [Kept] = []
+
     init(_ home: URL) { self.home = home }
 
-    static func ask(_ q: [String: Any]) throws -> Any {
+    func isFormer(_ m: Morphed) -> Bool {
+        func same(_ k: Kept) -> Bool { k.site == m.site && m.has(k.calls) }
+        return former.contains(where: same) && !kept.values.contains(where: same)
+    }
+
+    /// You want it again, if only to try.
+    func trying(_ m: Morphed) { former.removeAll { $0.site == m.site && m.has($0.calls) } }
+
+    nonisolated static func ask(_ q: [String: Any]) throws -> Any {
         let q = String(decoding: try JSONSerialization.data(withJSONObject: q), as: UTF8.self)
         guard let p = morph_ask(q) else { throw Failed(why: "Morph's own code failed.") }
         defer { morph_free(p) }
@@ -45,9 +57,13 @@ import WebKit
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: dir.path)
         _ = try Self.ask(["do": "save", "dir": home.path, "site": site, "calls": calls])
+        if let old = kept[site] { former.append(old) }
     }
 
-    func forget(_ site: String) throws { _ = try Self.ask(["do": "forget", "dir": home.path, "site": site]) }
+    func forget(_ site: String) throws {
+        _ = try Self.ask(["do": "forget", "dir": home.path, "site": site])
+        if let old = kept[site] { former.append(old) }
+    }
 }
 
 /// What lens.js says about a page.
@@ -76,6 +92,8 @@ struct Look: Identifiable {
 
     /// What usually lies over the page: it needs a background of its own.
     private static let over = "body :is(header, nav, dialog, menu, [role=dialog], [role=alertdialog], [role=menu], [role=listbox], [role=banner], [aria-modal=true])"
+    /// What's inside one of these is part of what it says, and stays.
+    private static let control = "a *, button *, label *, summary *, option *, [role=button] *, [role=link] *, [role=tab] *, [role=menuitem] *, [contenteditable] *"
     /// Text inside other text doesn't grow twice.
     private static let text = "p, li, td, dd, blockquote"
 
@@ -83,7 +101,7 @@ struct Look: Identifiable {
         Look(id: "Dark", icon: "moon", css: "html, body, \(over) { background: #14161a !important } body * { background-color: transparent !important; color: #e8e6e3 !important; border-color: #3a3d42 !important } a, a * { color: #8ab4f8 !important } img, video { filter: brightness(.85) }"),
         Look(id: "Paper", icon: "book", css: "html, body, \(over) { background: #f4ecd8 !important } body * { background-color: transparent !important; color: #43382b !important; font-family: Georgia, serif !important; line-height: 1.65 !important } a, a * { color: #8a4b14 !important }"),
         Look(id: "Bigger text", icon: "textformat.size", css: "body :is(\(text)) { font-size: 1.15em !important; line-height: 1.6 !important } body :is(\(text)) :is(\(text)) { font-size: 1em !important }"),
-        Look(id: "Less clutter", icon: "rectangle.portrait", css: "main, article { max-width: 100% !important }", changes: ["aside", "footer", "[role=\"complementary\"]", "[role=\"contentinfo\"]"].map { ["do": "hide", "selector": $0] }),
+        Look(id: "Less clutter", icon: "rectangle.portrait", css: "main, article { max-width: 100% !important }", changes: ["aside", "footer", "[role=\"complementary\"]", "[role=\"contentinfo\"]"].map { ["do": "hide", "selector": "\($0):not(\(control))"] }),
     ]
 
     func isOn(_ m: Morphed) -> Bool { m.calls.contains { ($0 as? [String: Any])?["css"] as? String == css } }

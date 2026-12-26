@@ -9,7 +9,7 @@ struct Browser: View {
     @State private var changing = false
 
     var body: some View {
-        let page = tabs.current
+        let page = tabs.current, library = page.engine.library
         VStack(spacing: 0) {
             ZStack {
                 Color(.systemBackground)
@@ -23,11 +23,13 @@ struct Browser: View {
         .onChange(of: page.id, initial: true) { if !choosing { typing = page.url == nil } }
         .onChange(of: typing) { _, t in tabs.typing = t }
         // A blank tab is ready to type in, once the list is out of the way.
-        .sheet(isPresented: $choosing, onDismiss: { typing = tabs.current.url == nil }) { TabList(tabs: tabs) }
+        .sheet(isPresented: $choosing, onDismiss: { typing = tabs.current.url == nil }) { TabsScreen(tabs: tabs) }
         .sheet(isPresented: $changing) {
             MorphSheet(page: page).presentationDetents([.medium, .large]).presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .onChange(of: page.id) { changing = false }
+        // The tabs screen shows it itself.
+        .alert(library.said ?? "", isPresented: Binding { !choosing && library.said != nil } set: { if !$0 { library.said = nil } }) {}
     }
 }
 
@@ -91,6 +93,9 @@ private struct Bar: View {
         // Letting go resets it, and so does anything that interrupts the hold.
         .gesture(LongPressGesture(minimumDuration: 0.3).sequenced(before: DragGesture(minimumDistance: 0)).updating($held) { v, held, _ in if case .second = v { held = true } })
         .onChange(of: held) { _, h in page.peek(h) }
+        // The bar can shrink, or show another tab, during a hold.
+        .onDisappear { page.peek(false) }
+        .id(page.id)
         .accessibilityElement().accessibilityAddTraits(.isButton).accessibilityAction { changing = true }
         .accessibilityLabel(page.morph.on ? "Morph. This page is remixed" : page.morph.again ? "Morph. This is the original" : "Morph this page")
     }
@@ -99,6 +104,10 @@ private struct Bar: View {
     private var count: some View {
         Menu {
             Button("New tab", systemImage: "plus") { tabs.open() }
+            if let u = page.url, Library.isPage(u) {
+                let library = page.engine.library, has = library.has(u)
+                Button(has ? "Remove bookmark" : "Bookmark this page", systemImage: has ? "bookmark.slash" : "bookmark") { library.toggle(u, page.name(of: u)) }
+            }
             if page.url != nil { Button("Close this tab", systemImage: "xmark", role: .destructive) { tabs.close(page) } }
         } label: {
             Text(tabs.all.count > 99 ? "∞" : "\(tabs.all.count)").font(.footnote.weight(.semibold)).monospacedDigit().frame(width: 24, height: 24)

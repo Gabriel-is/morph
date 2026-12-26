@@ -165,6 +165,9 @@ Passwords come from Apple's own filling, as `sync.md` proposes. Whether that wor
    - The phone runs the Mac's own script and the Mac's own checks (`crates/lens`, through the small `crates/phone`), and keeps morphs in the same file format, so sync has nothing to translate.
    - A morph you haven't kept survives the tab going to sleep, but not the app being closed.
    - Known gap: themes made on the Mac stay in the file but don't show on the phone yet.
+   - **Library (done 2026-12-26):** bookmarks and history in the tabs screen, both only on this phone. History is searchable, goes back 90 days like the Mac's, is encrypted while the phone is locked and never goes into a backup.
+   - **Bringing them over:** from Safari's export (Settings > Apps > Safari > Export), from the bookmarks page any browser can save, or from a Chromium browser's `Bookmarks` file. The Rust in `crates/phone` reads the file. Safari's zip also holds passwords and cards in plain text: Morph skips the passwords, looks at no more than the first kilobyte of any other file to see whether it's history (names are in the phone's language, so they don't say), stores nothing from those, and reminds you to delete the file. Bookmarks that aren't web pages, such as scripts, are left out.
+   - Known gaps: a bookmark can't be renamed or moved to a folder yet, and nothing suggests pages from history while you type an address.
 4. **I4, pointing:** Hide, with Wider, Narrower and Undo.
 5. **I5, more pointing:** Bigger, Smaller, Move. **Notices:** the list on the phone, and unlocking a stuck page.
 6. **I6, sign-ins:** the 7-day limit, "Keep me signed in", forget this site, the passkey line.

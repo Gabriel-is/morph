@@ -13,14 +13,12 @@ import WebKit
     @ObservationIgnored var typing = false
     @ObservationIgnored private var recent: [UUID]
     @ObservationIgnored private let make: () -> Page
-    @ObservationIgnored private let file: URL?
-    /// Off while last time's tabs are still to be read, so they aren't lost.
-    @ObservationIgnored private var restored = false
+    @ObservationIgnored private let file: KeptFile?
     @ObservationIgnored private var saving = false
 
     /// `make` gives a blank page. Without a file nothing is kept.
     init(file: URL? = nil, make: @escaping () -> Page = { Page(.shared) }) {
-        (self.file, self.make) = (file, make)
+        (self.file, self.make) = (file.map(KeptFile.init), make)
         let first = make()
         (current, all, recent) = (first, [first], [first.id])
         first.tabs = self
@@ -96,44 +94,28 @@ import WebKit
 
     /// Soon, and once for many changes.
     func save() {
-        guard file != nil, restored, !saving else { return }
+        guard file?.settled == true, !saving else { return }
         saving = true
         Task { try? await Task.sleep(for: .seconds(1)); saving = false; saveNow() }
     }
 
     func saveNow() {
-        guard let file, restored else { return }
+        guard let file, file.settled else { return }
         let coder = PropertyListEncoder()
         coder.outputFormat = .binary
         do {
-            var dir = file.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            // Unreadable while the phone is locked, and never in a backup: it
-            // says where you've been, and WebKit keeps sent forms in it.
-            var alone = URLResourceValues()
-            alone.isExcludedFromBackup = true
-            try dir.setResourceValues(alone)
-            try coder.encode(Saved(tabs: all.compactMap(\.saved), current: current.id)).write(to: file, options: [.atomic, .completeFileProtection])
+            try file.write(coder.encode(Saved(tabs: all.compactMap(\.saved), current: current.id)))
+            // It says where you've been, and WebKit keeps sent forms in it.
+            try file.url.deletingLastPathComponent().keepOutOfBackups()
         } catch { print("morph: the tabs weren't saved: \(error)") }
     }
 
-    /// Last time's tabs; only the one on screen loads. If the file is there but
-    /// can't be read (iOS may start the app on a locked phone), it's left alone
-    /// and asking again tries again.
+    /// Last time's tabs; only the one on screen loads.
     func restore() {
-        guard let file, !restored else { return }
-        let data: Data
-        do { data = try Data(contentsOf: file) } catch {
-            restored = !FileManager.default.fileExists(atPath: file.path)
-            return
-        }
-        restored = true
-        guard let s = try? PropertyListDecoder().decode(Saved.self, from: data) else {
-            let aside = file.appendingPathExtension("damaged")
-            try? FileManager.default.removeItem(at: aside)
-            try? FileManager.default.moveItem(at: file, to: aside)
-            return
-        }
+        file?.read { bring(try PropertyListDecoder().decode(Saved.self, from: $0)) }
+    }
+
+    private func bring(_ s: Saved) {
         let old = s.tabs.map { t in let p = make(); p.tabs = self; p.restore(t); return p }
         guard !old.isEmpty else { return }
         // What was opened meanwhile stays, and stays on screen.

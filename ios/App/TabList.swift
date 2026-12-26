@@ -1,32 +1,54 @@
 // The tabs screen.
 import SwiftUI
 
-struct TabList: View {
+struct TabsScreen: View {
     let tabs: Tabs
+    @State private var part = Part.tabs
     @Environment(\.dismiss) private var dismiss
+    enum Part: String, CaseIterable { case tabs = "Tabs", bookmarks = "Bookmarks", history = "History" }
 
     var body: some View {
+        let library = tabs.current.engine.library
         NavigationStack {
-            ScrollViewReader { list in
-                List {
-                    ForEach(tabs.all, id: \.id) { p in
-                        row(p).listRowBackground(p === tabs.current ? Color(.tertiarySystemFill) : nil)
-                    }
-                    .onDelete { for p in $0.map({ tabs.all[$0] }) { tabs.close(p) } }
+            Group {
+                switch part {
+                case .tabs: TabList(tabs: tabs) { dismiss() }
+                case .bookmarks: BookmarkList(library: library, folder: nil, open: go)
+                case .history: HistoryList(library: library, open: go)
                 }
-                .onAppear { list.scrollTo(tabs.current.id) }
             }
-            .navigationTitle("Tabs").navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .bottomBar) { Button("New tab", systemImage: "plus") { tabs.open(); dismiss() }.labelStyle(.titleAndIcon) }
+                ToolbarItem(placement: .principal) { Picker("Show", selection: $part) { ForEach(Part.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented) }
             }
         }
+        .alert(library.said ?? "", isPresented: Binding { library.said != nil } set: { if !$0 { library.said = nil } }) {}
+    }
+
+    private func go(_ u: URL) { tabs.open(u); dismiss() }
+}
+
+private struct TabList: View {
+    let tabs: Tabs
+    let done: () -> Void
+
+    var body: some View {
+        ScrollViewReader { list in
+            List {
+                ForEach(tabs.all, id: \.id) { p in
+                    row(p).listRowBackground(p === tabs.current ? Color(.tertiarySystemFill) : nil)
+                }
+                .onDelete { for p in $0.map({ tabs.all[$0] }) { tabs.close(p) } }
+            }
+            .onAppear { list.scrollTo(tabs.current.id) }
+        }
+        .toolbar { ToolbarItem(placement: .bottomBar) { Button("New tab", systemImage: "plus") { tabs.open(); done() }.labelStyle(.titleAndIcon) } }
     }
 
     private func row(_ p: Page) -> some View {
         HStack(spacing: 12) {
-            Button { tabs.show(p); dismiss() } label: {
+            Button { tabs.show(p); done() } label: {
                 HStack(spacing: 12) {
                     Text(Address.site(p.url).first.map { String($0).uppercased() } ?? "+").font(.headline).frame(width: 36, height: 36)
                         .background(Color(.secondarySystemFill), in: .rect(cornerRadius: 8)).accessibilityHidden(true)

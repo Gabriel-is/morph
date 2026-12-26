@@ -1030,6 +1030,7 @@ dependencies = [
 name = "morph-phone"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide",
  "morph-lens",
  "serde_json",
 ]
