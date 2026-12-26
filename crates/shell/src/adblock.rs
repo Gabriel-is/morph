@@ -195,8 +195,16 @@ wrap_request_handler! {
             _is_redirect: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
             // A private window forgets every cookie anyway, so nothing to keep.
-            let private = browser.is_some_and(|b| crate::app::private(b));
+            let private = browser.as_deref().is_some_and(crate::app::private);
             if let (Some(f), Some(r)) = (frame, request) {
+                let url = CefString::from(&r.url()).to_string();
+                if crate::applinks::elsewhere(&url) {
+                    crate::applinks::going(browser.as_deref(), &url, user_gesture != 0);
+                    // The request is cancelled below, not here: only there
+                    // does CEF say who started it, and that way agents are
+                    // told the navigation ended.
+                    return 0;
+                }
                 if f.is_main() != 0 && !private {
                     let from = CefString::from(&f.url()).to_string();
                     crate::cookies::on_navigate(r, user_gesture != 0, &from);
@@ -256,7 +264,7 @@ wrap_resource_request_handler! {
     impl ResourceRequestHandler {
         fn on_before_resource_load(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             _callback: Option<&mut Callback>,
@@ -270,6 +278,12 @@ wrap_resource_request_handler! {
             // without per-click tracking IDs. Setting the URL here makes
             // Chromium redirect internally, so the address bar and page agree.
             let mut url = CefString::from(&request.url()).to_string();
+            if crate::applinks::elsewhere(&url) {
+                if let (Some(b), Some(f), true) = (browser, frame, kind == ResourceType::MAIN_FRAME || kind == ResourceType::SUB_FRAME) {
+                    crate::applinks::offer(b, f, &url, &self.initiator);
+                }
+                return ReturnValue::CANCEL; // stay on the page
+            }
             if kind == ResourceType::MAIN_FRAME || kind == ResourceType::SUB_FRAME {
                 if let Some(clean) = crate::linkparams::strip(&url) {
                     request.set_url(Some(&CefString::from(clean.as_str())));

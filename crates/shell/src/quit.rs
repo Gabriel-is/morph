@@ -69,7 +69,7 @@ pub fn answer_all(accept: bool) {
     }
 }
 
-/// The person chose to stay on a page whose window was closing. UI thread.
+/// The person chose to stay on a page. UI thread.
 pub fn stayed() {
     // Before the first window closes, it's the answer to an older question.
     if let Some(Some(_)) = QUIT.get() {

@@ -100,19 +100,37 @@ test('Cmd-Q with a question already open asks again, and quits when told to', as
   assert.equal(await soon('quitting', exited, 5000), 0, morph.log());
 });
 
-test('staying in the second window keeps it, though the first has closed', async (t) => {
-  const { site, morph, send, until, pages, sessionId, quit } = await start(t);
+/** A second window, the only one with unsaved work. */
+async function second({ site, send, until, pages, sessionId }) {
   await send('Runtime.evaluate', { expression: `onbeforeunload = null; window.open('${site.url('hello.html?w')}', '_blank', 'width=400,height=300'); 0`, userGesture: true }, sessionId);
   await until('a second window', async () => (await pages()).some((u) => u.endsWith('?w')));
   const { targetId } = (await send('Target.getTargets')).targetInfos.find((i) => i.url.endsWith('?w'));
   const popup = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
   await send('Page.enable', {}, popup);
   await send('Runtime.evaluate', { expression: 'window.draft = "the other half"; onbeforeunload = (e) => { e.preventDefault(); return "x"; }; 0', userGesture: true }, popup);
-  quit();
-  await until('only the second window is left', async () => (await pages()).length === 1);
-  await until('it is asked', async () => !(await send('Page.handleJavaScriptDialog', { accept: false }, popup).catch(() => ({ no: 1 }))).no);
-  await until('the quit is called off', () => morph.log().includes('not quitting'));
-  assert.equal((await send('Runtime.evaluate', { expression: 'draft' }, popup)).result.value, 'the other half');
+  return popup;
+}
+
+test('staying in the second window keeps it, though the first has closed', async (t) => {
+  const m = await start(t);
+  const popup = await second(m);
+  m.quit();
+  await m.until('only the second window is left', async () => (await m.pages()).length === 1);
+  await m.until('it asks', () => m.asked() === 1);
+  await m.send('Page.handleJavaScriptDialog', { accept: false }, popup);
+  await m.until('the quit is called off', () => m.morph.log().includes('not quitting'));
+  assert.equal((await m.send('Runtime.evaluate', { expression: 'draft' }, popup)).result.value, 'the other half');
+});
+
+test('the first window comes back next time, though the second took its time to close', async (t) => {
+  const m = await start(t);
+  const popup = await second(m);
+  m.quit();
+  await m.until('it asks', () => m.asked() === 1);
+  await new Promise((r) => setTimeout(r, 3000)); // the list of tabs is saved now and then
+  await m.send('Page.handleJavaScriptDialog', { accept: true }, popup).catch(() => {});
+  assert.equal(await soon('quitting', m.exited, 5000), 0, m.morph.log());
+  for (const page of ['hello.html', 'second.html']) assert.ok(m.saved().includes(`${m.site.url(page)}"`), `${page} is in ${m.saved()}`);
 });
 
 test('windows that will not close go tab by tab, still asking, also after an earlier question', async (t) => {
@@ -123,8 +141,13 @@ test('windows that will not close go tab by tab, still asking, also after an ear
   quit();
   for (let i = 0; i < 160 && asked() < 2; i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal(asked(), 2, 'unsaved work is asked about even then');
+  await answer(false);
+  await until('the quit is called off', () => morph.log().includes('not quitting'));
+  assert.equal((await send('Runtime.evaluate', { expression: 'draft' }, sessionId)).result.value, 'half a letter');
+  quit();
+  await until('it asks again', () => asked() === 3);
   await answer(true).catch(() => {});
   assert.equal(await soon('quitting', exited, 5000), 0, morph.log());
   assert.match(morph.log(), /closing its tab by itself/);
-  assert.doesNotMatch(morph.log(), /didn't close$/m);
+  assert.doesNotMatch(morph.log(), /didn't close, shutting down/);
 });
