@@ -173,7 +173,7 @@ import XCTest
 
     /// The names have to match the page's `location.host`.
     func testSitesAreNamedAsThePageNamesItself() {
-        for (url, host) in ["https://News.Morph.test/a": "news.morph.test", "https://a.test:8443/": "a.test:8443", "about:blank": "", "http://[::1]:80/x": "[::1]"] {
+        for (url, host) in ["https://News.Morph.test/a": "news.morph.test", "https://a.test:8443/": "a.test:8443", "about:blank": "", "http://[::1]:80/x": "[::1]", "https://[::1]:8443/": "[::1]:8443", "https://a.test:80/": "a.test:80"] {
             XCTAssertEqual(Address.host(URL(string: url)), host, url)
         }
     }
