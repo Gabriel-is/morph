@@ -363,11 +363,14 @@ fn ask_on(sheet: Option<i32>, message: &str, info: &str, yes: &str, no: &str, ti
     let (tx, rx) = std::sync::mpsc::channel();
     let text = [message, info, yes, no].map(str::to_string);
     let reply = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
-    let mut task = ask::AskTask::new(text, sheet, reply.clone());
+    // Only for the kind that's taken back below. The task holds the sender:
+    // with no window to ask on, that ends the wait.
+    let taken_back = sheet.is_none().then(|| reply.clone());
+    let mut task = ask::AskTask::new(text, sheet, reply);
     cef::post_task(cef::ThreadId::UI, Some(&mut task));
-    drop(task); // it holds the sender: with no window to ask on, that ends the wait
+    drop(task);
     let answer = rx.recv_timeout(timeout).ok();
-    if answer.is_none() && sheet.is_none() {
+    if let (None, Some(reply)) = (answer, taken_back) {
         reply.lock().unwrap().take(); // not up yet: it stays away
         end_alert();
     }
