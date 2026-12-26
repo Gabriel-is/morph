@@ -135,10 +135,12 @@ import WebKit
         if case .sentForm = trouble {
             let (item, form) = (questioned, form)
             (trouble, questioned, declined, step) = (nil, nil, nil, nil)
-            // A page that was asleep never got as far as being one.
-            if shown == nil { sleep() }
+            // A tab that woke up to this question never got as far as a page.
+            // On the way back, it's about another page than the one it woke for.
+            let again = shown == nil && item == nil
+            if again { sleep() }
             resend = .yes(form)
-            if shown == nil { wake() } else if let item { web?.go(to: item) } else { web?.reload() }
+            if let item { web?.go(to: item) } else if again { wake() } else { web?.reload() }
         } else if trouble != nil || web?.url == nil {
             covered = shown != nil
             if let url { open(url) }
@@ -149,7 +151,7 @@ import WebKit
         (waiting, resend, covered) = (nil, .no, false)
         web?.stopLoading()
         (leaving, step) = (nil, nil)
-        if let shown { url = shown }
+        if let shown, !failed { url = shown }
     }
 
     // ---- Sleeping and waking ----
@@ -227,6 +229,7 @@ import WebKit
             trouble = nil
             url = u
         } else if canGoBack {
+            if asking { declined = questioned }
             trouble = nil
             // Past a form you just declined, rather than asking for ever.
             let list = web?.backForwardList.backList ?? []
@@ -236,6 +239,8 @@ import WebKit
 
     var hasBack: Bool { canGoBack || (trouble != nil && under != nil) || (asking && shown != nil) || hasOpener }
     private var asking: Bool { if case .sentForm = trouble { true } else { false } }
+    /// The bar has the address that failed, whatever the page under it does.
+    private var failed: Bool { trouble != nil && !asking }
     private var under: URL? { shown?.scheme == "about" || shown == url ? nil : shown }
     private var hasOpener: Bool { opener.map { o in tabs?.all.contains { $0 === o } ?? false } ?? false }
 
@@ -344,7 +349,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         guard let t = Trouble(e, asked: url) else {
             // Given up, or the page on screen went somewhere else instead: that
             // page is still here. Unless you've asked for another since.
-            if n === asked || !w.isLoading, let shown { url = shown }
+            if n === asked || !w.isLoading, let shown, !failed { url = shown }
             return
         }
         // The bar keeps the address that failed, to fix or try again.
