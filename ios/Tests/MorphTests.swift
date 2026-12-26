@@ -124,7 +124,7 @@ import XCTest
 
     /// Byte for byte what the Mac writes.
     func testAFileFromTheMacGoesOnBeforeThePageFirstDraws() async throws {
-        let home = folder(), dir = home.appending(path: "lenses")
+        let home = folder(), dir = home.appending(path: "Morph/lenses")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data(#"{"version":1,"site":"news.morph.test","calls":[{"css":"body { background: rgb(9, 0, 0) !important }","changes":[]},{"css":null,"changes":[{"do":"hide","selector":"aside"},{"do":"text","selector":"h1","text":"Mine"}]}]}"#.utf8).write(to: dir.appending(path: "news.morph.test.json"))
         try Data(#"{"version":1,"site":"other.test","calls":[{"css":"body { background: url(https://evil.test/x) }"}]}"#.utf8).write(to: dir.appending(path: "other.test.json"))
@@ -168,7 +168,7 @@ import XCTest
         try await until("the page again") { !later.loading && later.title.contains("Lens") }
         now = try await bg(later)
         XCTAssertEqual(now, "rgb(255, 255, 255)")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: "lenses/\(site).json.forgotten").path), "a mistake can be undone")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: "Morph/lenses/\(site).json.forgotten").path), "a mistake can be undone")
     }
 
     /// The names have to match the page's `location.host`.
