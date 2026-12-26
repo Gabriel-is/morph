@@ -27,11 +27,10 @@ test('built-in pages say Morph, not Chromium', { skip: process.platform !== 'dar
     assert.match(seen, has, url);
     return seen;
   };
-  const about = await page('chrome://settings/help', /About Morph/);
-  assert.match(about, /The Chromium Authors/);
+  const about = await page('chrome://settings/help', /About Morph[^]*The Chromium Authors/);
   assert.match(about, /Morph is made possible by the/);
   assert.doesNotMatch(about.replace(/The Chromium Authors|made possible by the\s+Chromium\s+open source/g, ''), /Chromium/);
-  assert.doesNotMatch(await page('chrome://settings/privacy', /Privacy and security/), /Chromium/);
+  assert.doesNotMatch(await page('chrome://settings/privacy', /Delete browsing data/), /Chromium/);
 
   await page(site.url('hello.html'), /./);
   assert.doesNotMatch(await value('navigator.userAgent + JSON.stringify(navigator.userAgentData)'), /Morph/);
