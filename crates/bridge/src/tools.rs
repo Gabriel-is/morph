@@ -6,7 +6,28 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-pub fn list() -> Value {
+/// `themes`: the ones this Morph offers. With none there's no tool for them.
+pub fn list(themes: &[&str]) -> Value {
+    let mut tools = all();
+    if !themes.is_empty() {
+        tools.as_array_mut().expect("a list").push(json!({
+            "name": "apply_theme",
+            "description": "Dress the page the user is looking at in one of Morph's own themes, when they ask for it. sweater: the page as if knitted, with wool backgrounds in the site's own colours and stitched buttons and borders; photos stay photos. Its colours win over css from apply_lens. remove_lens takes it off, and keep_lens asks the user whether to keep it for this site.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "theme": { "type": "string", "enum": themes },
+                    "observe": { "type": "string", "enum": ["diff", "full", "none"], "default": "diff", "description": "What to return about the page afterwards: only what changed since your last snapshot (diff), the whole snapshot (full), or nothing" }
+                },
+                "required": ["theme"],
+                "additionalProperties": false
+            }
+        }));
+    }
+    tools
+}
+
+fn all() -> Value {
     json!([
         {
             "name": "get_url",
@@ -155,6 +176,14 @@ pub fn list() -> Value {
     ])
 }
 
+async fn on_the_web(browser: &Browser) -> Result<()> {
+    let url = browser.page_info().await?["url"].as_str().unwrap_or_default().to_ascii_lowercase();
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        bail!("refused: only http and https pages can be remixed");
+    }
+    Ok(())
+}
+
 fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args[key].as_str().ok_or_else(|| anyhow!("`{key}` is required"))
 }
@@ -237,15 +266,15 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
             if css.is_none() && changes.is_empty() {
                 bail!("give `css`, `changes` or both");
             }
-            let url = browser.page_info().await?["url"].as_str().unwrap_or_default().to_ascii_lowercase();
-            if !url.starts_with("http://") && !url.starts_with("https://") {
-                bail!("refused: only http and https pages can be remixed");
-            }
+            on_the_web(browser).await?;
             let a = browser.apply_lens(css, &changes).await?;
             let count = |n: u64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
             let mut verb = format!("remixed: {}, {}", count(a.rules, "css rule"), count(a.changed, "element") + " changed");
             if !a.unmatched.is_empty() {
                 verb.push_str(&format!(" · matched nothing: {}", crate::snapshot::sanitize(&a.unmatched.join("; "))));
+            }
+            if a.themed && css.is_some() {
+                verb.push_str(" · the page wears a theme, whose colours win over this css");
             }
             if a.faint > 0 {
                 verb.push_str(&format!(" · {} became hard to read (listed below): fix the colours, and check with screenshot", count(a.faint, "piece") + " of text"));
@@ -260,6 +289,16 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
                 out.structured["trust"]["untrusted"].as_array_mut().expect("trust lists fields").push(json!("hard_to_read"));
             }
             Ok(out)
+        }
+        "apply_theme" => {
+            let name = arg(args, "theme")?;
+            on_the_web(browser).await?;
+            let verb = if browser.apply_theme(name).await? {
+                format!("the page now wears the {name} theme, whose colours win over css from apply_lens")
+            } else {
+                format!("the page already wears the {name} theme")
+            };
+            act(browser, args, verb, browser.page_info().await?).await
         }
         "remove_lens" => {
             let r = browser.remove_lens().await?;
@@ -285,10 +324,11 @@ pub async fn call(browser: &Browser, name: &str, args: &Value) -> Result<Output>
             for k in v["kept"].as_array().into_iter().flatten() {
                 let fit = match (k["last_visit"]["matched"].as_u64(), k["last_visit"]["rules"].as_u64()) {
                     (Some(0), Some(n)) if n > 0 => format!(" · none of its {n} rules matched on the last page: the site may have changed"),
-                    (Some(m), Some(n)) => format!(" · {m} of {n} rules matched on the last page"),
+                    (Some(m), Some(n)) if n > 0 => format!(" · {m} of {n} rules matched on the last page"),
                     _ => String::new(),
                 };
-                lines.push(format!("{}: {}{fit}", k["site"].as_str().unwrap_or("?"), k["does"].as_str().unwrap_or("?")));
+                let off = if k["themes_off"] == true { " · its theme isn't worn: this Morph was started without --themes" } else { "" };
+                lines.push(format!("{}: {}{fit}{off}", k["site"].as_str().unwrap_or("?"), k["does"].as_str().unwrap_or("?")));
             }
             for w in v["refused"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 lines.push(format!("not used: {}", crate::snapshot::sanitize(w)));

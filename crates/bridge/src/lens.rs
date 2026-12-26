@@ -7,13 +7,15 @@
 
 use crate::browser::Browser;
 use anyhow::{Result, bail};
-use morph_lens::{Kept, LENS_JS, MAX_CHANGES, check_change, check_css};
+use morph_lens::{Kept, LENS_JS, MAX_CHANGES, THEMES, check_change, check_css, check_theme, lens_js_with_themes};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
 pub struct Applied {
     pub rules: u64,
     pub changed: u64,
+    /// The page wears one of Morph's themes, whose colours win.
+    pub themed: bool,
     /// CSS selectors and changes that matched nothing (the agent's own words).
     pub unmatched: Vec<String>,
     /// How many pieces of text became hard to read, and the worst of them
@@ -65,12 +67,13 @@ impl Browser {
     }
 
     async fn run_lens(&self, payload: Value, refs: Vec<String>) -> Result<Value> {
+        let js = if payload["theme"].is_string() { lens_js_with_themes() } else { LENS_JS };
         let mut args = vec![json!({ "value": payload })];
         args.extend(refs.into_iter().map(|id| json!({ "objectId": id })));
         let r = self
             .page_call(
                 "Runtime.callFunctionOn",
-                json!({ "executionContextId": self.world().await?, "functionDeclaration": LENS_JS, "arguments": args, "returnByValue": true }),
+                json!({ "executionContextId": self.world().await?, "functionDeclaration": js, "arguments": args, "returnByValue": true }),
             )
             .await?;
         if let Some(e) = r.get("exceptionDetails") {
@@ -111,6 +114,7 @@ impl Browser {
         }
         Ok(Applied {
             rules: v["rules"].as_u64().unwrap_or(0),
+            themed: v["themed"] == true,
             changed: v["changed"].as_u64().unwrap_or(0),
             unmatched: v["unmatched"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(Into::into)).collect(),
             faint: v["faint"].as_u64().unwrap_or(0),
@@ -121,6 +125,28 @@ impl Browser {
                 .map(|f| (f["text"].as_str().unwrap_or_default().to_string(), f["contrast"].as_f64().unwrap_or(0.0)))
                 .collect(),
         })
+    }
+
+    /// The themes this Morph offers: none unless it was started with
+    /// `--themes`, or if it's too old to know. Only those this bridge has.
+    pub async fn themes(&self) -> Vec<&'static str> {
+        let r = self.cdp.call("Morph.listThemes", json!({}), None).await.unwrap_or_default();
+        THEMES.iter().filter(|t| r["themes"].as_array().is_some_and(|on| on.iter().any(|n| n == *t))).copied().collect()
+    }
+
+    /// Dress the page in one of Morph's own themes. False if it already was.
+    pub async fn apply_theme(&self, name: &str) -> Result<bool> {
+        check_theme(name)?;
+        if !self.themes().await.contains(&name) {
+            bail!("this Morph has themes switched off; it was started without --themes");
+        }
+        let document = self.document_id().await?;
+        let v = self.run_lens(json!({ "theme": name }), vec![]).await?;
+        if self.document_id().await? != document {
+            let _ = self.run_lens(json!({ "remove": true }), vec![]).await;
+            bail!("the page changed while it was being remixed; try again");
+        }
+        Ok(v["already"] != true)
     }
 
     /// Ask the person to keep what's on the page for every visit to its site.
