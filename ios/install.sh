@@ -4,7 +4,7 @@
 # never in the repo; MORPH_TEAM overrides it.
 set -euo pipefail
 cd "$(dirname "$0")"
-team="${MORPH_TEAM:-$(security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject -nameopt sep_multiline | sed -n 's/^ *OU=//p' | head -1)}"
+team="${MORPH_TEAM:-$(security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject -nameopt sep_multiline | sed -n 's/^ *OU=//p' | head -1 || true)}"
 [ -n "$team" ] || { echo "ios: no Apple Development certificate (Xcode > Settings > Accounts)" >&2; exit 1; }
 phones="$(mktemp)"
 trap 'rm -f "$phones"' EXIT

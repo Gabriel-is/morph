@@ -96,12 +96,19 @@ private let site = "news.morph.test"
     }
 
     func testWithoutTheBuiltInListNoPageOpens() async throws {
-        let p = page(engine(rules: FileManager.default.temporaryDirectory.appending(path: "no-such-rules")))
+        let rules = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: rules) }
+        let p = page(engine(rules: rules))
         p.go("https://\(site)/page?t=A")
         try await until("the reason") { p.trouble == .noBlocking }
         try await Task.sleep(for: .milliseconds(500))
         let all = try await arrived()
         XCTAssertEqual(all.count, 0)
+        // "Try again" really does.
+        try FileManager.default.copyItem(at: Bundle.main.url(forResource: "Rules", withExtension: nil)!, to: rules)
+        p.reload()
+        try await until("A") { p.title == "A" }
+        XCTAssertNil(p.trouble)
     }
 
     func testATrackersOwnSiteStillOpensWhenYouGoThere() async throws {
@@ -159,14 +166,47 @@ private let site = "news.morph.test"
         XCTAssertNil(p.trouble)
     }
 
+    /// Each way a page can send you to a site that never answers, while staying
+    /// on screen itself.
     func testTheBarNamesThePageOnScreenWhileAnotherIsOnItsWay() async throws {
+        let p = page(engine())
+        for (n, way) in [
+            "document.getElementById('new').click()",
+            "location.href = 'https://slow.test/never'",
+            "const a = document.createElement('a'); a.href = 'https://slow.test/never'; document.body.append(a); a.click()",
+            "window.open('https://slow.test/never')",
+            "const f = document.createElement('form'); f.method = 'post'; f.action = 'https://slow.test/never'; document.body.append(f); f.submit()",
+        ].enumerated() {
+            try await tell("__clear")
+            p.go("https://\(site)/page?t=\(n)")
+            try await until("page \(n)") { p.title == "\(n)" && !p.loading }
+            try await js(p, way)
+            if way.hasPrefix("window.open") { try await Task.sleep(for: .milliseconds(300)) } else { // WebKit may refuse a window nobody tapped for
+                try await until("the request, \(way)") { try await arrived().contains { $0.host == "slow.test" } }
+            }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(p.url?.host(), site, way)
+            p.stop()
+        }
+    }
+
+    func testTheBarFollowsAPageThatChangesItsOwnAddress() async throws {
         let p = page(engine())
         p.go("https://\(site)/page?t=A")
         try await until("A") { p.title == "A" && !p.loading }
-        try await js(p, "document.getElementById('new').click()") // a site that never answers
+        try await js(p, "history.pushState(null, '', '/other')")
+        try await until("the new address") { p.url?.path() == "/other" }
+    }
+
+    func testStoppingGoesBackToTheNameOfThePageOnScreen() async throws {
+        let p = page(engine())
+        p.go("https://\(site)/page?t=A")
+        try await until("A") { p.title == "A" && !p.loading }
+        p.go("https://slow.test/never")
+        XCTAssertEqual(p.url?.host(), "slow.test", "what you typed shows at once")
         try await until("the request") { try await arrived().contains { $0.host == "slow.test" } }
-        XCTAssertEqual(p.url?.host(), site)
         p.stop()
+        XCTAssertEqual(p.url?.host(), site)
     }
 
     func testReasonsInPlainWords() {

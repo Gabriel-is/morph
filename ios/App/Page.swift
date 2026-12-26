@@ -15,9 +15,10 @@ import WebKit
     @ObservationIgnored private let engine: Engine
     @ObservationIgnored private var watching: [NSKeyValueObservation] = []
     @ObservationIgnored private var stopped: ContinuousClock.Instant?
-    /// The page asked for another one that hasn't arrived. Until it does, the
-    /// bar names the page that's really on screen.
-    @ObservationIgnored private var following = false
+    /// The page that's really on screen. WebKit's own `url` changes as soon as a
+    /// page asks for another one; a page could ask for your bank's address,
+    /// never get an answer, and sit under the bank's name.
+    @ObservationIgnored private var shown: URL?
 
     init(_ engine: Engine) {
         self.engine = engine
@@ -26,7 +27,9 @@ import WebKit
         web.navigationDelegate = self
         web.uiDelegate = self
         watching = [
-            web.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { if let self, !self.following, let u = w.url { self.url = u } } },
+            // Only for a page that changes its own address (pushState). Any other
+            // site's address waits for its page to arrive.
+            web.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { if let u = w.url { self?.moved(to: u) } } },
             web.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? "" } },
             web.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { self?.loading = w.isLoading } },
             web.observe(\.estimatedProgress) { [weak self] w, _ in MainActor.assumeIsolated { self?.progress = w.estimatedProgress } },
@@ -53,7 +56,6 @@ import WebKit
     func open(_ u: URL) {
         url = u
         trouble = nil
-        following = false
         bar = Shrink()
         Task {
             guard await engine.ready() else { trouble = .noBlocking; return }
@@ -66,7 +68,15 @@ import WebKit
         if trouble != nil || web.url == nil { if let url { open(url) } } else { web.reload() }
     }
 
-    func stop() { web.stopLoading() }
+    func stop() {
+        web.stopLoading()
+        if let shown { url = shown }
+    }
+
+    private func moved(to u: URL) {
+        guard let s = shown, trouble == nil, u.scheme == s.scheme, u.host() == s.host(), u.port == s.port else { return }
+        (shown, url) = (u, u)
+    }
 
     /// From an error, the page before it is the one still loaded.
     func back() {
@@ -86,15 +96,17 @@ import WebKit
 
 extension Page: WKNavigationDelegate, WKUIDelegate {
     func webView(_ w: WKWebView, didCommit _: WKNavigation!) {
-        following = false
-        url = w.url
+        (shown, url) = (w.url, w.url)
         trouble = nil
         bar = Shrink()
     }
 
-    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError e: Error) {
-        following = false
-        guard let t = Trouble(e, asked: url) else { return }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError e: Error) {
+        guard let t = Trouble(e, asked: url) else {
+            // Given up, with nothing else on its way: the page before is still here.
+            if !w.isLoading, let shown { url = shown }
+            return
+        }
         // The bar keeps the address that failed, to fix or try again.
         if let u = (e as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL { url = u }
         trouble = t
@@ -118,10 +130,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
 
     /// There are no tabs yet: what would be a new window opens here.
     func webView(_ w: WKWebView, createWebViewWith _: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures _: WKWindowFeatures) -> WKWebView? {
-        if let u = a.request.url, ["http", "https"].contains(u.scheme?.lowercased() ?? "") {
-            following = true
-            w.load(a.request)
-        }
+        if let u = a.request.url, ["http", "https"].contains(u.scheme?.lowercased() ?? "") { w.load(a.request) }
         return nil
     }
 }

@@ -21,20 +21,24 @@ import WebKit
     }
 
     /// Loads the lists once; everyone who asks waits for the same work. False
-    /// when the built-in list isn't on, and then no page may load.
+    /// when the built-in list isn't on, and then no page may load; asking again
+    /// tries again.
     func ready() async -> Bool {
         if starting == nil {
             starting = Task {
-                for name in Self.lists {
+                let on = Set(timings.map(\.list))
+                missing = []
+                for name in Self.lists where !on.contains(name) {
                     do { try await add(name) } catch {
                         missing.append(name)
                         print("morph: \(name) isn't on: \(error)")
                     }
                 }
+                if missing.contains(Self.floor) { starting = nil }
             }
         }
-        await starting!.value
-        return !missing.contains(Self.floor)
+        await starting?.value
+        return timings.contains { $0.list == Self.floor }
     }
 
     private func add(_ name: String) async throws {
