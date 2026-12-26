@@ -2,7 +2,7 @@
 // call or patch it; a lens itself is only data (docs/design/lenses.md).
 // `refs` are the elements for changes that named a snapshot ref.
 (payload, ...refs) => {
-  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false, planted: new Set(), calls: [], kept: null, theirs: new Set(), marked: new Set() });
+  const state = (globalThis.__morphLens ??= { sheets: [], undo: [], active: false, planted: new Set(), calls: [], kept: null, theirs: new Set(), marked: new Set(), theme: null });
   const MAX = 1000;
   // Things a person acts on. A lens must not change what one says it does.
   const CONTROL = 'a, area, button, input, select, textarea, option, optgroup, label, legend, summary, output, meter, progress, [contenteditable]:not([contenteditable="false"]), '
@@ -201,11 +201,13 @@
     const had = state.active;
     // "Show original" can be taken back, unless a change belonged to a ref.
     const calls = state.calls;
-    state.shelved = payload.shelve && had && !calls.some((c) => c.changes.some((o) => o.ref)) ? calls : null;
+    state.shelved = payload.shelve && had && !calls.some((c) => c.changes?.some((o) => o.ref)) ? calls : null;
     state.fromFile &&= !!state.shelved; // what comes next is another lens
     state.active = false;
     state.kept?.stop();
     state.kept = null;
+    state.theme?.stop();
+    state.theme = null;
     state.calls = [];
     document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => !state.sheets.includes(s));
     state.sheets.length = 0;
@@ -214,6 +216,11 @@
     report();
     return { had, lost: undoTo(0) };
   }
+
+  // A theme that ships inside Morph (THEMES in lib.rs). The payload only names
+  // it: Morph put the code in this script world, where the page can't reach.
+  // It takes itself off if it fails later on, and can then be put on again.
+  const wear = (name) => { if (!state.theme?.on) state.theme = globalThis.__morphThemes[name](state); };
 
   const fail = (m) => { throw new Error(`lens: ${m}`); };
   const describe = (o) => `${o.do} ${o.ref ?? o.selector}${o.contains ? ` containing ${JSON.stringify(o.contains)}` : ''}`;
@@ -449,6 +456,8 @@
     } catch { clearIfUnused(); return; } // edited into something a lens may not do
     state.active = true;
     state.calls = structuredClone(calls);
+    // Morph's own code: if it fails here, the person's other changes still count.
+    for (const { theme } of calls) if (theme) try { wear(theme); } catch (e) { console.warn('morph: theme', e); }
 
     // A page that sets its own adopted sheets drops ours, or puts its own on top.
     const onTop = () => {
@@ -602,6 +611,23 @@
     return;
   }
 
+  if (payload.theme) {
+    if (state.theme?.on) return { already: true };
+    try {
+      guard();
+      wear(payload.theme);
+    } catch (e) {
+      clearIfUnused();
+      return { error: `the theme could not be put on: ${e?.message ?? e}` };
+    }
+    state.active = true;
+    state.shelved = null;
+    if (!state.calls.some((c) => c.theme === payload.theme)) state.calls.push({ theme: payload.theme });
+    state.fromFile &&= state.calls.length > 1;
+    report();
+    return { already: false };
+  }
+
   const mark = state.undo.length;
   let sheet, rules = 0, unmatched = [];
   try {
@@ -641,7 +667,7 @@
       const is = contrast(el);
       if (is !== null && is < 3 && (was === null || is < was - 0.5)) faint.push({ text: n.data.trim().replace(/\s+/g, ' ').slice(0, 60), contrast: Math.round(is * 10) / 10 });
     } });
-    return { rules, changed, active: state.active, unmatched: unmatched.slice(0, 20), faint: faint.length, faintest: faint.sort((a, b) => a.contrast - b.contrast).slice(0, 8) };
+    return { rules, changed, themed: !!state.theme?.on, active: state.active, unmatched: unmatched.slice(0, 20), faint: faint.length, faintest: faint.sort((a, b) => a.contrast - b.contrast).slice(0, 8) };
   } catch (e) {
     undoTo(mark); // all or nothing
     if (state.sheets.includes(sheet)) {

@@ -6,9 +6,51 @@
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Applies and undoes lenses; runs in Morph's isolated world.
 pub const LENS_JS: &str = include_str!("lens.js");
+
+/// Themes that ship inside Morph (docs/design/themes.md). An agent or a file
+/// can only name one: the script and pictures are compiled in. They may do
+/// what a lens may not, because they're our own code.
+pub const THEMES: &[&str] = &["sweater"];
+
+/// `LENS_JS` that also knows the themes, for calls that put one on. The
+/// pictures are 144 KB as text, so only those calls carry them.
+pub fn lens_js_with_themes() -> &'static str {
+    static JS: OnceLock<String> = OnceLock::new();
+    JS.get_or_init(|| {
+        // See-through wool, drawn by lab/sweater-mode/tools/tiles.mjs on branch lab/sweater-mode.
+        let tiles = json!({
+            "knit": base64(include_bytes!("sweater/knit.webp")),
+            "fine": base64(include_bytes!("sweater/fine.webp")),
+            "rib": base64(include_bytes!("sweater/rib.webp")),
+        });
+        let sweater = include_str!("sweater/sweater.js");
+        format!("(payload, ...refs) => {{ globalThis.__morphThemes ??= {{ sweater: (state) => ({sweater})(state, {tiles}) }}; return ({LENS_JS})(payload, ...refs); }}")
+    })
+}
+
+pub fn check_theme(name: &str) -> Result<()> {
+    if !THEMES.contains(&name) {
+        bail!("no theme called {name:?}; there is: {}", THEMES.join(", "));
+    }
+    Ok(())
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = c.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
 pub const MAX_CHANGES: usize = 100;
 const MAX_CSS: usize = 200_000;
 const MAX_TEXT: usize = 5_000;
@@ -105,7 +147,7 @@ fn is_site(s: &str) -> bool {
 pub struct Kept {
     /// The page's host, with its port if it has one: `news.example`.
     pub site: String,
-    /// `{css, changes}` each.
+    /// `{css, changes}` each, or `{theme}`, at most once per theme.
     pub calls: Vec<Value>,
 }
 
@@ -114,9 +156,18 @@ impl Kept {
         if !is_site(site) {
             bail!("not a site: {site}");
         }
-        let calls = calls.as_array().filter(|c| !c.is_empty() && c.len() <= MAX_CALLS).ok_or_else(|| anyhow!("a kept lens has 1 to {MAX_CALLS} calls"))?;
+        let calls = calls.as_array().filter(|c| !c.is_empty() && c.iter().filter(|c| c["theme"].is_null()).count() <= MAX_CALLS && c.len() <= 2 * MAX_CALLS).ok_or_else(|| anyhow!("a kept lens has 1 to {MAX_CALLS} calls"))?;
         let mut checked = Vec::new();
         for c in calls {
+            if !c["theme"].is_null() {
+                let name = c["theme"].as_str().unwrap_or_default();
+                check_theme(name)?;
+                let theme = json!({ "theme": name });
+                if !checked.contains(&theme) {
+                    checked.push(theme);
+                }
+                continue;
+            }
             let css = c["css"].as_str();
             if let Some(css) = css {
                 check_css(css)?;
@@ -135,6 +186,28 @@ impl Kept {
             checked.push(json!({ "css": css, "changes": changes }));
         }
         Ok(Kept { site: site.to_string(), calls: checked })
+    }
+
+    pub fn themes(&self) -> impl Iterator<Item = &str> {
+        self.calls.iter().filter_map(|c| c["theme"].as_str())
+    }
+
+    /// The rest of it, for a Morph with themes switched off. None: that's all
+    /// there was.
+    pub fn without_themes(&self) -> Option<Kept> {
+        let calls: Vec<Value> = self.calls.iter().filter(|c| c["theme"].is_null()).cloned().collect();
+        (!calls.is_empty()).then(|| Kept { site: self.site.clone(), calls })
+    }
+
+    /// Add the themes `old` has, so replacing its file doesn't lose them.
+    pub fn with_themes_of(mut self, old: &Kept) -> Kept {
+        for t in old.themes() {
+            let theme = json!({ "theme": t });
+            if !self.calls.contains(&theme) {
+                self.calls.insert(0, theme);
+            }
+        }
+        self
     }
 
     /// `<profile>/lenses/<site>.json`. Only a port or an IPv6 address needs
@@ -220,6 +293,35 @@ mod tests {
         ] {
             assert!(check_css(css).is_err(), "{css}");
         }
+    }
+
+    #[test]
+    fn base64_is_standard() {
+        for (raw, b64) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")] {
+            assert_eq!(base64(raw.as_bytes()), b64);
+        }
+    }
+
+    #[test]
+    fn a_theme_can_only_be_named() {
+        let k = Kept::new("a.b", &json!([{ "theme": "sweater", "css": "a { background: url(x) }", "code": "alert(1)" }, { "theme": "sweater" }])).unwrap();
+        assert_eq!(k.calls, [json!({ "theme": "sweater" })]);
+        for bad in [json!("constructor"), json!("Sweater"), json!(""), json!(1), json!({ "sweater": 1 })] {
+            assert!(Kept::new("a.b", &json!([{ "css": "p { color: red }" }, { "theme": bad }])).is_err());
+        }
+    }
+
+    #[test]
+    fn themes_can_be_left_out_and_put_back() {
+        let css = json!({ "css": "p { color: red }" });
+        let both = Kept::new("a.b", &json!([css, { "theme": "sweater" }])).unwrap();
+        let plain = Kept::new("a.b", &json!([css])).unwrap();
+        assert_eq!(both.without_themes(), Some(plain.clone()));
+        assert_eq!(Kept::new("a.b", &json!([{ "theme": "sweater" }])).unwrap().without_themes(), None);
+        let full = Kept::new("a.b", &Value::from(vec![css; MAX_CALLS])).unwrap().with_themes_of(&both);
+        assert_eq!(full.themes().count(), 1);
+        assert!(Kept::new("a.b", &json!(full.calls)).is_ok(), "a theme doesn't count towards the limit");
+        assert_eq!(both.clone().with_themes_of(&both), both);
     }
 
     #[test]

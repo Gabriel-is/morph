@@ -14,7 +14,7 @@
 use crate::cookies::Ask;
 use crate::marks;
 use cef::*;
-use morph_lens::{Kept, LENS_JS};
+use morph_lens::{Kept, LENS_JS, THEMES, lens_js_with_themes};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -31,6 +31,9 @@ const REPLY_AFTER: Duration = Duration::from_secs(20);
 struct Settings {
     profile: PathBuf,
     ask: Ask,
+    /// `--themes`. Without it a kept theme is passed over, and its file left
+    /// as it is.
+    themes: bool,
 }
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
@@ -47,8 +50,8 @@ struct Questions {
 }
 static QUESTIONS: Mutex<Questions> = Mutex::new(Questions { open: false, refused: Vec::new() });
 
-pub fn configure(profile: PathBuf, ask: Ask) {
-    let _ = SETTINGS.set(Settings { profile, ask });
+pub fn configure(profile: PathBuf, ask: Ask, themes: bool) {
+    let _ = SETTINGS.set(Settings { profile, ask, themes });
     load();
 }
 
@@ -63,6 +66,15 @@ fn load() {
     if !kept.is_empty() {
         log!("morph: kept remixes: {}", kept.iter().map(|k| k.site.as_str()).collect::<Vec<_>>().join(", "));
     }
+    let kept = if s.themes {
+        kept
+    } else {
+        let off: Vec<&str> = kept.iter().filter(|k| k.themes().next().is_some()).map(|k| k.site.as_str()).collect();
+        if !off.is_empty() {
+            log!("morph: themes are off, so not worn on: {} (--themes turns them on)", off.join(", "));
+        }
+        kept.iter().filter_map(Kept::without_themes).collect()
+    };
     *IDS.lock().unwrap() = kept.iter().map(|k| (k.site.clone(), id(k))).collect();
     *SCRIPT.lock().unwrap() = script(&kept);
 }
@@ -84,10 +96,11 @@ fn script(kept: &[Kept]) -> String {
     if kept.is_empty() {
         return String::new();
     }
+    let js = if kept.iter().any(|k| k.themes().next().is_some()) { lens_js_with_themes() } else { LENS_JS };
     let sites: Vec<Value> = kept.iter().map(|k| json!([k.site, { "kept": k.calls, "id": id(k) }])).collect();
     format!(
         "(() => {{ if (top !== self || !/^https?:$/.test(location.protocol)) return; \
-         const kept = new Map({}).get(location.host); if (kept) ({LENS_JS})(kept); }})()",
+         const kept = new Map({}).get(location.host); if (kept) ({js})(kept); }})()",
         Value::from(sites)
     )
 }
@@ -143,6 +156,7 @@ pub fn call(method: &str, params: &Value, reply: impl FnOnce(Result<Value, Strin
     match method {
         "Morph.keepLens" => ask(s, params, reply),
         "Morph.listLenses" => reply(Ok(list(s))),
+        "Morph.listThemes" => reply(Ok(json!({ "themes": if s.themes { THEMES } else { &[] } }))),
         "Morph.forgetLens" => reply(forget(s, params["site"].as_str().unwrap_or_default())),
         // Stands in for a click on the mark, which only a window has.
         "Morph.testPressMark" if matches!(s.ask, Ask::Test(_)) => {
@@ -159,7 +173,11 @@ fn list(s: &Settings) -> Value {
         .iter()
         .map(|k| {
             let fit = marks::fit(&k.site).map(|(total, matched)| json!({ "rules": total, "matched": matched }));
-            json!({ "site": k.site, "does": summary(k), "last_visit": fit })
+            let mut item = json!({ "site": k.site, "does": summary(k), "last_visit": fit });
+            if !s.themes && k.themes().next().is_some() {
+                item["themes_off"] = json!(true);
+            }
+            item
         })
         .collect();
     json!({ "kept": kept, "refused": wrong, "open": marks::open() })
@@ -183,6 +201,9 @@ fn ask(s: &'static Settings, params: &Value, reply: impl FnOnce(Result<Value, St
         Ok(k) => k,
         Err(e) => return reply(Err(format!("{e:#}"))),
     };
+    if !s.themes && lens.themes().next().is_some() {
+        return reply(Err("this Morph has themes switched off, so it can't keep one; it was started without --themes".into()));
+    }
     if matches!(s.ask, Ask::Nobody) {
         return reply(Err("only the person can keep a remix, and this Morph has no window to ask them in".into()));
     }
@@ -217,11 +238,7 @@ fn decide(s: &Settings, lens: Kept) -> Result<Value, String> {
         Ask::Nobody => None,
         Ask::Window => crate::platform::ask(
             &format!("Keep this remix on {}?", lens.site),
-            &format!(
-                "Morph will change {} this way every time you visit: {}. A remix can't run scripts or send anything.",
-                lens.site,
-                summary(&lens)
-            ),
+            &question(&lens),
             "Keep it",
             "Not now",
             true,
@@ -237,6 +254,12 @@ fn decide(s: &Settings, lens: Kept) -> Result<Value, String> {
         }
         None => return Err("nobody answered: there may be no window open".into()),
     }
+    // A theme they can't see now, since themes are off, isn't what they replaced.
+    let old = Kept::load_all(&s.profile).0.into_iter().find(|k| !s.themes && k.site == lens.site);
+    let lens = match old {
+        Some(old) => lens.with_themes_of(&old),
+        None => lens,
+    };
     lens.save(&s.profile).map_err(|e| format!("could not save it: {e:#}"))?;
     log!("morph: keeping the remix on {} (you chose \"Keep it\")", lens.site);
     load();
@@ -244,10 +267,21 @@ fn decide(s: &Settings, lens: Kept) -> Result<Value, String> {
     Ok(json!({ "kept": true, "waiting": false, "file": Kept::file(&s.profile, &lens.site) }))
 }
 
+/// What the person is asked to agree to.
+fn question(lens: &Kept) -> String {
+    let theme = lens.themes().next();
+    let safe = match (theme, lens.without_themes()) {
+        (Some(t), None) => format!("The {t} theme is part of Morph and sends nothing."),
+        (Some(t), Some(_)) => format!("The {t} theme is part of Morph and sends nothing. The other changes can't run scripts or send anything."),
+        (None, _) => "A remix can't run scripts or send anything.".into(),
+    };
+    format!("Morph will change {} this way every time you visit: {}. {safe}", lens.site, summary(lens))
+}
+
 /// "new styling, 2 parts hidden, 1 part rewritten"
 fn summary(lens: &Kept) -> String {
     let count = |kind: &str| lens.calls.iter().flat_map(|c| c["changes"].as_array().into_iter().flatten()).filter(|c| c["do"] == kind).count();
-    let mut parts = Vec::new();
+    let mut parts: Vec<String> = lens.themes().map(|t| format!("the {t} theme")).collect();
     if lens.calls.iter().any(|c| c["css"].is_string()) {
         parts.push("new styling".to_string());
     }
@@ -273,6 +307,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(summary(&k), "new styling, 2 parts hidden, 1 part rewritten");
+    }
+
+    #[test]
+    fn the_question_is_true_of_a_theme() {
+        let ask = |calls| question(&Kept::new("a.b", &calls).unwrap());
+        let (theme, css) = (json!({ "theme": "sweater" }), json!({ "css": "p { color: red }" }));
+        assert_eq!(ask(json!([theme])), "Morph will change a.b this way every time you visit: the sweater theme. The sweater theme is part of Morph and sends nothing.");
+        assert_eq!(ask(json!([css])), "Morph will change a.b this way every time you visit: new styling. A remix can't run scripts or send anything.");
+        assert!(ask(json!([css, theme])).ends_with("the sweater theme, new styling. The sweater theme is part of Morph and sends nothing. The other changes can't run scripts or send anything."));
+    }
+
+    #[test]
+    fn only_a_kept_theme_brings_the_themes_along() {
+        let of = |calls| script(&[Kept::new("a.b", &calls).unwrap()]);
+        assert!(of(json!([{ "theme": "sweater" }])).contains("__morphThemes ??="));
+        assert!(!of(json!([{ "css": "p { color: red }" }])).contains("__morphThemes ??="));
     }
 
     #[test]

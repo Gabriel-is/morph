@@ -28,7 +28,8 @@ target/bundle/morph.app/Contents/MacOS/morph --url=https://example.com
 Switches: `--url`, `--headed` (native window; default is off-screen), `--cdp-loopback` (see below),
 `--profile-dir` (see below), `--adblock-lists=<dir>` (Morph blocks
 ads and trackers with no flags; this uses the `*.txt` Adblock Plus lists in the folder instead of the
-bundled EasyList + EasyPrivacy). Run `./scripts/fetch-filters.sh` before bundling to include those lists. See `docs/design/` for design notes.
+bundled EasyList + EasyPrivacy), `--themes` (Morph's own remixes, such as a page as if knitted; not
+finished, see `docs/design/themes.md`). Run `./scripts/fetch-filters.sh` before bundling to include those lists. See `docs/design/` for design notes.
 
 **Install it as an app:** `./scripts/install.sh` builds, signs and puts `Morph.app` in `~/Applications`.
 Opened as an app (Finder, Dock, a link), Morph shows a window; run from a terminal it stays off-screen

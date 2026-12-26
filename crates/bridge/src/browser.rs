@@ -473,11 +473,12 @@ mod tests {
         assert!(is_secret("password", "", &[]));
         assert!(is_secret("text", "section-a cc-number", &[]));
         assert!(is_secret("text", "current-password", &[]));
-        for n in ["password", "user_passwd", "new-passphrase", "cvv2", "card-number", "card_num", "cc-number", "cc_num", "one-time-code", "otp", "user[pin]", "card-csc", "ssn", "security-code", "userPin", "otpInput", "cardCsc", "OTPCode", "newSSN", "PIN"] {
-            assert!(named(n), "{n}");
-        }
-        for n in ["note", "email", "passenger", "discard", "compass", "phone", "shipping", "hotpink", "spinner", "pinnedNote", "Pinterest", "stopTime"] {
-            assert!(!named(n), "{n}");
+        // Also what the sweater theme's copy of this rule is tested with (37-theme.test.js).
+        let names: serde_json::Value = serde_json::from_str(include_str!("../../../tests/fixtures/field-names.json")).unwrap();
+        for (kind, secret) in [("secret", true), ("plain", false)] {
+            for n in names[kind].as_array().unwrap() {
+                assert_eq!(named(n.as_str().unwrap()), secret, "{n}");
+            }
         }
     }
 }

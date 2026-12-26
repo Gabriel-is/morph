@@ -10,6 +10,8 @@
 //!   --import-from=<dir>  first bring over bookmarks and history from another
 //!                        Chromium browser's profile folder (import.rs)
 //!   --no-restore         start without last time's tabs (session.rs)
+//!   --themes             offer Morph's own themes (docs/design/themes.md; not
+//!                        finished, so off by default)
 //!   --temp-profile       a fresh temp profile for a window too
 //!   --insecure-mock-keychain  encrypt a kept profile's secrets with a public key
 //!                        instead of one in the Keychain (tests; keychain.rs)
@@ -49,6 +51,8 @@ pub struct Config {
     pub import_from: Option<PathBuf>,
     /// `--no-restore`: don't bring back last time's tabs.
     pub no_restore: bool,
+    /// `--themes`: agents can put one on, and kept ones are worn.
+    pub themes: bool,
     /// Test hook (`--test-only-no-keychain-prompt`): where macOS would ask
     /// about the Keychain, act as if the person refused.
     pub no_keychain_prompt: bool,
@@ -186,6 +190,7 @@ impl Config {
         let mock_keychain = temp_profile || switch(cmd, "insecure-mock-keychain").is_some();
         let no_keychain_prompt = switch(cmd, "test-only-no-keychain-prompt").is_some();
         let no_restore = switch(cmd, "no-restore").is_some();
+        let themes = switch(cmd, "themes").is_some();
         let import_from = switch(cmd, "import-from").map(PathBuf::from);
         if import_from.is_some() && temp_profile {
             return Err("--import-from needs a profile that's kept: add --headed, or --profile-dir=<dir>".into());
@@ -195,7 +200,7 @@ impl Config {
         }
         let test_pick_file = switch(cmd, "test-only-pick-file");
         let background = switch(cmd, "test-only-background").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, test_pick_file, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, background, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 
