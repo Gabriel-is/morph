@@ -310,7 +310,18 @@
   const nearby = new IntersectionObserver((list) => { for (const e of list) if (e.isIntersecting) { nearby.unobserve(e.target); looked.get(e.target)?.(Math.abs(e.boundingClientRect.top)); } }, { rootMargin: '600px' });
   const sizes = new WeakMap();
   const sized = new ResizeObserver((list) => { for (const { target: el } of list) { const b = el.getBoundingClientRect(), k = `${Math.round(b.width)} ${Math.round(b.height)}`; if (sizes.get(el) !== k) { if (sizes.has(el)) { alone.add(el); queue(); } sizes.set(el, k); } } });
-  let brush;
+  let brush, titles = 0;
+  const wordsOf = (el) => el.textContent.trim().replace(/\s+/g, ' ');
+  // A drawing shows the words it was made from, so it goes the moment they
+  // change, before anything is painted. One that keeps changing, such as a
+  // score, stays plain.
+  const rewritten = new WeakMap(); // heading -> how often
+  const reworded = (node, words) => {
+    const el = (node.nodeType === 1 ? node : node.parentElement)?.closest(TITLES);
+    if (!el || !looked.has(el)) return;
+    if (words) { rewritten.set(el, (rewritten.get(el) ?? 0) + 1); put(el, el.getAttribute(MARK)?.replace(/ ?\bw\d+\b| ?\bsewing\b/g, '') ?? null); }
+    alone.add(el);
+  };
   // A Mac's own sign-painting script, if it's there; else the site's letters, fattened.
   const script = (text) => {
     brush ??= (() => { const g = new OffscreenCanvas(1, 1).getContext('2d'), wide = (f) => { g.font = `40px ${f}`; return g.measureText('Making a sweater').width; }; return wide('"SignPainter", monospace') !== wide('monospace'); })();
@@ -318,8 +329,8 @@
   };
   const heading = (el, s, here, rect) => {
     if (!el.matches(TITLES) || s.direction === 'rtl' || !/^horizontal/.test(s.writingMode) || el.isContentEditable) return null;
-    const size = parseFloat(s.fontSize), text = el.textContent.trim().replace(/\s+/g, ' '), r = rect();
-    if (size < 19 || !text || text.length > 90 || r.width < 20 || r.width > 1300 || r.height > 260 || r.height < size * 0.7) return null;
+    const size = parseFloat(s.fontSize), text = wordsOf(el), r = rect();
+    if (rewritten.get(el) > 5 || size < 19 || !text || text.length > 90 || r.width < 20 || r.width > 1300 || r.height > 260 || r.height < size * 0.7) return null;
     if (/\p{Extended_Pictographic}/u.test(text) || el.querySelector('img, svg, video, canvas, button, input, select, textarea, iframe, sup, sub, code')) return null;
     if (s.overflow !== 'visible' && (el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 4)) return null; // cut short by the site
     // Words the site hid stay hidden: then none of it is drawn.
@@ -335,15 +346,15 @@
     let k = headings.get(key);
     if (!k) {
       if (headings.size >= 120) return null;
-      headings.set(key, k = { mark: `w${headings.size}` });
+      headings.set(key, k = { mark: `w${titles++}` });
       const grow = kind === 'pile' ? 18 : 12;
-      looked.set(el, (when) => draw_(3 + when, () => el.isConnected && letters(el, kind, color, grow, size), (url) => {
+      looked.set(el, (when) => draw_(3 + when, () => { if (el.isConnected && wordsOf(el) === text) return letters(el, kind, color, grow, size); headings.delete(key); return null; }, (url) => {
         rule(`${Y(k.mark)} { border-image: ${url} 0 fill / 0 / ${grow}px stretch !important }`);
         rule(`${Y(k.mark).repeat(3)}, ${Y(k.mark).repeat(3)} * { -webkit-text-fill-color: transparent !important; text-shadow: none !important; text-decoration-color: transparent !important; background-image: none !important }`);
         if (making && el.isConnected && el.getAttribute(MARK)?.includes(k.mark)) { put(el, `${el.getAttribute(MARK)} sewing`); setTimeout(() => { if (!stopped && el.hasAttribute(MARK)) put(el, el.getAttribute(MARK).replace(' sewing', '')); }, 1000); }
       }));
       nearby.observe(el);
-    }
+    } else if (!looked.has(el)) looked.set(el, () => {}); // drawn for another one like it
     return k.mark;
   };
   const letters = function* (el, kind, color, grow, size) {
@@ -824,7 +835,7 @@
     if (el?.nodeType === 1 && !worded.has(el) && text.data.trim() && !editing(el)) alone.add(el);
   };
   const watch = new MutationObserver((records) => {
-    for (const r of records) { if (r.type === 'attributes') stale.add(r.target); else if (r.type === 'characterData') wrote(r.target); else { for (const n of r.addedNodes) if (n.nodeType === 1) stale.add(n); else if (n.nodeType === 3) wrote(n); for (const n of r.removedNodes) if (n.nodeType === 1) { gone.add(n); if (n.matches('link, style')) all = true; } } }
+    for (const r of records) { if (r.type === 'attributes') { stale.add(r.target); reworded(r.target, false); } else if (r.type === 'characterData') { wrote(r.target); reworded(r.target, true); } else { reworded(r.target, true); for (const n of r.addedNodes) if (n.nodeType === 1) stale.add(n); else if (n.nodeType === 3) wrote(n); for (const n of r.removedNodes) if (n.nodeType === 1) { gone.add(n); if (n.matches('link, style')) all = true; } } }
     if (stale.size || alone.size || gone.size || all || !document.adoptedStyleSheets.includes(dyed)) queue();
   });
   // Styles that arrive or change later mean every colour has to be read again.

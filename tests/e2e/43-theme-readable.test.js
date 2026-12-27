@@ -229,10 +229,18 @@ test('pieces are sewn on, headings are drawn over their own words, and nothing m
   assert.deepEqual(lost(before, after), []);
   assert.equal(after.find((x) => x.text === 'A walk in the hills').color, 'drawn');
   // Other words at the same place are drawn again; until then they're plain.
-  await page.evaluate(() => { document.querySelector('h1').firstChild.data = 'Another walk'; document.querySelector('h1').className = 'new'; });
-  await until(async () => (await css('h1', 'webkitTextFillColor')) !== 'rgba(0, 0, 0, 0)' || (await page.evaluate(() => document.querySelector('h1').dataset.morphYarn)), 'let go');
-  await until(async () => /url/.test(await css('h1', 'borderImageSource')), 'drawn again');
-  await page.evaluate(() => { document.querySelector('h1').firstChild.data = 'A walk in the hills'; document.querySelector('h1').removeAttribute('class'); });
+  for (const [sel, change] of [['h1', () => { document.querySelector('h1').firstChild.data = 'Another walk'; }], ['h1', () => { document.querySelector('h1').textContent = 'A third walk'; }], ['h2', () => { document.querySelector('h2 a').firstChild.data = 'leave'; }]]) {
+    const was = await css(sel, 'borderImageSource');
+    await page.evaluate(change);
+    assert.notEqual(await css(sel, 'webkitTextFillColor'), 'rgba(0, 0, 0, 0)', 'the new words show at once');
+    assert.notEqual(await css(sel, 'borderImageSource'), was, 'and the old drawing is gone');
+    await until(async () => /url/.test(await css(sel, 'borderImageSource')), 'drawn again');
+    assert.notEqual(await css(sel, 'borderImageSource'), was);
+  }
+  // A part that gets hidden mustn't stay in the drawing.
+  await page.evaluate(() => { document.querySelector('h2 a').setAttribute('style', 'visibility: hidden'); });
+  await until(async () => (await css('h2', 'webkitTextFillColor')) !== 'rgba(0, 0, 0, 0)', 'no drawing with hidden words in it');
+  await page.evaluate(() => { document.querySelector('h1').textContent = 'A walk in the hills'; const a = document.querySelector('h2 a'); a.removeAttribute('style'); a.firstChild.data = 'bring'; });
   await mcp.tool('remove_lens', { observe: 'none' });
   assert.equal(await page.evaluate(() => document.documentElement.outerHTML), html);
 });
