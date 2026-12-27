@@ -161,6 +161,16 @@ test('fields, faded text and words made of a gradient', async (t) => {
   assert.equal(await color(page, '#tint b'), planted);
 });
 
+test('words over a box that comes later in the page', async (t) => {
+  const { page, visit, wear } = await open(t, { '/': `<!doctype html><title>Page</title><style>body { background: rgb(255, 255, 255) } div { position: relative; width: 300px; height: 80px } span { position: absolute; z-index: 2; left: 10px; top: 10px; color: rgb(255, 255, 255) } i { position: absolute; inset: 0; background: rgb(20, 40, 90) }</style>
+    <h1>Title</h1><div><span>Caption</span><i></i></div>` });
+  await visit('/');
+  const before = await contrast(page);
+  assert.ok(before.find((x) => x.text === 'Caption').enough);
+  await wear();
+  assert.deepEqual(lost(before, await contrast(page)), []);
+});
+
 test('words over a photo that loads late get their own colour back', async (t) => {
   const { page, visit, wear } = await open(t, { '/': `<!doctype html><title>Page</title><style>body { background: rgb(255, 255, 255) } div { position: relative; width: 300px } img { display: block; width: 100% } span { position: absolute; left: 10px; top: 10px; color: rgb(120, 200, 160) }</style>
     <h1>Title</h1><div><img id="photo" alt=""><span id="over">Caption</span></div>` });
@@ -174,7 +184,7 @@ test('words over a photo that loads late get their own colour back', async (t) =
 
 test('a page with more colours than the theme holds keeps the look it has', async (t) => {
   const boxes = Array.from({ length: 1500 }, (_, i) => `<p style="background: rgb(${40 + (i % 17) * 10}, ${40 + (Math.floor(i / 17) % 17) * 10}, ${40 + Math.floor(i / 289) * 10}); color: rgb(${i % 90}, ${i % 70}, 0)">x</p>`).join('');
-  const { page, visit, wear } = await open(t, { '/': `<!doctype html><title>Page</title><h1 id="top">Title</h1><p id="card" style="background: rgb(240, 240, 255)">Card</p>${boxes}` });
+  const { page, visit, wear } = await open(t, { '/': `<!doctype html><title>Page</title><h1 id="top">Title</h1><p id="card" style="background: rgb(240, 240, 255)">Card</p>${boxes}<h2 style="color: rgb(118, 0, 119)">Last words</h2>` });
   await visit('/');
   await wear();
   const marks = (sel) => page.evaluate((s) => document.querySelector(s).getAttribute('data-morph-yarn'), sel);
@@ -182,6 +192,9 @@ test('a page with more colours than the theme holds keeps the look it has', asyn
   assert.equal(await marks('p:last-of-type'), null, 'it did run out, or this tests nothing');
   const before = await marks('#card');
   assert.ok(before);
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  const last = (await contrast(page)).find((x) => x.text === 'Last words');
+  assert.ok(last.enough, `text there's no room for can be read: ${JSON.stringify(last)}`);
   await page.evaluate(() => { document.getElementById('card').className = 'again'; document.getElementById('top').className = 'again'; });
   await new Promise((r) => setTimeout(r, 800));
   assert.equal(await marks('#card'), before, 'read again, dressed the same');

@@ -123,6 +123,8 @@
     ${Y('patch')} { outline: 2px dashed var(--mthread, #9b2f36) !important; outline-offset: -5px !important }
     ${Y('bt')} { border-top-style: dashed !important } ${Y('br')} { border-right-style: dashed !important }
     ${Y('bb')} { border-bottom-style: dashed !important } ${Y('bl')} { border-left-style: dashed !important }
+    ${Y('cream')} { color: ${css(CREAM)} !important; -webkit-text-fill-color: currentcolor !important }
+    ${Y('bark')} { color: ${css(BARK)} !important; -webkit-text-fill-color: currentcolor !important }
     ${Y('solid')} { opacity: 1 !important }
     ${Y('pic')} { outline: 2px dashed rgb(255 250 240 / .85) !important; outline-offset: -6px !important; box-shadow: 0 2px 7px rgb(38 22 14 / .45) !important }
     ${['', '::before', '::after'].map((p) => Y('still') + p).join(', ')} { transition-duration: 0s !important; transition-delay: 0s !important }
@@ -188,6 +190,7 @@
   // inside. Finds that among what's next to it, and what's first in there.
   const MEDIA = 'img, video, canvas';
   let beside = new Map(); // parent -> what could be under one of its children
+  const waited = new WeakSet();
   const stacked = (el) => { const s = getComputedStyle(el); return [s.position !== 'static', parseInt(s.zIndex) || 0]; };
   const backdrop = (el, rect) => {
     const parent = el.parentNode;
@@ -201,11 +204,12 @@
         }
       });
     }
-    let r, found = null, mine;
+    let r, found = null, mine, index;
+    const mineAt = () => (index ??= [...parent.children].indexOf(el));
     for (const k of list) {
       if (k.child === el) continue;
       const media = k.n.matches(MEDIA), s = media ? null : surfaces.get(k.n);
-      if (!media && !s) continue;
+      if (!media && !s && (k.at < mineAt() || waited.has(el))) continue;
       const b = (k.box ??= k.n.getBoundingClientRect());
       if (b.width < 24 || b.height < 14) continue;
       r ??= rect();
@@ -213,13 +217,18 @@
       if (w <= 0 || h <= 0 || w * h < 0.6 * r.width * r.height) continue;
       if (!k.n.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
       const [placed, z] = (mine ??= stacked(el)), [theirs, y] = (k.z ??= stacked(k.child));
-      const before = k.at < [...parent.children].indexOf(el);
-      if (y < z || (y === z && (placed === theirs ? before : placed))) found = media ? { ...surface(el), picture: true } : s;
+      const before = k.at < mineAt();
+      if (y < z || (y === z && (placed === theirs ? before : placed))) {
+        // One that comes later in the page hasn't been read yet: look again then.
+        if (!media && !s) { if (rgba(getComputedStyle(k.n).backgroundColor)[3] >= 0.5) { waited.add(el); stale.add(el); queue(); } continue; }
+        found = media ? { ...surface(el), picture: true } : s;
+      }
     }
     return found;
   };
   // Is a background picture the photo behind the words, or just an icon?
-  const photo = (s, r) => /cover|contain|100%/.test(s.backgroundSize) || (!/no-repeat/.test(s.backgroundRepeat) && r.width > 120 && r.height > 120);
+  const photo = (s, r, solid) => /cover|contain|100%/.test(s.backgroundSize)
+    || (/no-repeat/.test(s.backgroundRepeat) ? !solid && r.width > 300 && r.height > 140 : r.width > 120 && r.height > 120);
   const EDGE = 'header, footer, nav, [role="banner" i], [role="contentinfo" i], [role="navigation" i]';
   // The colour the site uses most for its links; denim if it has none.
   let hue = null;
@@ -293,7 +302,7 @@
     const media = el.matches('img, video, picture, canvas, svg');
     let box;
     const rect = () => (box ??= el.getBoundingClientRect());
-    const behind = picture && !media && rect().width > 80 && photo(s, rect());
+    const behind = picture && !media && rect().width > 80 && photo(s, rect(), bg[3] >= 0.5);
     if (behind) surfaces.set(el, here = { ...outer, picture: true });
     else if (bg[3] >= 0.5 && !textClip && !media) {
       const was = mix(bg.slice(0, 3), outer.was, bg[3]), edge = el.matches(EDGE) && rect().width > innerWidth * 0.6 && rect().height < 700;
@@ -358,9 +367,10 @@
     if (!text) worded.delete(el);
     if (text && here.picture && !textClip) {
       // On a photo the site's own colour is the one that was chosen for it.
-      const c = siteColor(el, s.color);
+      const c = siteColor(el, s.color), as = (v) => `rgb(${v.slice(0, 3).join(' ')} / ${+v[3].toFixed(3)})`;
+      const fill = s.webkitTextFillColor === s.color ? 'currentcolor' : as(rgba(s.webkitTextFillColor));
       inking.push([el, { to: c.join(), was: c }]);
-      marks.push(token('i', c.join(), `color: rgb(${c.slice(0, 3).join(' ')} / ${+c[3].toFixed(3)}) !important; -webkit-text-fill-color: currentcolor !important`));
+      marks.push(token('i', c.join() + fill, `color: ${as(c)} !important; -webkit-text-fill-color: ${fill} !important`));
     } else if (text && !textClip) {
       if (field && el.placeholder) {
         const p = getComputedStyle(el, '::placeholder'), v = rgba(p.color), a = v[3] * +p.opacity, was = mix(v, here.was, a);
@@ -385,8 +395,16 @@
         }
         // currentcolor: a colour here would reach into password fields, which
         // take on the fill of what they're in.
+        const full = refused;
+        let mark = token('i', to.join(), `color: ${css(to)} !important; -webkit-text-fill-color: currentcolor !important`);
+        // No room for this colour: one of two that are always there.
+        if (!mark && !full && !hidden) {
+          refused = false;
+          const pale = ratio(CREAM, shaded(here.now, here.tile, true)) > ratio(BARK, shaded(here.now, here.tile, false));
+          [mark, to] = pale ? ['cream', CREAM] : ['bark', BARK];
+        }
         inking.push([el, { to: [...to, 1].join(), was: c }]);
-        marks.push(token('i', to.join(), `color: ${css(to)} !important; -webkit-text-fill-color: currentcolor !important`));
+        marks.push(mark);
       }
     }
     if (refused) {

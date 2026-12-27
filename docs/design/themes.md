@@ -35,7 +35,7 @@ A remix needs an idea and an agent. A theme is a finished remix you put on with 
 - Text the site hid by giving it the background's colour isn't made readable.
 - Words laid over a photo keep the site's own colour, which was chosen for it. Over a coloured box beside them in the page, they're judged against that box.
 - Words the site fades are judged as they look faded. If no colour is enough, the fade goes into the colour instead.
-- At most 1,000 colour rules a page, since each one slows every element down; busy real pages needed 40 to 330. Past that, new colours keep the site's own look.
+- At most 1,000 colour rules a page, since each one slows every element down; busy real pages needed 40 to 330. Past that, a new surface keeps the site's own look, and new text is cream or bark, whichever reads better.
 
 ## Red team
 - **A theme is trusted code on every page it's worn on.** It runs in Morph's script world, takes no input but its name, and never puts page text into markup or CSS. A site's own fades are made again from parsed colours and numbers; one that isn't a single plain `linear-gradient` is left as the site drew it.

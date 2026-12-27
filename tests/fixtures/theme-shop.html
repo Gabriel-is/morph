@@ -10,7 +10,7 @@
 .price{font-size:22px;font-weight:700}.sale{color:#cc0008}.was{color:#595959;text-decoration:line-through}.new{color:#ca5008;font-weight:700}.yellow{background:#ffdb00;padding:0 8px}.member{color:#0058a3}
 .hero{margin-top:16px;padding:22px;color:#fff;background-size:cover;font-size:18px}.cta{background:#0058a3;color:#fff;border:0;border-radius:64px;padding:10px 24px}
 .chat{position:fixed;right:40px;bottom:24px;background:#111;color:#fff;padding:14px;border-radius:8px}.cookies{position:fixed;left:16px;bottom:16px;width:420px;background:#fff;border:1px solid #111;padding:18px}.cookies a{color:#111}
-</style></head><body>
+.poster{margin-top:12px;height:150px;color:#ddd;padding:14px;background-repeat:no-repeat;background-position:center}.poster span{-webkit-text-fill-color:#ffe45c}</style></head><body>
 <div class="top"><span>English</span><span>Up to 50% off in the winter sale</span><span>Select store</span></div>
 <main><h1>Armchairs</h1>
 <div class="pills"><button>Fabric armchairs</button><button>Leather armchairs</button><button>Rattan chairs</button><button>Kids armchairs</button><button>Lounge chairs</button><button>Reclining chairs</button><button>Rocking chairs</button><button>Garden chairs</button><button class="next" aria-label="More">›</button></div>
@@ -20,6 +20,7 @@
 <div class="item"><div class="photo"></div><span class="over">Soft as wool</span><b>EKEBO</b><div class="price">$349.00</div><div class="member">Member price</div></div>
 <div class="item"><div class="photo"></div><b>GRONLI</b><div class="price">$79.00</div><button class="cta">Add to bag</button></div>
 </div>
+<div class="poster" id="poster">Open late on Thursdays <span>and Fridays</span></div>
 <div class="hero" id="hero"><b>Sit well for less</b><p>Our guide to choosing a chair</p><button class="cta">Read the guide</button></div>
 </main>
 <div class="chat">Hello 👋 Do you have a question?</div>
@@ -29,5 +30,5 @@
   const c = document.createElement('canvas'), x = c.getContext('2d'); c.width = 300; c.height = 170;
   const g = x.createLinearGradient(0, 0, 0, 170); g.addColorStop(0, '#b8a184'); g.addColorStop(0.6, '#3a3128'); g.addColorStop(1, '#1c1712'); x.fillStyle = g; x.fillRect(0, 0, 300, 170);
   const photo = c.toDataURL(); for (const id of ['a', 'b']) document.getElementById(id).src = photo;
-  x.fillStyle = '#26343f'; x.fillRect(0, 0, 300, 170); document.getElementById('hero').style.backgroundImage = `url(${c.toDataURL()})`;
+  x.fillStyle = '#26343f'; x.fillRect(0, 0, 300, 170); document.getElementById('poster').style.backgroundImage = document.getElementById('hero').style.backgroundImage = `url(${c.toDataURL()})`;
 </script></body></html>
