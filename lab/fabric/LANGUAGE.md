@@ -2,7 +2,7 @@
 
 A Morph theme isn't a colour scheme. It remakes a page out of a real material, and you can watch it being made. Sweater mode is the first. This page says what a material has to have, how the parts turn up and down, and what fabric's parts are.
 
-Status: lab prototype, 2026-12-27. It replaces the *look* of sweater mode, not the path under it ([themes.md](https://github.com/Gabriel-is/morph/blob/main/docs/design/themes.md)): readable text, undo, private fields and "Show original" still work as built there.
+Status: lab prototype, 2026-12-27, whose look is now built into the real theme on branch `themes/fabric` ([themes.md](https://github.com/Gabriel-is/morph/blob/main/docs/design/themes.md) has the design once that's merged). This page stays the guide for the material and for the next ones.
 
 ## Rules
 1. **Made, not patterned.** Nothing is a picture of wool. Every stitch is a strand with thickness, twist and a place in front of or behind its neighbours, and one lamp lights them all.
@@ -67,20 +67,25 @@ Twelve poses a second and no in-between frames, with things set down slightly cr
 3. The title's pile goes in, then headings along their strokes, then text.
 4. Photos fill in one yarn at a time, darkest first.
 
-It must never keep anyone waiting: a click or key finishes it at once, and people who ask their computer for less motion don't get it. *Neither is built yet.*
+It must never keep anyone waiting: a click or key finishes it at once, and people who ask their computer for less motion don't get it. *The real theme has the first step and sewn headings, in 1.3 seconds, with both of these. The full film exists only here.*
 
 ## What the prototype showed
 - Drawing is fast enough to be real. The basic cloths take about 0.45 s once per page, a title 0.15 s, a photo 0.4 to 0.6 s. What is on screen took 1.6 to 3 s on the three pages tried, measured off screen on one Mac. The film then plays at full speed.
 - Film: 122 to 137 frames, 10 to 11 seconds. Likely too long for everyday use; quick should be about 2.
 
+## Solved in the real theme
+- **Any site.** It finds the reading blocks itself, instead of the hand-written lists in `sites.mjs`.
+- **Readable.** Measured from pixels, drawn headings included.
+- **Drawn in slices** of about 8 ms, nearest first, and kept, so the page can carry on.
+- **Photos from other addresses** are knitted by a filter the browser applies, which never reads them.
+- **It follows the page.** A heading whose words change drops its drawing at once and is drawn again.
+- **Fonts.** SignPainter is used by name where the Mac has it, otherwise the site's own font. Nothing is shipped.
+- **Copying** still works, since the words stay underneath. Not tried with a screen reader yet.
+
 ## Not solved
-- **It's told which part of a site is which.** `sites.mjs` lists them by hand for two sites. The real theme already sorts surfaces by itself; joining the two is the main work.
-- **Readability isn't measured here.** The shipped theme's pixel check has to pass on this look, above all satin stitch at small sizes.
-- **It blocks the page while it draws.** It should move to a worker, and the cloths should be drawn once and kept.
-- **Photos from other addresses** often can't be read by a page's own script. Morph could hand them over; until then they'd get a stitched frame.
-- **Drawn pieces don't follow the page** when it's resized or moves things about, and changed text isn't redrawn.
-- **The two letter shapes are Mac fonts** (SignPainter, Arial Rounded). They need open ones we may ship.
-- **Copying, searching and screen readers** should keep working, since the page's own text stays underneath, but nobody has checked.
+- Embroidered photos, cables on bars, name labels and sewn-button choices are only here.
+- The dials, and an agent that learns them.
+- The full film, piece by piece and photo by photo.
 
 ## Try it
 From the top of the repo, with the tests' packages installed (`cd tests && npm install`) and Google Chrome on the Mac:
@@ -88,3 +93,5 @@ From the top of the repo, with the tests' packages installed (`cd tests && npm i
     node lab/fabric/sites.mjs wiki live
 
 `dog` and `news` work too. `board.html` shows every material by itself.
+
+`node lab/fabric/try.mjs <folder> <address...>` puts the real theme's script on any page in Chrome and reports what changed (`FILM=1` keeps the frames, `DARK=1`, `SCROLL`, `WIDTH`); run it on a branch that has `crates/lens/src/sweater/yarn.js`. `node lab/fabric/tiles.mjs` draws the theme's cloth tiles.
