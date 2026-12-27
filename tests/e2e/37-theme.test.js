@@ -76,7 +76,7 @@ test('put on by name, taken off without a trace, kept, and undone with "Show ori
   assert.match((await mcp.tool('apply_theme', { theme: 'sweater' })).digest, /now wears the sweater theme/);
   await until(async () => await dressed(page) > 10, 'dressed');
   assert.match((await mcp.tool('apply_theme', { theme: 'sweater' })).digest, /already wears/);
-  assert.match(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundImage), /url|gradient/, 'wool');
+  assert.match(await page.evaluate(() => [document.documentElement, document.body].map((e) => getComputedStyle(e).backgroundImage).join()), /url|gradient/, 'wool');
   assert.deepEqual(await looks(page, 'input[name=pw]'), password, 'the password field is untouched');
   assert.deepEqual(await frameLooks(page), frame, 'so is the frame');
   await page.focus('input[name=pw]');

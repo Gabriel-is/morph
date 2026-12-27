@@ -31,14 +31,17 @@ async function open(t, pages = PAGES) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: 'reduce' }); // not being made: there's a test for that
   const visit = async (path) => { await page.goto(`http://127.0.0.1:${server.address().port}${path}`); };
-  const wear = async () => {
-    await mcp.tool('apply_theme', { theme: 'sweater', observe: 'none' });
-    await until(() => page.evaluate(() => document.querySelectorAll('[data-morph-yarn]').length > 1), 'dressed');
-    // Everything near the screen that gets drawn has been.
+  // Until everything near the screen that gets drawn has been.
+  const drawn = async () => {
     let last;
     await until(() => page.evaluate(() => { const n = [...document.adoptedStyleSheets].reduce((n, s) => n + (s.cssRules[0]?.cssRules?.length ?? 0), 0); return new Promise((r) => setTimeout(() => r(n), 350)); }).then((n) => { const same = n === last; last = n; return same; }), 'drawn');
   };
-  return { mcp, page, visit, wear };
+  const wear = async () => {
+    await mcp.tool('apply_theme', { theme: 'sweater', observe: 'none' });
+    await until(() => page.evaluate(() => document.querySelectorAll('[data-morph-yarn]').length > 1), 'dressed');
+    await drawn();
+  };
+  return { mcp, page, visit, wear, drawn };
 }
 async function until(f, why) {
   for (let i = 0; i < 100; i++) { if (await f()) return; await new Promise((r) => setTimeout(r, 100)); }
@@ -187,7 +190,7 @@ test('words over a photo that loads late get their own colour back', async (t) =
 
 test('a page with more colours than the theme holds keeps the look it has', async (t) => {
   const boxes = Array.from({ length: 1500 }, (_, i) => `<p style="background: rgb(${40 + (i % 17) * 10}, ${40 + (Math.floor(i / 17) % 17) * 10}, ${40 + Math.floor(i / 289) * 10}); color: rgb(${i % 90}, ${i % 70}, 0)">x</p>`).join('');
-  const { page, visit, wear } = await open(t, { '/': `<!doctype html><title>Page</title><h1 id="top">Title</h1><p id="card" style="background: rgb(240, 240, 255)">Card</p>${boxes}<h2 style="color: rgb(118, 0, 119)">Last words</h2>` });
+  const { page, visit, wear, drawn } = await open(t, { '/': `<!doctype html><title>Page</title><h1 id="top">Title</h1><p id="card" style="background: rgb(240, 240, 255)">Card</p>${boxes}<h2 style="color: rgb(118, 0, 119)">Last words</h2>` });
   await visit('/');
   await wear();
   const marks = (sel) => page.evaluate((s) => document.querySelector(s).getAttribute('data-morph-yarn'), sel);
@@ -196,6 +199,7 @@ test('a page with more colours than the theme holds keeps the look it has', asyn
   const before = await marks('#card');
   assert.ok(before);
   await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await drawn();
   const last = (await contrast(page)).find((x) => x.text === 'Last words');
   assert.ok(last.enough, `text there's no room for can be read: ${JSON.stringify(last)}`);
   await page.evaluate(() => { document.getElementById('card').className = 'again'; document.getElementById('top').className = 'again'; });
