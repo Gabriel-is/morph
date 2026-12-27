@@ -159,6 +159,23 @@ The hung instance ignored both SIGTERMs. The second one calls `std::process::exi
 
 - **Bite 8 (2026-12-19):** `hidden.rs` classifies text nodes from one `DOMSnapshot.captureSnapshot` (full mode only). Hidden means zero-size; entirely above or left of the page; `font-size` <1 px; opacity <0.05 on the node or any ancestor; `clip` collapsing to ≤1 px or `clip-path: inset(50%|100%)`; an ancestor box ≤1 px with `overflow: hidden` (sr-only); or a text colour within 8/255 of the nearest opaque background (white if none). The colour check is skipped when an ancestor has a `background-image`, so text on heroes and gradients stays. Hidden runs are counted in one `hidden: N text runs omitted (snapshot hidden=true)` line; `hidden=true` lists them under `hidden-text`, inside the fence. Control names (`aria-label`, sr-only labels) are untouched. If the capture fails, nothing is treated as hidden. Test 18 (4 cases, 7 hiding techniques); 86 e2e pass. Not yet measured: the capture's time cost on large pages (benchmark).
 
+## Behind Chrome's fixes
+Morph's Chromium comes from CEF. CEF makes stable builds of even versions only (156, 158, 160), usually within a few days of Chrome's own release, so Morph can't follow every Chrome security update.
+
+**2026-12-27:** Morph is on 158.0.8127.108, the newest stable CEF 158. Since then Chrome fixed 29 critical holes: 6 on 12-08, 22 on 12-15 and 1 on 12-17. Google rarely says which older versions have a hole, so assume 158 has them all. One is certain, CVE-2026-155242 (FileAPI): Google's ChromeOS update for 158 lists it.
+
+| Critical holes | Can a page reach it in Morph? |
+|---|---|
+| 9 in WebGPU's parts (Tint, Dawn) | Not through WebGPU, which is off now. Chromium may use the same code for its own drawing |
+| 2 in the back/forward cache | No. It's off now |
+| 1 in ShapeDetection | Not through barcode detection, which is off now; face and text detection were never on |
+| 5 in SVG, Layout, Paint, Core and WebAudio | Yes. Parts like these run mostly inside the sandbox, so an attacker would normally need a second hole to get out |
+| 2 in ANGLE (WebGL) | Yes. Turning WebGL off breaks maps and many sites |
+| 7 in Navigation, SiteIsolation, Network and FileAPI | Yes. These are the ones to worry about |
+| 3 in Contextual Tasks, WebAppInstalls and Views | Unlikely, but not ruled out: they belong to browser features Morph doesn't use or that need clicks |
+
+`scripts/cef-check.mjs` says when a newer stable CEF is out, and a GitHub job runs it every day. The update then goes ahead of other work.
+
 ## Order of bites (each ≤ half a day, one PR, own test)
 0. **Lab spikes, time-boxed** (no PR to main; `lab/cdp-pipe/FINDING.md`): pipe vs `send_dev_tools_message` in CEF 158; CEF's Safe Storage service name; the coordinate space of `getNodeForLocation`; whether `libcef_sandbox.dylib` is in the bundle.
 1. Lifecycle: `_exit`, the shutdown deadline and the startup sweeper (live bug; orphans held 3.7 GB).

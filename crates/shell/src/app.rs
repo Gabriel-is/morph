@@ -26,6 +26,10 @@ fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, confi
     if browser_process {
         no_calls_home(cmd);
         disable_features(cmd, &[APP_COPY]);
+        if cmd.has_switch(Some(&CefString::from("test-only-risky-parts"))) == 0 {
+            disable_features(cmd, &RISKY_FEATURES);
+            add_features(cmd, "disable-blink-features", &RISKY_PAGE_FEATURES);
+        }
     }
     if config.mock_keychain {
         // A public key instead of the real macOS Keychain, so no prompts
@@ -52,6 +56,16 @@ fn no_calls_home(cmd: &mut CommandLine) {
     disable_features(cmd, &CALLS_HOME);
     add_features(cmd, "enable-features", &[STARTUP_DONE]);
 }
+
+/// Parts of Chromium that had critical holes, fixed in Chrome 159 but not in
+/// the CEF release Morph is built with, and that few pages need
+/// (docs/design/security.md, "Behind Chrome's fixes"). Look at the list again
+/// at every CEF update.
+const RISKY_FEATURES: [&str; 2] = [
+    "WebGPUService",    // graphics programs written by pages. WebGL stays
+    "BackForwardCache", // keeps the page you left alive, to go back at once. Now Back loads it again
+];
+const RISKY_PAGE_FEATURES: [&str; 1] = ["BarcodeDetector"];
 
 /// Chromium's copy of the whole app for each running browser (macOS). It keeps
 /// a running app's signature valid while an update replaces the app, which

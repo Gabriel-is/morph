@@ -1,0 +1,19 @@
+name: cef-check
+# Fails when a newer stable CEF (Morph's Chromium) is out than the one Morph is
+# built with, so its security fixes don't go unnoticed. GitHub then emails
+# whoever last changed the schedule.
+on:
+  schedule:
+    - cron: "23 14 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node scripts/cef-check.mjs
