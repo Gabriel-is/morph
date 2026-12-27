@@ -850,8 +850,9 @@
     if (!e.isTrusted || e.effectiveDirective !== 'img-src' || e.blockedURI !== 'data' || fixed.plain) return;
     fixed.plain = true;
     jobs.length = 0;
-    const image = (k) => [60, -60].map((a) => `linear-gradient(${a}deg, transparent 33%, rgb(255 250 240 / ${k * 0.8}) 35% 40%, rgb(38 22 14 / ${k}) 41% 48%, transparent 49%)`).join(', ');
-    fixed.cssRules[0].insertRule(`:root, :host { --mk: ${image(0.2)}; --mks: 12px 8px; --mf: ${image(0.1)}; --mfs: 8px 5px;
+    // Where two stripes cross they add up, and must stay within `TILE`.
+    const image = (light, deep) => [60, -60].map((a) => `linear-gradient(${a}deg, transparent 33%, rgb(255 250 240 / ${light}) 35% 40%, rgb(38 22 14 / ${deep}) 41% 48%, transparent 49%)`).join(', ');
+    fixed.cssRules[0].insertRule(`:root, :host { --mk: ${image(0.08, 0.2)}; --mks: 12px 8px; --mf: ${image(0.035, 0.05)}; --mfs: 8px 5px;
       --mr: repeating-linear-gradient(90deg, rgb(38 22 14 / .26) 0 2px, transparent 4px 9px, rgb(38 22 14 / .26) 12px); --mrs: auto; --mbl: normal }`, fixed.cssRules[0].cssRules.length);
     fixed.cssRules[0].insertRule(`${Y('chunky')} { background-position: 0 0, 6px 0 !important } `, fixed.cssRules[0].cssRules.length);
   };

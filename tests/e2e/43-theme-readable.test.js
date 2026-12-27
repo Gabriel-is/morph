@@ -29,11 +29,14 @@ async function open(t, pages = PAGES) {
   t.after(() => pw.close());
   const page = pw.contexts()[0].pages()[0];
   await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // not being made: there's a test for that
   const visit = async (path) => { await page.goto(`http://127.0.0.1:${server.address().port}${path}`); };
   const wear = async () => {
     await mcp.tool('apply_theme', { theme: 'sweater', observe: 'none' });
     await until(() => page.evaluate(() => document.querySelectorAll('[data-morph-yarn]').length > 1), 'dressed');
-    await new Promise((r) => setTimeout(r, 400));
+    // Everything near the screen that gets drawn has been.
+    let last;
+    await until(() => page.evaluate(() => { const n = [...document.adoptedStyleSheets].reduce((n, s) => n + (s.cssRules[0]?.cssRules?.length ?? 0), 0); return new Promise((r) => setTimeout(() => r(n), 350)); }).then((n) => { const same = n === last; last = n; return same; }), 'drawn');
   };
   return { mcp, page, visit, wear };
 }
@@ -123,7 +126,7 @@ test('words that come later are dyed too, but not in what is being edited', asyn
 
 test('fields, faded text and words made of a gradient', async (t) => {
   const { page, visit, wear } = await open(t, { '/': `<!doctype html><title>Page</title><style>
-      body { background: rgb(22, 24, 29); color: rgb(216, 219, 224) } #faded { opacity: .6 } #hint::placeholder { color: rgb(117, 117, 117) }
+      body { background: rgb(22, 24, 29); color: rgb(216, 219, 224) } #faded { opacity: .45 } #hint::placeholder { color: rgb(117, 117, 117) }
       #fancy { background: linear-gradient(90deg, rgb(255, 200, 0), rgb(120, 200, 255)); -webkit-background-clip: text; background-clip: text; color: transparent }
       #ghost { background: linear-gradient(rgb(22, 24, 29), rgba(0, 0, 0, 0)); -webkit-background-clip: text; background-clip: text; color: transparent }
       #hero { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E") center / cover; height: 60px } #hero b { background: linear-gradient(90deg, rgb(255, 255, 0), rgb(0, 255, 255)); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent }
@@ -199,4 +202,55 @@ test('a page with more colours than the theme holds keeps the look it has', asyn
   await new Promise((r) => setTimeout(r, 800));
   assert.equal(await marks('#card'), before, 'read again, dressed the same');
   assert.ok(await marks('#top'));
+});
+
+const ARTICLE = `<!doctype html><title>Page</title><style>body { margin: 0; background: rgb(255, 255, 255); font: 16px sans-serif } header { height: 60px; padding: 10px 40px } main { display: grid; grid-template-columns: 220px 1fr; gap: 50px; padding: 40px } p { margin: 0 0 12px } a { color: rgb(0, 80, 200) } img { width: 300px; height: 180px; display: block }</style>
+  <header><a href="#">Home</a></header><main><nav>${'<p><a href="#">A link</a></p>'.repeat(8)}</nav><article><h1>A walk in the hills</h1><p id="lead">${'Words to read here. '.repeat(30)}</p><h2>What to <a href="#x">bring</a></h2><h2 id="planted">Say <span style="color: rgb(255, 255, 255)">nothing</span></h2><p>${'More to read. '.repeat(30)}</p><img id="photo" src="/photo.jpg" alt=""></article></main>`;
+
+test('pieces are sewn on, headings are drawn over their own words, and nothing moves', async (t) => {
+  const { mcp, page, visit, wear } = await open(t, { '/': ARTICLE });
+  await visit('/');
+  const boxes = () => page.evaluate(() => [...document.querySelectorAll('body *')].map((e) => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round).join(); }).join(' '));
+  const before = await contrast(page), at = await boxes(), html = await page.evaluate(() => document.documentElement.outerHTML);
+  await wear();
+  const css = (sel, k) => page.evaluate(([q, k_]) => getComputedStyle(document.querySelector(q))[k_], [sel, k]);
+  assert.equal(await boxes(), at);
+  assert.match(await css('html', 'backgroundImage'), /url/, 'a knitted ground');
+  assert.equal(await css('body', 'backgroundImage'), 'none');
+  for (const sel of ['article', 'nav']) assert.match(await css(sel, 'borderImageSource'), /url/, `${sel} is sewn on`);
+  for (const sel of ['h1', 'h2']) {
+    assert.match(await css(sel, 'borderImageSource'), /url/, `${sel} is drawn`);
+    assert.equal(await css(sel, 'webkitTextFillColor'), 'rgba(0, 0, 0, 0)');
+  }
+  assert.equal(await css('h2 a', 'webkitTextFillColor'), 'rgba(0, 0, 0, 0)', 'a link in it too');
+  assert.notEqual(await css('#planted', 'webkitTextFillColor'), 'rgba(0, 0, 0, 0)', "a heading with hidden words isn't drawn: that would show them");
+  assert.equal(await page.evaluate(() => { getSelection().selectAllChildren(document.querySelector('h1')); const words = String(getSelection()); getSelection().removeAllRanges(); return words; }), 'A walk in the hills', 'its words can still be copied');
+  const after = await contrast(page);
+  assert.deepEqual(lost(before, after), []);
+  assert.equal(after.find((x) => x.text === 'A walk in the hills').color, 'drawn');
+  // Other words at the same place are drawn again; until then they're plain.
+  await page.evaluate(() => { document.querySelector('h1').firstChild.data = 'Another walk'; document.querySelector('h1').className = 'new'; });
+  await until(async () => (await css('h1', 'webkitTextFillColor')) !== 'rgba(0, 0, 0, 0)' || (await page.evaluate(() => document.querySelector('h1').dataset.morphYarn)), 'let go');
+  await until(async () => /url/.test(await css('h1', 'borderImageSource')), 'drawn again');
+  await page.evaluate(() => { document.querySelector('h1').firstChild.data = 'A walk in the hills'; document.querySelector('h1').removeAttribute('class'); });
+  await mcp.tool('remove_lens', { observe: 'none' });
+  assert.equal(await page.evaluate(() => document.documentElement.outerHTML), html);
+});
+
+test('it is knitted in front of whoever is watching, and a key finishes it', async (t) => {
+  const { mcp, page, visit } = await open(t, { '/': ARTICLE });
+  const film = () => page.evaluate(() => document.getAnimations().filter((a) => a.effect.pseudoElement === '::view-transition-old(root)').map((a) => a.animationName).join());
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await visit('/');
+  if (await page.evaluate(() => document.visibilityState) !== 'visible') return t.skip('nobody can see this window');
+  await mcp.tool('apply_theme', { theme: 'sweater', observe: 'none' });
+  await until(async () => await film() === 'morph-rows', 'being knitted');
+  await page.keyboard.press('Shift');
+  await until(async () => await film() === '', 'finished at once');
+  assert.ok(await page.evaluate(() => document.querySelectorAll('[data-morph-yarn]').length) > 10, 'and it is on');
+  await mcp.tool('remove_lens', { observe: 'none' });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await mcp.tool('apply_theme', { theme: 'sweater', observe: 'none' });
+  await until(() => page.evaluate(() => document.querySelectorAll('[data-morph-yarn]').length > 10), 'on');
+  assert.equal(await film(), '', 'no film for people who ask for less motion');
 });

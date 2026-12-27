@@ -34,6 +34,7 @@ async function open(t, opts) {
   t.after(() => pw.close());
   const page = pw.contexts()[0].pages()[0];
   await page.waitForLoadState('load');
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // put on at once, not knitted
   return { morph, mcp, pw, page };
 }
 async function serve(t, pages) {
@@ -75,7 +76,7 @@ test('put on by name, taken off without a trace, kept, and undone with "Show ori
   assert.match((await mcp.tool('apply_theme', { theme: 'sweater' })).digest, /now wears the sweater theme/);
   await until(async () => await dressed(page) > 10, 'dressed');
   assert.match((await mcp.tool('apply_theme', { theme: 'sweater' })).digest, /already wears/);
-  assert.match(await page.evaluate(() => getComputedStyle(document.body).backgroundImage), /url|gradient/, 'wool');
+  assert.match(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundImage), /url|gradient/, 'wool');
   assert.deepEqual(await looks(page, 'input[name=pw]'), password, 'the password field is untouched');
   assert.deepEqual(await frameLooks(page), frame, 'so is the frame');
   await page.focus('input[name=pw]');
