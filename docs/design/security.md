@@ -162,7 +162,9 @@ The hung instance ignored both SIGTERMs. The second one calls `std::process::exi
 ## Behind Chrome's fixes
 Morph's Chromium comes from CEF. CEF makes stable builds of even versions only (156, 158, 160), usually within a few days of Chrome's own release, so Morph can't follow every Chrome security update.
 
-**2026-12-27:** Morph is on 158.0.8127.108, the newest stable CEF 158. Since then Chrome fixed 29 critical holes: 6 on 12-08, 22 on 12-15 and 1 on 12-17. Google rarely says which older versions have a hole, so assume 158 has them all. One is certain, CVE-2026-155242 (FileAPI): Google's ChromeOS update for 158 lists it.
+**2026-12-27:** Morph is on 158.0.8127.108, the newest stable CEF 158. Since then Chrome fixed 29 critical holes: 6 on 12-08, 22 on 12-15 and 1 on 12-17. Google rarely says which older versions have a hole, so assume 158 has them all. For 12 it's near certain, because Google also fixed them in 150, 156 or 158: 4 in Navigation, 2 in the back/forward cache, and 1 each in SiteIsolation, FileAPI, Layout, Core, WebAppInstalls and Dawn.
+
+**Why not CEF 156?** That branch still gets updates, and its newest build (156.0.35, 12-14) has Google's fixes of 12-08. It doesn't have those of 12-15 and 12-17, cef-rs has no release for it yet, and Morph would have to be moved back two versions. If CEF 160 is late and a 156 build with the later fixes comes out, look at this again.
 
 | Critical holes | Can a page reach it in Morph? |
 |---|---|
@@ -174,7 +176,7 @@ Morph's Chromium comes from CEF. CEF makes stable builds of even versions only (
 | 7 in Navigation, SiteIsolation, Network and FileAPI | Yes. These are the ones to worry about |
 | 3 in Contextual Tasks, WebAppInstalls and Views | Unlikely, but not ruled out: they belong to browser features Morph doesn't use or that need clicks |
 
-`scripts/cef-check.mjs` says when a newer stable CEF is out, and a GitHub job runs it every day. The update then goes ahead of other work.
+`scripts/cef-check.mjs` says when a stable CEF with a newer Chromium is out (it doesn't look at updates to older branches), and a GitHub job runs it every day. The update then goes ahead of other work.
 
 ## Order of bites (each ≤ half a day, one PR, own test)
 0. **Lab spikes, time-boxed** (no PR to main; `lab/cdp-pipe/FINDING.md`): pipe vs `send_dev_tools_message` in CEF 158; CEF's Safe Storage service name; the coordinate space of `getNodeForLocation`; whether `libcef_sandbox.dylib` is in the bundle.

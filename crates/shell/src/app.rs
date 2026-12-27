@@ -29,6 +29,8 @@ fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, confi
         if cmd.has_switch(Some(&CefString::from("test-only-risky-parts"))) == 0 {
             disable_features(cmd, &RISKY_FEATURES);
             add_features(cmd, "disable-blink-features", &RISKY_PAGE_FEATURES);
+        } else {
+            log!("morph: WARNING: parts of Chromium with known security holes are ON (--test-only-risky-parts)");
         }
     }
     if config.mock_keychain {
