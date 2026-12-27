@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fabric board</title>
+<style>
+  body { margin: 0; background: #1d1a17; color: #eee; font: 13px/1.4 system-ui; padding: 20px; width: 1240px; }
+  #out { display: flex; flex-wrap: wrap; gap: 20px; }
+  figure { margin: 0; } canvas { display: block; } figcaption { margin-top: 4px; opacity: .7; }
+</style>
+<div id="out"></div>
+<script src="yarn.js"></script>
+<script>
+const Y = Yarn, S = 2, times = {};
+// Every swatch is drawn at two device pixels per CSS pixel.
+function show(name, w, h, paint) {
+  const f = document.createElement('figure'), c = document.createElement('canvas');
+  c.width = w * S; c.height = h * S; c.style.width = w + 'px'; c.style.height = h + 'px';
+  const t = performance.now(); Y.reseed(11);
+  paint(c.getContext('2d'), w * S, h * S);
+  times[name] = Math.round(performance.now() - t);
+  f.append(c, Object.assign(document.createElement('figcaption'), { textContent: `${name} (${times[name]} ms)` }));
+  document.getElementById('out').append(f);
+}
+const tile = (g, t, w, h) => { g.fillStyle = g.createPattern(t, 'repeat'); g.fillRect(0, 0, w, h); };
+const word = (w, h, text, font) => Y.maskOf(w, h, (g) => { g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, w / 2, h / 2); });
+show('plain knit', 290, 190, (g, w, h) => tile(g, Y.stockinette({ sw: 24, sh: 18, color: '#2d5a3c' }), w, h));
+show('ribbing', 290, 190, (g, w, h) => tile(g, Y.rib({ sw: 22, sh: 18, color: '#2d5a3c' }), w, h));
+show('cable', 290, 190, (g, w, h) => tile(g, Y.cable({ sw: 17, sh: 13, color: '#eadfc8' }), w, h));
+show('fleece', 290, 190, (g, w, h) => tile(g, Y.fleece({ color: '#c9705a' }), w, h));
+show('chenille on fleece', 600, 210, (g, w, h) => { tile(g, Y.fleece({ color: '#c9705a' }), w, h); g.drawImage(Y.chenille(word(w, h, 'Custom', '700 250px "Brush Script MT"'), '#f3e2c4', { yarn: 4 }), 0, 0); });
+show('rope on knit', 600, 210, (g, w, h) => { tile(g, Y.stockinette({ sw: 18, sh: 14, color: '#efe4d0' }), w, h); g.drawImage(Y.lines(Y.centreLines(word(w, h, 'Elijah', '230px "Snell Roundhand"')), w, h, '#6d9cb8', { r: 7 }), 0, 0); });
+show('chain on knit', 600, 180, (g, w, h) => { tile(g, Y.stockinette({ sw: 18, sh: 14, color: '#d8cfe0' }), w, h); g.drawImage(Y.lines(Y.centreLines(word(w, h, 'Olivia', '210px "Snell Roundhand"')), w, h, '#b3476a', { kind: 'chain', r: 7 }), 0, 0); });
+show('satin on patch', 600, 180, (g, w, h) => { tile(g, Y.stockinette({ sw: 18, sh: 14, color: '#26406b' }), w, h); g.drawImage(Y.patch(w - 80, h - 60, '#efe6d2', '#b8402f', { radius: 30, thick: 9 }), 40, 30); g.drawImage(Y.satin(word(w, h, 'COOPER', '700 130px Georgia'), '#7a3b22', { thread: 1.7 }), 0, 0); });
+show('blanket patch', 290, 120, (g, w, h) => { tile(g, Y.fleece({ color: '#e8dcc6' }), w, h); g.drawImage(Y.patch(w - 40, h - 40, '#a83232', '#f4ead6', { radius: 26, edge: 'blanket' }), 20, 20); g.drawImage(Y.satin(word(w, h, 'Search', '700 62px Avenir Next'), '#f4ead6'), 0, 0); });
+show('running patch', 290, 120, (g, w, h) => { tile(g, Y.fleece({ color: '#e8dcc6' }), w, h); g.drawImage(Y.patch(w - 40, h - 40, '#3e6f8e', '#f4ead6', { radius: 20, edge: 'running' }), 20, 20); });
+window.times = times;
+window.done = true;
+</script>
