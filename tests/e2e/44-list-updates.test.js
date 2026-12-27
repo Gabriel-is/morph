@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchMorph, serveFixtures } from '../lib/harness.js';
@@ -88,6 +88,7 @@ test('a bad or older list changes nothing', async (t) => {
     [{ 'easylist.txt': '<html>Sign in to the Wi-Fi</html>', 'easyprivacy.txt': list('EasyPrivacy') }, "not updated: that isn't a filter list"],
     [{ 'easylist.txt': list('EasyList') }, "not updated: couldn't fetch easyprivacy.txt"],
     [{ 'easylist.txt': list('EasyList', 202001010000), 'easyprivacy.txt': list('EasyPrivacy', 202001010000) }, 'not updated: the ones in use are newer'],
+    [{ 'easylist.txt': list('EasyList', 209901010000), 'easyprivacy.txt': list('EasyPrivacy', 209901010000) }, 'not updated: the date is wrong'],
     // One newer, one older: whoever serves them is behind.
     [{ 'easylist.txt': list('EasyList'), 'easyprivacy.txt': list('EasyPrivacy', 202001010000) }, 'not updated: the ones in use are newer'],
     [{ 'easylist.txt': list('EasyList') + '! filler\n'.repeat(200_000), 'easyprivacy.txt': list('EasyPrivacy') }, "not updated: couldn't fetch easylist.txt"],
@@ -101,4 +102,15 @@ test('a bad or older list changes nothing', async (t) => {
     assert.equal(existsSync(join(config, 'Lists/looked')), false, 'tried again in an hour');
     await morph.close();
   }
+});
+
+test("kept lists that can't be read are fetched again, not left for days", async (t) => {
+  const config = folder(t);
+  mkdirSync(join(config, 'Lists'), { mode: 0o700 });
+  writeFileSync(join(config, 'Lists/latest'), `EasyList ${NEWER}, EasyPrivacy ${NEWER}\nnot lists`);
+  writeFileSync(join(config, 'Lists/looked'), '');
+  const from = await source(t, { 'easylist.txt': list('EasyList'), 'easyprivacy.txt': list('EasyPrivacy') });
+  const { said, loads } = await start(t, config, [from.flag]);
+  await said(`ad lists updated: EasyList ${NEWER}`);
+  assert.equal(await loads(), false);
 });

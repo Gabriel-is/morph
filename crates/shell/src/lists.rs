@@ -75,7 +75,11 @@ pub fn fetched(bundled: &str) -> Option<(Engine, String)> {
     }
     let mut engine = Engine::new_with_filter_set(FilterSet::new(false));
     // An update of Morph may read these differently: then it's the bundled ones.
-    engine.deserialize(&data[end + 1..]).ok()?;
+    if engine.deserialize(&data[end + 1..]).is_err() {
+        // Fetch again soon, not in 4 days.
+        let _ = std::fs::remove_file(folder()?.join("looked"));
+        return None;
+    }
     Some((engine, versions))
 }
 
@@ -123,7 +127,7 @@ pub fn line() -> String {
 
 /// UI thread, once at launch.
 pub fn configure(config: &crate::config::Config) {
-    let persons = config.surface == crate::config::Surface::Native && !config.temp_profile && !config.background;
+    let persons = config.surface == crate::config::Surface::Native && !config.temp_profile && !config.background && config.lifeline_fd.is_none();
     let source = match &config.test_lists_from {
         _ if VERSIONS.lock().unwrap().is_empty() => None, // --adblock-lists, or none at all
         Some(url) => Some((url.clone(), true)),
@@ -245,6 +249,10 @@ fn take(lists: Vec<String>) -> Result<Option<String>, String> {
     let now = VERSIONS.lock().unwrap().clone();
     if versions != now && !newer(&versions, &now) {
         return Err(format!("the ones in use are newer than {versions}"));
+    }
+    // Taken, these would look new, and the newest, for years.
+    if !numbers(&versions).into_iter().all(|v| day(v).is_some_and(|d| d <= today() + 2)) {
+        return Err(format!("the date is wrong in {versions}"));
     }
     let dir = folder().ok_or("nowhere to keep them")?;
     crate::profile::private(&dir)?;
