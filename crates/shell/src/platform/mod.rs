@@ -19,7 +19,8 @@ pub struct ProcessGuard {
     inner: Option<Box<dyn std::any::Any>>,
 }
 
-/// Called after `cef::initialize`, once the surface is known.
+/// Called before `cef::initialize`, so no Dock icon comes up, and after it,
+/// because Chromium sets its own.
 pub fn prepare_surface(surface: Surface, background: bool) {
     prepare_surface_impl(surface, background);
 }

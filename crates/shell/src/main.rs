@@ -224,6 +224,10 @@ fn main() {
         }
     }
 
+    if config.background && std::env::var_os("MORPH_TEST_SHOW").is_none() {
+        platform::hide_windows();
+    }
+    platform::prepare_surface(config.surface, config.background);
     let settings = Settings {
         no_sandbox: !sandbox as _,
         windowless_rendering_enabled: true as _,

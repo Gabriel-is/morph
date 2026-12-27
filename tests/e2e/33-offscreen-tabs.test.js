@@ -3,25 +3,18 @@
 // from quitting until the shutdown deadline forced it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { launchMorph, serveFixtures, ROOT } from '../lib/harness.js';
+import { launchMorph, serveFixtures, windowCounter } from '../lib/harness.js';
 
 const mac = process.platform === 'darwin';
 
 test('tabs opened off-screen have no window, are blocked like the rest, and let Morph quit', { skip: !mac }, async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'morph-windows-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const bin = join(dir, 'windows');
-  execFileSync('cc', ['-o', bin, join(ROOT, 'tests/lib/windows.c'), '-framework', 'CoreGraphics', '-framework', 'CoreFoundation']);
-  assert.ok(Number(execFileSync(bin)) > 0, 'the counter sees the windows there are');
+  const count = windowCounter(t);
+  assert.ok(count(0) > 0, 'the counter sees the windows there are');
   const site = await serveFixtures();
   t.after(() => site.close());
   const morph = await launchMorph({ url: site.url('hello.html'), loopback: true });
   t.after(() => morph.close());
-  const windows = () => Number(execFileSync(bin, [String(morph.proc.pid)]));
+  const windows = () => count(morph.proc.pid);
   const pw = await morph.connectPlaywright();
   const context = pw.contexts()[0];
   const [first] = context.pages();
