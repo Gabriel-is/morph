@@ -1,8 +1,11 @@
 name: ci
-# Before a merge: the tests run on Gabe's Mac (scripts/ci-mini.sh), and the
-# "e2e" job here passes only if that Mac reported success for the exact commit.
-# After a merge: "e2e-macos" runs everything again on a clean GitHub-hosted
-# Mac. Those are often unavailable for hours, so nothing waits for them.
+# Before a merge, the "e2e" job is the gate:
+# - A branch of this repo was tested on a maintainer's Mac (scripts/ci-mini.sh),
+#   and the job passes only if that Mac reported success for the exact commit.
+# - A pull request from a fork is a stranger's code. It runs here, on GitHub's
+#   own Mac, and never on ours. There are no self-hosted runners.
+# After a merge, "e2e-macos" runs everything again on a clean GitHub Mac. Those
+# are often unavailable for hours, so nothing waits for them.
 on:
   push:
     branches: [main]
@@ -13,16 +16,18 @@ permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   e2e:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'ubuntu-latest' || 'macos-26' }}
     timeout-minutes: 90
     permissions:
+      contents: read
       statuses: read
     steps:
       - name: Wait for the Mac's result
+        if: github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.pull_request.head.sha }}
@@ -39,21 +44,18 @@ jobs:
           done
           echo "::error::no e2e-mini result for $SHA. Run ./scripts/ci-mini.sh on the Mac (own branches only)."
           exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test
+        if: github.event.pull_request.head.repo.full_name != github.repository
   e2e-macos:
     if: github.event_name != 'pull_request'
     runs-on: macos-26
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: |
-            .cef
-            ~/.cargo/registry
-            target
-          key: cef-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - run: brew install ninja
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: cd tests && npm ci
-      - run: ./scripts/test.sh
+          persist-credentials: false
+      - uses: ./.github/actions/test
