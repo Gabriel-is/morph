@@ -1,0 +1,20 @@
+# Tests
+
+- **Unit tests** sit at the bottom of each Rust file.
+- **End-to-end tests** are `tests/e2e/NN-topic.test.js`. They start the bundled app, so after a Rust change run `cargo run -q -p morph-bundle` first (and `cargo build -q -p morph-bridge` if the bridge changed). An old bundle tests old code without saying so.
+- **Set up once:** `cd tests && npm ci`.
+- **One file:** `node --test tests/e2e/24-tracker-floor.test.js`
+- **One test:** `node --test --test-name-pattern="part of its name" tests/e2e/30-kept-profile.test.js`
+- **Everything:** `./scripts/test.sh`
+- **iPhone:** `ios/test.sh`, in a simulator it makes and deletes.
+
+Writing one:
+
+- `tests/lib/harness.js` has `launchMorph`, `serveFixtures` (pages in `tests/fixtures`) and the MCP client. `tests/lib/client.js` speaks DevTools directly.
+- Never use the real internet or a person's profile. Point made-up domains at the local server with `--host-resolver-rules`.
+- A window that must not get in the way: `extraArgs: ['--headed', '--test-only-background', '--test-only-approval=allow']`.
+- Write it first, and see it fail for the right reason.
+- When checking that something is absent, also check that the test would have seen it.
+- A failure that doesn't repeat is still a failure: run that test in a loop until you know why.
+
+Before a merge, `./scripts/ci-mini.sh` runs everything on the pushed commit and reports `e2e-mini` to GitHub, which the pull request's `e2e` check waits for.
