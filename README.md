@@ -114,6 +114,9 @@ Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(re
 ./scripts/test.sh
 ```
 
+Tests never show a window or take the focus: windows they open are invisible and let clicks through.
+`MORPH_TEST_SHOW=1` shows them, to watch one.
+
 Before a merge, a Mac of ours runs the same tests on the pushed commit and reports to GitHub:
 
 ```sh

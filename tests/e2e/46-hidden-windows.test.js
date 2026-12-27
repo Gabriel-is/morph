@@ -33,14 +33,13 @@ test('windows, popups and questions in tests are never seen or in front', { skip
   assert.ok(front() > 0, 'positive control: some app is in front');
   await check('the window', 1);
 
-  const { send, attached } = await client(t, morph);
-  await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
-  for (let i = 0; i < 50 && !attached().length; i++) await new Promise((r) => setTimeout(r, 100));
-  const { sessionId } = attached()[0];
+  const { send } = await client(t, morph);
+  const { targetId } = (await send('Target.getTargets')).result.targetInfos.find((i) => i.url === site.url('hello.html'));
+  const { sessionId } = (await send('Target.attachToTarget', { targetId, flatten: true })).result;
   const before = count(pid);
   const value = async (expression) => (await send('Runtime.evaluate', { expression, userGesture: true, returnByValue: true }, sessionId)).result.result?.value;
   assert.equal(await value('document.visibilityState'), 'visible', 'the page runs as if it were seen');
-  await value(`void window.open(${JSON.stringify(site.url('second.html'))}, '', 'width=400,height=300')`);
+  await value(`window.open('${site.url('second.html')}', '_blank', 'width=400,height=300'); 0`);
   await check('a popup', before + 1);
 
   // A program that isn't the one that started Morph brings up the question.

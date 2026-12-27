@@ -159,7 +159,7 @@ pub fn hide_windows() {
 mod hidden {
     use objc2::runtime::{AnyObject, Bool, Imp, Sel};
     use objc2::{ClassType, MainThreadMarker, msg_send, sel};
-    use objc2_app_kit::{NSApp, NSWindow};
+    use objc2_app_kit::{NSApp, NSApplication, NSWindow};
     use objc2_foundation::{NSRect, NSString};
     use std::sync::OnceLock;
 
@@ -193,6 +193,18 @@ mod hidden {
         THEIRS.get().unwrap().2(this, cmd, Bool::YES);
     }
 
+    // The other ways an app brings itself to the front. macOS only sometimes
+    // allows them (it depends on what the person is doing), so refuse always.
+    extern "C-unwind" fn stay_back(_: *mut AnyObject, _: Sel, _: usize) -> Bool {
+        Bool::NO
+    }
+
+    extern "C-unwind" fn stay_back_from(_: *mut AnyObject, _: Sel, _: *mut AnyObject, _: usize) -> Bool {
+        Bool::NO
+    }
+
+    extern "C-unwind" fn not_now(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {}
+
     pub fn start() {
         let mtm = MainThreadMarker::new().expect("must run on the main thread");
         if on() {
@@ -212,6 +224,18 @@ mod hidden {
             make.set_implementation(std::mem::transmute::<Init, Imp>(init));
             set_alpha.set_implementation(std::mem::transmute::<SetAlpha, Imp>(alpha));
             set_ignores.set_implementation(std::mem::transmute::<SetIgnores, Imp>(ignores));
+            // AppKit brings every app forward soon after it starts, and by its
+            // own way in. Should a later macOS rename it, test 46 says so.
+            if let Some(m) = NSApplication::class().instance_method(sel!(_activateWithInfo:)) {
+                m.set_implementation(std::mem::transmute::<extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject), Imp>(not_now));
+            }
+            let app = objc2::class!(NSRunningApplication);
+            if let Some(m) = app.instance_method(sel!(activateWithOptions:)) {
+                m.set_implementation(std::mem::transmute::<extern "C-unwind" fn(*mut AnyObject, Sel, usize) -> Bool, Imp>(stay_back));
+            }
+            if let Some(m) = app.instance_method(sel!(activateFromApplication:options:)) {
+                m.set_implementation(std::mem::transmute::<extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, usize) -> Bool, Imp>(stay_back_from));
+            }
             // The harness fails a test whose Morph says it took the focus.
             let center: *mut AnyObject = msg_send![objc2::class!(NSNotificationCenter), defaultCenter];
             let nil: Option<&AnyObject> = None;
