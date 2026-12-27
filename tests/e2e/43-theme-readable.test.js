@@ -13,7 +13,7 @@ const PAGES = {
   '/light': trails,
   '/dark': trails.replace('<body class="">', '<body class="dark">'),
   // Refuses the theme's pictures, so it draws the wool with gradients.
-  '/strict': trails.replace(/<!-- 37.*-->/, `<meta http-equiv="Content-Security-Policy" content="img-src 'self'">`),
+  '/strict': trails.replace(/<!-- 43.*-->/, `<meta http-equiv="Content-Security-Policy" content="img-src 'self'">`),
   '/shop': readFileSync(join(FIXTURES, 'theme-shop.html'), 'utf8'),
 };
 
@@ -125,11 +125,15 @@ test('fields, faded text and words made of a gradient', async (t) => {
   const { page, visit, wear } = await open(t, { '/': `<!doctype html><title>Page</title><style>
       body { background: rgb(22, 24, 29); color: rgb(216, 219, 224) } #faded { opacity: .6 } #hint::placeholder { color: rgb(117, 117, 117) }
       #fancy { background: linear-gradient(90deg, rgb(255, 200, 0), rgb(120, 200, 255)); -webkit-background-clip: text; background-clip: text; color: transparent }
+      #ghost { background: linear-gradient(rgb(22, 24, 29), rgba(0, 0, 0, 0)); -webkit-background-clip: text; background-clip: text; color: transparent }
+      #hero { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E") center / cover; height: 60px } #hero b { background: linear-gradient(90deg, rgb(255, 255, 0), rgb(0, 255, 255)); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent }
+      #tint { background: rgba(255, 255, 255, .05); color: rgb(34, 36, 41) }
       #hidden::placeholder { color: rgb(255, 255, 255) } input { background: rgb(255, 255, 255) }
-    </style><p id="faded">Faded words</p><h1 id="fancy">Fancy words</h1><input id="hint" placeholder="A hint"><input id="hidden" placeholder="planted">
+    </style><p id="faded">Faded words</p><h1 id="fancy">Fancy words</h1><p id="ghost">Planted words</p><div id="hero"><b>Over a photo</b></div><div id="tint">Planted <b>too</b></div><input id="hint" placeholder="A hint"><input id="hidden" placeholder="planted">
     <input id="pw" type="password" placeholder="Password">` });
   await visit('/');
   const [fade, private_] = [await page.evaluate(() => getComputedStyle(document.getElementById('fancy')).backgroundImage), await color(page, '#pw', '::placeholder')];
+  const image = (sel) => page.evaluate((s) => { const c = getComputedStyle(document.querySelector(s)); return [c.backgroundImage, c.webkitTextFillColor].join(); }, sel), hero = await image('#hero b');
   await wear();
   const now = await contrast(page), piece = (text) => now.find((x) => x.text === text);
   assert.ok(piece('Faded words').enough, JSON.stringify(piece('Faded words')));
@@ -139,6 +143,33 @@ test('fields, faded text and words made of a gradient', async (t) => {
   const made = await page.evaluate(() => getComputedStyle(document.getElementById('fancy')).backgroundImage);
   assert.match(made, /^linear-gradient\(90deg, rgb/);
   assert.notEqual(made, fade);
+  const rgb = (c) => [...c.matchAll(/rgb\((\d+), (\d+), (\d+)\)/g)].map((m) => m.slice(1).map(Number));
+  const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+  const [wool] = rgb(await page.evaluate(() => getComputedStyle(document.body).backgroundColor));
+  assert.equal(rgb(made).length, 2);
+  for (const c of rgb(made)) assert.ok(ratio(c, wool) >= 4.5, `${c} on ${wool}`);
+  const ghost = rgb((await image('#ghost')).split(',rgb')[0]);
+  assert.equal(ghost.length, 2);
+  for (const c of ghost) assert.ok(ratio(c, wool) < 1.15, `planted words in a gradient stay hidden: ${c} on ${wool}`);
+  assert.equal(await image('#hero b'), hero, 'over a photo it is left as it is');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('faded')).opacity), '1', 'the fade went into the colour');
+  // Read on its own, a part of hidden words must stay hidden too.
+  const planted = await color(page, '#tint');
+  await page.evaluate(() => { document.querySelector('#tint b').className = 'again'; });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await color(page, '#tint b'), planted);
+});
+
+test('words over a photo that loads late get their own colour back', async (t) => {
+  const { page, visit, wear } = await open(t, { '/': `<!doctype html><title>Page</title><style>body { background: rgb(255, 255, 255) } div { position: relative; width: 300px } img { display: block; width: 100% } span { position: absolute; left: 10px; top: 10px; color: rgb(120, 200, 160) }</style>
+    <h1>Title</h1><div><img id="photo" alt=""><span id="over">Caption</span></div>` });
+  await visit('/');
+  const own = await color(page, '#over');
+  await wear();
+  assert.notEqual(await color(page, '#over'), own, 'dyed for the wool so far');
+  await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 300; c.height = 200; c.getContext('2d').fillRect(0, 0, 300, 200); document.getElementById('photo').src = c.toDataURL(); });
+  await until(async () => await color(page, '#over') === own, "the site's own colour");
 });
 
 test('a page with more colours than the theme holds keeps the look it has', async (t) => {

@@ -56,7 +56,7 @@
   };
   const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-  const mix = (top, under, a) => top.map((v, i) => Math.round(v * a + under[i] * (1 - a)));
+  const mix = (top, under, a) => top.slice(0, 3).map((v, i) => Math.round(v * a + under[i] * (1 - a)));
   const css = (c) => `rgb(${c.slice(0, 3).join(' ')})`;
   const WARM = 80 * Math.PI / 180, NIGHT = 275 * Math.PI / 180;
 
@@ -348,14 +348,15 @@
     if (!media && !field) for (const which of ['::before', '::after']) { const t = around(el, which); if (t) marks.push(t); }
 
     const loose = Math.min(1, shown / (here.dim ?? 1)), faded = shown < 0.99 ? [loose, shown / loose, here.under ?? here.now] : null;
-    // Words made of a gradient: the same one, each colour readable here.
+    // Words made of a gradient: the same one, each colour readable here, but
+    // for what couldn't be seen. Over a photo it's left as it is.
     if (textClip && gradient && !here.picture) {
-      const fade = refade(image, (c) => { const v = rgba(c), was = mix(v, here.was, v[3]); return css(ink(was, here.now, here.tile, lum(was) > lum(here.was), 4.6, faded)); });
+      const fade = refade(image, (c) => { const v = rgba(c), was = mix(v, here.was, v[3]); return css(ratio(was, here.was) < 1.15 ? here.now : ink(was, here.now, here.tile, lum(was) > lum(here.was), 4.6, faded)); });
       if (fade) marks.push(token('g', fade, `background-image: ${fade} !important`));
     }
     const text = field || el.matches('input') || ownText(el);
     if (!text) worded.delete(el);
-    if (text && here.picture) {
+    if (text && here.picture && !textClip) {
       // On a photo the site's own colour is the one that was chosen for it.
       const c = siteColor(el, s.color);
       inking.push([el, { to: c.join(), was: c }]);
@@ -527,7 +528,15 @@
   });
   // Styles that arrive or change later mean every colour has to be read again.
   const restyled = () => { all = true; queue(); };
-  const loaded = (e) => { if (e.target.nodeType === 1 && e.target.matches('link, style')) restyled(); };
+  const loaded = (e) => {
+    if (e.target.nodeType !== 1) return;
+    if (e.target.matches('link, style')) restyled();
+    // A photo may have had no size until now: read again what lies over it.
+    if (e.target.matches('img')) for (let n = e.target, i = 0; n?.parentNode && i < 5; n = n.parentElement, i++) {
+      const near = n.parentNode.children;
+      if (near.length > 1 && near.length <= 30) for (const o of near) if (o !== n && !o.matches(SKIP) && (stacked(o)[0] || stacked(n)[0])) again([o], 400);
+    }
+  };
   const dark = matchMedia('(prefers-color-scheme: dark)');
   const settle = (e) => { if (/color|background/.test(e.propertyName) && e.target.nodeType === 1) { stale.add(e.target); queue(); } };
 
