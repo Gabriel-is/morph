@@ -12,7 +12,7 @@ Writing one:
 
 - `tests/lib/harness.js` has `launchMorph`, `serveFixtures` (pages in `tests/fixtures`) and the MCP client. `tests/lib/client.js` speaks DevTools directly.
 - Never use the real internet or a person's profile. Point made-up domains at the local server with `--host-resolver-rules`.
-- A window that must not get in the way: `extraArgs: ['--headed', '--test-only-background', '--test-only-approval=allow']`.
+- **No test may show a window or take the focus.** The harness hides them all, also with `--headed`. `MORPH_TEST_SHOW=1` shows them; use it only when the person at the computer asked to watch.
 - Write it first, and see it fail for the right reason.
 - When checking that something is absent, also check that the test would have seen it.
 - A failure that doesn't repeat is still a failure: run that test in a loop until you know why.

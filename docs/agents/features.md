@@ -14,7 +14,8 @@ Shell files are in `crates/shell/src`, bridge files in `crates/bridge/src`, bund
 | Cookie lifetimes, forgetting a site, asking after sign-in | shell `cookies.rs` | 19-22 | `tracking.md` |
 | Tracking parts of links | shell `linkparams.rs` | 23 | `tracking.md` |
 | Blocking ads and trackers | shell `adblock.rs`, `tracker-floor.txt`, bundle `filters.rs`, `websockets.rs` | 08, 24, 25 | `adblock.md` |
-| Hiding empty ad boxes | shell `hide.rs`, `hide.js` | 41 | `adblock.md` |
+| Ad lists that update themselves | shell `lists.rs` | 44 | `adblock.md` |
+| Hiding empty ad boxes and leftover ads | shell `hide.rs`, `hide.js` | 41, 45 | `adblock.md` |
 | Links to other apps (mail, Zoom) | shell `applinks.rs` | 38 | |
 | Page remixes (lenses) | `crates/lens`, shell `lenses.rs`, `marks.rs`, bridge `lens.rs` | 26, 28, 29 | `lenses.md` |
 | Themes (sweater mode) | `crates/lens/src/sweater` | 37 | `themes.md` |
@@ -22,7 +23,9 @@ Shell files are in `crates/shell/src`, bridge files in `crates/bridge/src`, bund
 | Private socket, discovery file, loopback | shell `cdp_socket.rs`, `runtime.rs`, `loopback.rs` | 09, 12, 14 | `security.md` |
 | Finding a running Morph | bridge `instances.rs` | 13 | `security.md` |
 | Agent tools: snapshot, click, type, screenshot | bridge `tools.rs`, `snapshot.rs`, `actions.rs`, `diff.rs`, `hidden.rs`, `screenshot.rs` | 02-05, 16-18, 27 | `security.md` |
+| New-tab page | bundle `newtab.rs`, `newtab.html` | 43 | |
 | Built-in pages say Morph | bundle `names.rs`, `pak.rs` | 42 | |
 | What macOS is told, permission reasons | bundle `app.rs` | 32 | `daily-driver.md` |
+| Hidden windows in tests | shell `platform/mac.rs`, `tests/lib/harness.js` | 46 | |
 | iPhone app | `ios/App`, `crates/phone`, bundle `ios.rs` | `ios/Tests` | `iphone.md` |
 | Sync (design only) | | | `sync.md` |
