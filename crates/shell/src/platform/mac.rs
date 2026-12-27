@@ -64,6 +64,25 @@ define_class!(
             crate::quit::requested();
         }
 
+        #[unsafe(method(activateIgnoringOtherApps:))]
+        unsafe fn activate_ignoring_other_apps(&self, others: Bool) {
+            if !hidden::on() {
+                let _: () = msg_send![super(self), activateIgnoringOtherApps: others];
+            }
+        }
+
+        #[unsafe(method(activate))]
+        unsafe fn activate(&self) {
+            if !hidden::on() {
+                let _: () = msg_send![super(self), activate];
+            }
+        }
+
+        #[unsafe(method(morphTookFocus:))]
+        unsafe fn took_focus(&self, _note: Option<&AnyObject>) {
+            log!("morph: a hidden test window took the focus");
+        }
+
         #[unsafe(method(morphEndAlert:))]
         unsafe fn end_alert(&self, _sender: Option<&AnyObject>) {
             ask::end();
@@ -124,11 +143,105 @@ pub(super) fn prepare_surface_impl(surface: Surface, background: bool) {
         // Off-screen: no Dock icon, no menu bar, never steals focus.
         Surface::Offscreen => NSApplicationActivationPolicy::Prohibited,
         // No Dock icon. (With `Prohibited`, macOS now and then never put the
-        // window on screen, so its page got no clicks.) Both take the focus.
+        // window on screen, so its page got no clicks.)
         Surface::Native if background => NSApplicationActivationPolicy::Accessory,
         Surface::Native => NSApplicationActivationPolicy::Regular,
     };
     NSApp(mtm).setActivationPolicy(policy);
+}
+
+/// Tests' windows: nobody sees them, and they never take the focus or a click.
+/// Call before there are any. Main thread.
+pub fn hide_windows() {
+    hidden::start();
+}
+
+mod hidden {
+    use objc2::runtime::{AnyObject, Bool, Imp, Sel};
+    use objc2::{ClassType, MainThreadMarker, msg_send, sel};
+    use objc2_app_kit::{NSApp, NSApplication, NSWindow};
+    use objc2_foundation::{NSRect, NSString};
+    use std::sync::OnceLock;
+
+    type Init = extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, usize, usize, Bool) -> *mut AnyObject;
+    type SetAlpha = extern "C-unwind" fn(*mut AnyObject, Sel, f64);
+    type SetIgnores = extern "C-unwind" fn(*mut AnyObject, Sel, Bool);
+
+    static THEIRS: OnceLock<(Init, SetAlpha, SetIgnores)> = OnceLock::new();
+
+    pub fn on() -> bool {
+        THEIRS.get().is_some()
+    }
+
+    // Every kind of window (Chromium's, alerts, menus) is made by this one.
+    extern "C-unwind" fn init(this: *mut AnyObject, cmd: Sel, frame: NSRect, style: usize, backing: usize, defer: Bool) -> *mut AnyObject {
+        let (make, set_alpha, set_ignores) = THEIRS.get().unwrap();
+        let window = make(this, cmd, frame, style, backing, defer);
+        if !window.is_null() {
+            set_alpha(window, sel!(setAlphaValue:), 0.0);
+            set_ignores(window, sel!(setIgnoresMouseEvents:), Bool::YES);
+        }
+        window
+    }
+
+    // Chromium fades some windows in.
+    extern "C-unwind" fn alpha(this: *mut AnyObject, cmd: Sel, _: f64) {
+        THEIRS.get().unwrap().1(this, cmd, 0.0);
+    }
+
+    extern "C-unwind" fn ignores(this: *mut AnyObject, cmd: Sel, _: Bool) {
+        THEIRS.get().unwrap().2(this, cmd, Bool::YES);
+    }
+
+    // The other ways an app brings itself to the front. macOS only sometimes
+    // allows them (it depends on what the person is doing), so refuse always.
+    extern "C-unwind" fn stay_back(_: *mut AnyObject, _: Sel, _: usize) -> Bool {
+        Bool::NO
+    }
+
+    extern "C-unwind" fn stay_back_from(_: *mut AnyObject, _: Sel, _: *mut AnyObject, _: usize) -> Bool {
+        Bool::NO
+    }
+
+    extern "C-unwind" fn not_now(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {}
+
+    pub fn start() {
+        let mtm = MainThreadMarker::new().expect("must run on the main thread");
+        if on() {
+            return;
+        }
+        let method = |s: Sel| NSWindow::class().instance_method(s).expect("NSWindow has this method");
+        let (make, set_alpha, set_ignores) =
+            (method(sel!(initWithContentRect:styleMask:backing:defer:)), method(sel!(setAlphaValue:)), method(sel!(setIgnoresMouseEvents:)));
+        // SAFETY: the types above are these methods' own (NSWindow.h), for the
+        // old functions and the new ones. Main thread, before any window.
+        unsafe {
+            let _ = THEIRS.set((
+                std::mem::transmute::<Imp, Init>(make.implementation()),
+                std::mem::transmute::<Imp, SetAlpha>(set_alpha.implementation()),
+                std::mem::transmute::<Imp, SetIgnores>(set_ignores.implementation()),
+            ));
+            make.set_implementation(std::mem::transmute::<Init, Imp>(init));
+            set_alpha.set_implementation(std::mem::transmute::<SetAlpha, Imp>(alpha));
+            set_ignores.set_implementation(std::mem::transmute::<SetIgnores, Imp>(ignores));
+            // AppKit brings every app forward soon after it starts, and by its
+            // own way in. Should a later macOS rename it, test 46 says so.
+            if let Some(m) = NSApplication::class().instance_method(sel!(_activateWithInfo:)) {
+                m.set_implementation(std::mem::transmute::<extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject), Imp>(not_now));
+            }
+            let app = objc2::class!(NSRunningApplication);
+            if let Some(m) = app.instance_method(sel!(activateWithOptions:)) {
+                m.set_implementation(std::mem::transmute::<extern "C-unwind" fn(*mut AnyObject, Sel, usize) -> Bool, Imp>(stay_back));
+            }
+            if let Some(m) = app.instance_method(sel!(activateFromApplication:options:)) {
+                m.set_implementation(std::mem::transmute::<extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, usize) -> Bool, Imp>(stay_back_from));
+            }
+            // The harness fails a test whose Morph says it took the focus.
+            let center: *mut AnyObject = msg_send![objc2::class!(NSNotificationCenter), defaultCenter];
+            let nil: Option<&AnyObject> = None;
+            let _: () = msg_send![center, addObserver: &*NSApp(mtm), selector: sel!(morphTookFocus:), name: &*NSString::from_str("NSApplicationDidBecomeActiveNotification"), object: nil];
+        }
+    }
 }
 
 define_class!(

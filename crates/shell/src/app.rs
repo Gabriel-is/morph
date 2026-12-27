@@ -19,6 +19,10 @@ fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, confi
     ] {
         cmd.append_switch(Some(&CefString::from(name)));
     }
+    if config.background {
+        // A page in a window nobody can see still runs as if they could.
+        cmd.append_switch(Some(&CefString::from("disable-backgrounding-occluded-windows")));
+    }
     if browser_process {
         no_calls_home(cmd);
         disable_features(cmd, &[APP_COPY]);
