@@ -237,6 +237,7 @@
     // Berry or mustard, whichever is further from the ground's own hue.
     const far = (a) => Math.abs(Math.atan2(Math.sin(a - h), Math.cos(a - h)));
     thread = far(0.45) > far(1.4) || far(0.45) > 1.1 ? [0.53, 0.155, 0.45] : [0.74, 0.125, 1.4];
+    if (making) draw_(-1, () => yarn.needle(ground), (url) => KNIT.setProperty('--mneedle', url));
     below = Math.min(...pieces.map(([, r]) => r.top), ...solid.filter((r) => r.top > 60).map((r) => r.top));
   };
 
@@ -281,10 +282,12 @@
   const sew = (part, color) => {
     const px = (l) => l.map((v) => `${v}px`).join(' '), thick = part.thick, c = toRgb(thread);
     if (!part.width.some(Boolean)) return [];
-    const marks = [token('o', part.out.join() + part.width.join(), `border-image-outset: ${px(part.out)} !important; border-image-width: ${px(part.width)} !important${part.width[0] && part.width[2] ? '' : '; border-radius: 0 !important'}`)];
+    // An empty picture holds the edge's place until it's drawn: without one, the
+    // browser may not repaint what's outside the box when the edge arrives.
+    const marks = [token('o', part.out.join() + part.width.join(), `border-image-source: linear-gradient(transparent, transparent) !important; border-image-slice: 0 !important; border-image-outset: ${px(part.out)} !important; border-image-width: ${px(part.width)} !important${part.width[0] && part.width[2] ? '' : '; border-radius: 0 !important'}`)];
     const e = once(`${thick}${color}`, (t) => draw_(thick ? 0 : 1, () => yarn.patch(240, 240, color, c, thick ? { thick: 11, radius: 26 } : { thick: 5, radius: 18 }), (url) => {
       const n = thick ? 52 : 34;
-      rule(`${Y(t)} { border-image-source: ${url} !important; border-image-slice: ${n} fill !important; border-image-repeat: round !important }`);
+      rule(`${Y(t).repeat(2)} { border-image-source: ${url} !important; border-image-slice: ${n} fill !important; border-image-repeat: round !important }`);
     }));
     return e ? [...marks, e] : [];
   };
@@ -337,6 +340,7 @@
       looked.set(el, (when) => draw_(3 + when, () => el.isConnected && letters(el, kind, color, grow, size), (url) => {
         rule(`${Y(k.mark)} { border-image: ${url} 0 fill / 0 / ${grow}px stretch !important }`);
         rule(`${Y(k.mark).repeat(3)}, ${Y(k.mark).repeat(3)} * { -webkit-text-fill-color: transparent !important; text-shadow: none !important; text-decoration-color: transparent !important; background-image: none !important }`);
+        if (making && el.isConnected && el.getAttribute(MARK)?.includes(k.mark)) { put(el, `${el.getAttribute(MARK)} sewing`); setTimeout(() => { if (!stopped && el.hasAttribute(MARK)) put(el, el.getAttribute(MARK).replace(' sewing', '')); }, 1000); }
       }));
       nearby.observe(el);
     }
@@ -385,6 +389,45 @@
       const svg = `<svg xmlns="http://www.w3.org/2000/svg"><filter id="k" x="0" y="0" width="100%" height="100%" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceGraphic" stdDeviation="${sw / 4}" result="b"/><feFlood x="${Math.floor(sw / 2)}" y="${Math.floor(sh / 2)}" width="1" height="1"/><feOffset ${at}/><feTile result="t"/><feComposite in="b" in2="t" operator="in"/><feMorphology operator="dilate" radius="${sw / 2} ${sh / 2}" result="m"/><feImage href=${url.slice(4, -1)} x="0" y="0" width="${sw * n}" height="${sh * n}" preserveAspectRatio="none"/><feTile/><feComposite in2="m" operator="in" result="w"/><feBlend in="m" in2="w" mode="multiply"/><feComponentTransfer><feFuncR type="linear" slope="1.22"/><feFuncG type="linear" slope="1.22"/><feFuncB type="linear" slope="1.22"/></feComponentTransfer></filter></svg>`;
       KNIT.setProperty(sw > 3 ? '--mpic' : '--mpics', `url("data:image/svg+xml,${encodeURIComponent(svg)}#k")`);
     });
+  };
+
+  // ---- Being made ----
+  // Put on while someone watches, the page is knitted down over a picture of
+  // the old one, twelve poses a second, and its headings are sewn as they're
+  // drawn. A click or key finishes it at once. Pages that open already dressed,
+  // and people who ask for less motion, don't get it.
+  const POSE = 1 / 12, ROWS = 16;
+  let making = null, hurry = null;
+  const watching = () => document.visibilityState === 'visible' && document.readyState !== 'loading' && !matchMedia('(prefers-reduced-motion: reduce)').matches && !!document.startViewTransition;
+  const make = (dress) => {
+    const film = new CSSStyleSheet();
+    film.replaceSync(`@layer morph-theme {
+      ::view-transition-group(root), ::view-transition-new(root) { animation: none !important; mix-blend-mode: normal !important; opacity: 1 !important }
+      ::view-transition-old(root) { z-index: 1; mix-blend-mode: normal !important; opacity: 1 !important; overflow: clip !important; object-fit: none !important; object-position: 0 100% !important; animation: morph-rows ${(ROWS * POSE).toFixed(2)}s steps(${ROWS}, start) both !important; border-image: var(--mneedle, linear-gradient(#d9a964, #8a5c2c)) 64 0 0 0 / 32px 0 0 0 / 24px 0 0 0 round !important }
+      ${Y('sewing')} { animation: morph-sew ${(9 * POSE).toFixed(2)}s steps(9, start) both !important }
+    }
+    @keyframes morph-rows { from { inset-block-start: 0; height: 100% } to { inset-block-start: 100%; height: 0 } }
+    @keyframes morph-sew { from { clip-path: inset(-20px 100% -20px -20px) } to { clip-path: inset(-20px) } }`);
+    state.sheets.push(film);
+    adopt(document);
+    const over = () => { if (!making) return; making = null; for (const t of ['pointerdown', 'keydown', 'wheel']) removeEventListener(t, hurry, true); state.sheets.splice(0, state.sheets.length, ...state.sheets.filter((x) => x !== film)); document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((x) => x !== film); };
+    let t;
+    hurry = () => { t?.skipTransition(); over(); };
+    making = film;
+    for (const e of ['pointerdown', 'keydown', 'wheel']) addEventListener(e, hurry, { capture: true, passive: true });
+    let dressed = false;
+    const once_ = () => { if (!dressed && !stopped) { dressed = true; dress(); } };
+    try {
+      t = document.startViewTransition(async () => {
+        once_();
+        // The edges and the needle are drawn in a moment: worth waiting for.
+        const until = now() + 450;
+        while (!stopped && now() < until && (drawing || jobs.length) && !(jobs.every((j) => j.when >= 3) && !drawing)) await breath();
+      });
+      t.ready.catch(() => {}); t.updateCallbackDone.catch(() => {});
+      t.finished.catch(() => {}).then(() => setTimeout(over, 2500));
+    } catch { once_(); over(); }
+    setTimeout(once_, 400); // whatever happens, it's put on
   };
 
   // ---- What each element is ----
@@ -816,6 +859,7 @@
   // ---- On and off ----
   const stop = () => {
     stopped = true;
+    hurry?.();
     watch.disconnect();
     document.removeEventListener('transitionend', settle, true);
     document.removeEventListener('securitypolicyviolation', plain);
@@ -837,8 +881,8 @@
     addEventListener('resize', resized);
     watch.observe(document, OBSERVE);
     document.addEventListener('transitionend', settle, true);
-    knitted(4, 3); knitted(3, 2.5);
-    if (document.documentElement) { all = true; run(); }
+    const dress = () => { knitted(4, 3); knitted(3, 2.5); if (document.documentElement) { all = true; run(); } };
+    if (watching()) make(() => { try { dress(); } catch (e) { stop(); throw e; } }); else dress();
   } catch (e) { stop(); throw e; } // half a theme is worse than none
   return { stop, get on() { return !stopped; }, get uncut() { return uncut; } };
 }

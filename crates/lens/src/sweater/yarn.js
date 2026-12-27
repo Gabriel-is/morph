@@ -378,5 +378,18 @@
     return yield* cl.light({ drop: 0.85 });
   }
 
-  return { maskOf, centreLines, chart, chenille, satin, lines, patch, reseed };
+  /** A wooden needle with the stitches still on it; repeats sideways. */
+  function* needle(color) {
+    const w = 184, h = 64, cl = new Cloth(w, h, { wrap: true }), c = rgb(color);
+    for (let x = 23; x < w; x += 46) { yield; cl.strand(curve([[x - 13, 2, 0], [x - 7, 24, 8], [x + 3, 50, 10], [x + 10, 53, 9]], 3), 6.4, c, { fuzz: 0.35 }); }
+    const loops = yield* cl.light({ drop: 0.6 }), cv = new OffscreenCanvas(w, h), g = cv.getContext('2d'), wood = g.createLinearGradient(0, 18, 0, 44);
+    for (const [at, v] of [[0, '#e9c48b'], [0.3, '#d9a964'], [0.8, '#9a6a35'], [1, '#6d471f']]) wood.addColorStop(at, v);
+    g.shadowColor = 'rgb(20 12 8 / .6)'; g.shadowBlur = 8; g.shadowOffsetY = 6;
+    g.fillStyle = wood; g.fillRect(-20, 18, w + 40, 26);
+    g.shadowColor = 'transparent';
+    g.drawImage(loops, 0, 0);
+    return cv;
+  }
+
+  return { needle, maskOf, centreLines, chart, chenille, satin, lines, patch, reseed };
 })()

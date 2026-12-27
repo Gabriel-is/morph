@@ -17,18 +17,19 @@ pub const LENS_JS: &str = include_str!("lens.js");
 pub const THEMES: &[&str] = &["sweater"];
 
 /// `LENS_JS` that also knows the themes, for calls that put one on. The
-/// pictures are 144 KB as text, so only those calls carry them.
+/// pictures and the yarn drawer are 120 KB as text, so only those calls carry
+/// them.
 pub fn lens_js_with_themes() -> &'static str {
     static JS: OnceLock<String> = OnceLock::new();
     JS.get_or_init(|| {
-        // See-through wool, drawn by lab/sweater-mode/tools/tiles.mjs on branch lab/sweater-mode.
+        // Greys to blend over any colour, drawn by lab/fabric/tiles.mjs on branch lab/fabric.
         let tiles = json!({
             "knit": base64(include_bytes!("sweater/knit.webp")),
             "fine": base64(include_bytes!("sweater/fine.webp")),
             "rib": base64(include_bytes!("sweater/rib.webp")),
         });
-        let sweater = include_str!("sweater/sweater.js");
-        format!("(payload, ...refs) => {{ globalThis.__morphThemes ??= {{ sweater: (state) => ({sweater})(state, {tiles}) }}; return ({LENS_JS})(payload, ...refs); }}")
+        let (sweater, yarn) = (include_str!("sweater/sweater.js"), include_str!("sweater/yarn.js"));
+        format!("(payload, ...refs) => {{ globalThis.__morphThemes ??= {{ sweater: (state) => ({sweater})(state, {tiles}, {yarn}) }}; return ({LENS_JS})(payload, ...refs); }}")
     })
 }
 
