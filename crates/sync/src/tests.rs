@@ -292,6 +292,13 @@ fn a_kind_this_version_does_not_know_passes_through_untouched() {
     meet(&mut old, &mut other, NOW);
     assert_eq!(other.missing(&Have::new()), sent);
     assert_eq!(old.morphs().count(), 0);
+    // Also one that starts from something every device makes, but not ours.
+    let mut d = AutoCommit::new();
+    act_as(&mut d, ActorId::from(vec![0; 16])).unwrap();
+    d.put_object(ROOT, "text", ObjType::Text).unwrap();
+    d.commit_with(CommitOptions::default().with_time(0));
+    let start = Change { item: Item { kind: "note".into(), name: "x".into() }, bytes: d.get_changes(&[])[0].raw_bytes().to_vec() };
+    assert_eq!(old.take(vec![start], NOW).new, 1);
 }
 
 #[test]
@@ -665,6 +672,26 @@ fn a_small_change_that_claims_millions_is_refused_at_once() {
     assert_eq!(shown(&a), [css(1)]);
 }
 
+/// It counts as an edit by someone who hadn't heard of the forget, so where
+/// each of its calls came from is looked up.
+#[test]
+fn a_large_change_to_a_forgotten_morph_is_read_once() {
+    let mut a = dev(1);
+    a.keep(&morph(&[css(1)]), NOW - 9).unwrap();
+    let fill = "x".repeat(900);
+    let large = raw(&mut a.clone(), SITE, |d, l| (0..3900).for_each(|i| d.insert(l, i, format!("{i}{fill}")).unwrap()));
+    let took = |mut s: Store| {
+        let t = std::time::Instant::now();
+        assert_eq!(s.take(vec![large.clone()], NOW).new, 1);
+        s.morph(SITE).unwrap();
+        t.elapsed()
+    };
+    let kept = took(a.clone());
+    a.forget(SITE, NOW - 5).unwrap();
+    let forgotten = took(a);
+    assert!(forgotten < kept * 4 + std::time::Duration::from_secs(2), "{forgotten:?}, and {kept:?} without a forget");
+}
+
 /// As if `c` were made knowing only what's in `like`.
 fn pretend(c: Change, like: &Change, deps: &[ChangeHash]) -> Change {
     let mut e = Raw::from_bytes(c.bytes).unwrap().decode();
@@ -1027,24 +1054,44 @@ struct Event {
     at: (u64, usize),
     /// Itself too.
     knew: BTreeSet<usize>,
-    adds: Option<Value>,
+    /// A call, and the event that first put it in: this one, or an earlier one
+    /// if it's a change to that call.
+    puts: Option<(usize, Value)>,
+    /// The calls it takes out, by the events that put them in.
     takes_out: Vec<usize>,
     forgets: bool,
 }
 
-/// What a device that knows these should show, in no order: every call that
-/// was put in and not taken out, and that no forget hides. One hides a call
-/// from before it unless an edit after it, by someone who hadn't heard of it,
-/// knew that call.
-fn by_the_rules(all: &[Event], known: &BTreeSet<usize>) -> Vec<usize> {
-    let hides = |f: usize, call: usize| {
-        let saved = |c: &usize| all[*c].at > all[f].at && !all[*c].knew.contains(&f) && all[*c].knew.contains(&call);
-        all[f].forgets && all[f].at > all[call].at && !known.iter().any(saved)
-    };
-    let shows = |call: &usize| {
-        all[*call].adds.is_some() && !known.iter().any(|e| all[*e].takes_out.contains(call) || hides(*e, *call))
-    };
-    known.iter().copied().filter(shows).collect()
+/// What a device that knows these should show, in no order. A call goes when
+/// someone who knew this version of it changed it or took it out. Of versions
+/// made apart, the later one shows. A forget hides a version from before it,
+/// unless an edit after it, by someone who hadn't heard, knew that call.
+fn by_the_rules(all: &[Event], known: &BTreeSet<usize>) -> Vec<(usize, Value)> {
+    let mut latest: BTreeMap<usize, usize> = BTreeMap::new();
+    for v in known {
+        let Some((call, _)) = &all[*v].puts else { continue };
+        let ends = |e: &usize| {
+            let same = all[*e].puts.as_ref().is_some_and(|p| p.0 == *call) || all[*e].takes_out.contains(call);
+            e != v && same && all[*e].knew.contains(v)
+        };
+        if known.iter().any(ends) {
+            continue;
+        }
+        let l = latest.entry(*call).or_insert(*v);
+        if all[*v].at > all[*l].at {
+            *l = *v;
+        }
+    }
+    latest.retain(|call, v| {
+        known.iter().filter(|f| all[**f].forgets && all[**f].at > all[*v].at).all(|f| {
+            let saves = |c: &usize| {
+                let c = &all[*c];
+                c.at > all[*f].at && !c.knew.contains(f) && (c.knew.contains(v) || c.knew.contains(call))
+            };
+            known.iter().any(saves)
+        })
+    });
+    latest.into_iter().map(|(call, v)| (call, all[v].puts.clone().unwrap().1)).collect()
 }
 
 /// Every edit on three devices, one with a clock that's wrong now and then,
@@ -1065,23 +1112,29 @@ fn what_shows_is_what_the_rules_say() {
             let now = if d == 0 && wrong.is_some() { real + 9 * DAY } else { real };
             let shows = by_the_rules(&all, &known[d]);
             let calls = shown(&s[d]);
-            let mut event = Event { at: (0, d), knew: known[d].clone(), adds: None, takes_out: vec![], forgets: false };
-            match r.below(12) {
+            let mut event = Event { at: (0, d), knew: known[d].clone(), puts: None, takes_out: vec![], forgets: false };
+            match r.below(14) {
                 0..4 if shows.len() < 9 => {
                     let mut c = calls;
                     c.insert(r.below(c.len() + 1), css(n));
                     s[d].keep(&morph(&c), now).unwrap();
-                    event.adds = Some(css(n));
+                    event.puts = Some((all.len(), css(n)));
                     // Started over: the old ones are taken out for good.
                     if shows.is_empty() {
-                        event.takes_out = known[d].iter().copied().filter(|e| all[*e].adds.is_some()).collect();
+                        event.takes_out = known[d].iter().filter_map(|e| all[*e].puts.as_ref().map(|p| p.0)).collect();
                     }
                 }
                 4 | 5 if shows.len() > 1 => {
-                    let out = shows[r.below(shows.len())];
-                    let c: Vec<_> = calls.into_iter().filter(|c| Some(c) != all[out].adds.as_ref()).collect();
+                    let (out, was) = &shows[r.below(shows.len())];
+                    let c: Vec<_> = calls.into_iter().filter(|c| c != was).collect();
                     s[d].keep(&morph(&c), now).unwrap();
-                    event.takes_out = vec![out];
+                    event.takes_out = vec![*out];
+                }
+                12 | 13 if !shows.is_empty() => {
+                    let (call, was) = &shows[r.below(shows.len())];
+                    let c: Vec<_> = calls.into_iter().map(|c| if c == *was { css(n) } else { c }).collect();
+                    s[d].keep(&morph(&c), now).unwrap();
+                    event.puts = Some((*call, css(n)));
                 }
                 6 if !known[d].is_empty() => {
                     s[d].forget(SITE, now).unwrap();
@@ -1112,17 +1165,18 @@ fn what_shows_is_what_the_rules_say() {
                     let new: Vec<_> = if to == 0 { known[d].iter().copied().collect() } else { known[d].difference(&ahead).copied().collect() };
                     known[to].extend(new);
                     let shows = by_the_rules(&all, &known[to]);
-                    let mut want: Vec<_> = shows.iter().map(|e| all[*e].adds.clone().unwrap().to_string()).collect();
+                    let mut want: Vec<_> = shows.iter().map(|(_, c)| c.to_string()).collect();
                     let mut got: Vec<_> = shown(&s[to]).iter().map(Value::to_string).collect();
                     want.sort();
                     got.sort();
                     assert_eq!(got, want, "seed {seed}, step {n}, {d} to {to}");
-                    let out: BTreeSet<_> = known[to].iter().flat_map(|e| &all[*e].takes_out).collect();
-                    hid += known[to].iter().filter(|e| all[**e].adds.is_some() && !out.contains(e)).count() - shows.len();
+                    let mut plain = known[to].clone();
+                    plain.retain(|e| !all[*e].forgets);
+                    hid += by_the_rules(&all, &plain).len() - shows.len();
                     continue;
                 }
             }
-            if event.adds.is_none() && event.takes_out.is_empty() && !event.forgets {
+            if event.puts.is_none() && event.takes_out.is_empty() && !event.forgets {
                 continue;
             }
             event.at.0 = s[d].last;

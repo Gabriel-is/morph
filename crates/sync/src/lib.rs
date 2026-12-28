@@ -20,9 +20,10 @@ mod size;
 use anyhow::{Context, Result, bail, ensure};
 use automerge::legacy::{ElementId, Key, ObjectId, Op, OpId};
 use automerge::transaction::{CommitOptions, Transactable};
-use automerge::{ActorId, AutoCommit, Change as Raw, ChangeHash, ObjId, ObjType, Prop, ROOT, ReadDoc, ScalarValue, Value as Stored};
+use automerge::{ActorId, AutoCommit, Change as Raw, ChangeHash, ExpandedChange as Expanded, ObjId, ObjType, Prop, ROOT, ReadDoc, ScalarValue, Value as Stored};
 use morph_lens::Kept;
 use serde_json::{Value, json};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
@@ -204,9 +205,11 @@ impl Alive {
         let mut put_in = vec![];
         if forgets.iter().any(|f| !f.wanted.is_empty()) {
             let list = &blank().calls;
+            // Reading a change takes a while, and one can fill every place.
+            let mut read = HashMap::new();
             for i in 0..doc.length(list) {
                 put_in.push(match doc.get(list, i)? {
-                    Some((_, id)) => put_in_by(doc, &id)?,
+                    Some((_, id)) => put_in_by(doc, &id, &mut read)?,
                     None => None,
                 });
             }
@@ -222,11 +225,13 @@ impl Alive {
 }
 
 /// The change that put in the call which now has this value.
-fn put_in_by(doc: &mut AutoCommit, value: &ObjId) -> Result<Option<ChangeHash>> {
+fn put_in_by(doc: &mut AutoCommit, value: &ObjId, read: &mut HashMap<ChangeHash, Expanded>) -> Result<Option<ChangeHash>> {
     let (ObjId::Id(n, ..), Some(changed)) = (value, doc.hash_for_opid(value)) else { return Ok(None) };
-    let change = doc.get_change_by_hash(&changed).context("lost")?;
-    let op = usize::try_from(n - change.start_op().get())?;
-    let change = change.decode();
+    let change = match read.entry(changed) {
+        Entry::Occupied(e) => e.into_mut(),
+        Entry::Vacant(e) => e.insert(doc.get_change_by_hash(&changed).context("lost")?.decode()),
+    };
+    let op = usize::try_from(n - change.start_op.get())?;
     Ok(match change.operations.get(op) {
         Some(op) if op.insert => Some(changed),
         Some(Op { key: Key::Seq(ElementId::Id(OpId(n, by))), .. }) => doc.hash_for_opid(&ObjId::Id(*n, by.clone(), 0)),
@@ -487,8 +492,10 @@ impl Store {
         size::check(&c.bytes)?;
         let raw = guarded(|| Raw::from_bytes(c.bytes.clone()).context("damaged"))?;
         let hash = raw.hash();
-        // Nobody's: every device makes this one itself.
-        ensure!(raw.actor_id().to_bytes().iter().any(|b| *b != 0) || hash == blank().start.hash(), "a made-up start");
+        // Nobody's: every device makes this one itself. Other kinds may start
+        // from something else.
+        let known = matches!(c.item.kind.as_str(), "morph" | "setting");
+        ensure!(!known || raw.actor_id().to_bytes().iter().any(|b| *b != 0) || hash == blank().start.hash(), "a made-up start");
         let mut doc = self.docs.get(&c.item).cloned().unwrap_or_default();
         if doc.get_change_by_hash(&hash).is_some() {
             return Ok(Took::Known);
@@ -547,6 +554,10 @@ impl Store {
     /// refused what it made meanwhile, so make that again, dated now. Only for
     /// when they say so: a clock that's now behind would redo everything.
     /// Returns the items it couldn't do; those stay as they were.
+    ///
+    /// Not solved yet: a device whose clock was ahead too, but by less, may have
+    /// taken the first ones. Then there are two of each, and taking one out
+    /// leaves the other. For B2 (docs/design/sync.md).
     pub fn mend(&mut self, now: u64) -> Vec<String> {
         let ahead = |at: i64| at > now.saturating_add(AHEAD) as i64;
         // All of it on a copy.
