@@ -64,6 +64,8 @@ import WebKit
     private enum Resend: Equatable { case no, yes(URL?), sent }
     @ObservationIgnored private var resend = Resend.no
     @ObservationIgnored private var form: URL?
+    /// Whose form that is. Steps of a checkout can all have the same address.
+    @ObservationIgnored private var agreed: WKBackForwardListItem?
     /// The page in the Back list whose form Morph asked about, unless it's the
     /// one on screen, and the last one you didn't want sent. WebKit's own idea of
     /// the current page won't do: on the way back to another site's form, that's
@@ -146,7 +148,7 @@ import WebKit
             // On the way back, it's about another page than the one it woke for.
             let again = shown == nil && item == nil
             if again { sleep() }
-            resend = .yes(form)
+            (resend, agreed) = (.yes(form), item ?? web?.backForwardList.currentItem)
             if let item { web?.go(to: item) } else if again { wake() } else { web?.reload() }
         } else if trouble != nil || web?.url == nil {
             covered = shown != nil
@@ -246,6 +248,7 @@ import WebKit
     /// From an error, the page before it is the one still loaded. From the
     /// start of a window, back is the page that opened it.
     func back() {
+        resend = .no
         if asking, let shown {
             // Not sent, and the page that was there still is.
             (trouble, declined, url, step) = (nil, questioned, shown, nil)
@@ -454,6 +457,8 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         // A yes was for the load that ended with it.
         (shown, resend, broughtBack) = (nil, .no, w.backForwardList.currentItem)
         arrivals += 1
+        // Loading it now would ask about another form under the same words.
+        if asking { return }
         let now = ContinuousClock.now
         if let stopped, now - stopped < .seconds(60) {
             trouble = .crashed(Address.shown(url))
@@ -470,14 +475,16 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         // Going back, the list is already at the page it would go to. With nothing
         // shown yet, iOS 26 doesn't say that it's going back.
         let item = w.backForwardList.currentItem
-        if main == true, a.navigationType == .backForward || (shown == nil && item != nil && item !== broughtBack) { step = (item, u) }
+        if main == true {
+            if a.navigationType == .backForward || (shown == nil && item != nil && item !== broughtBack) { step = (item, u) } else if shown == nil { step = nil }
+        }
         // Loading what came from a form could order a second time. When a page
         // is brought back, iOS 26 doesn't say that's what it is. Only then is
         // nothing shown: a window that a form opens starts with an empty page.
         // Just looking for a copy sends nothing.
         let back = shown == nil && sending && a.navigationType != .formSubmitted && a.request.cachePolicy != .returnCacheDataDontLoad
         if back || a.navigationType == .formResubmitted, resend != .sent {
-            guard resend == .yes(u) else {
+            guard resend == .yes(u), main != true || item === agreed ?? broughtBack else {
                 if main != false {
                     (questioned, form) = (step?.to == u ? step?.item : nil, u)
                     (trouble, leaving) = (.sentForm(Address.shown(u)), nil)
