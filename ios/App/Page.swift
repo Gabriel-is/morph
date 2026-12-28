@@ -62,6 +62,9 @@ import WebKit
     private enum Resend: Equatable { case no, yes(URL?), sent }
     @ObservationIgnored private var resend = Resend.no
     @ObservationIgnored private var form: URL?
+    /// Where the form goes that opened this window, until it's on its way. WebKit
+    /// doesn't say that this load is a form's.
+    @ObservationIgnored private var firstForm: URL?
     /// The page in the Back list whose form Morph asked about, unless it's the
     /// one on screen, and the last one you didn't want sent. WebKit's own idea of
     /// the current page won't do: on the way back to another site's form, that's
@@ -216,7 +219,7 @@ import WebKit
         w.uiDelegate = nil
         w.stopLoading()
         w.removeFromSuperview()
-        (web, shown, asked, opener) = (nil, nil, nil, nil)
+        (web, shown, asked, opener, firstForm) = (nil, nil, nil, nil, nil)
         arrivals += 1 // what it still answers doesn't count
         (loading, progress, bar, trouble) = (false, 1, Shrink(), nil)
         (morph, peeking) = (Morphed(), false)
@@ -231,9 +234,9 @@ import WebKit
 
     /// WebKit loads a window itself, and only then can the two pages talk.
     /// Until something arrives, the page that opened it decides what's in it.
-    func become(windowOf p: Page, _ c: WKWebViewConfiguration) -> WKWebView {
+    func become(windowOf p: Page, _ c: WKWebViewConfiguration, form: URL?) -> WKWebView {
         let w = engine.webView(c)
-        (opener, talks, isWindow) = (p, true, true)
+        (opener, talks, isWindow, firstForm) = (p, true, true, form)
         shown = URL(string: "about:blank")
         url = shown
         attach(w)
@@ -466,7 +469,9 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         // a tab that wakes up doesn't call that sending it again. Only looking
         // for a copy sends nothing.
         let sending = a.request.httpMethod?.uppercased() == "POST"
-        let again = a.navigationType == .formResubmitted || (sending && a.navigationType != .formSubmitted && a.request.cachePolicy != .returnCacheDataDontLoad)
+        let first = main == true && firstForm != nil && firstForm == u
+        if main == true, u?.scheme != "about" { firstForm = nil }
+        let again = a.navigationType == .formResubmitted || (sending && !first && a.navigationType != .formSubmitted && a.request.cachePolicy != .returnCacheDataDontLoad)
         if again, resend != .sent {
             guard resend == .yes(u) else {
                 if main != false {
@@ -489,7 +494,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     /// A window becomes a tab of its own.
     func webView(_: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures _: WKWindowFeatures) -> WKWebView? {
         guard ["", "http", "https", "about", "blob"].contains(a.request.url?.scheme?.lowercased() ?? "") else { return nil }
-        return tabs?.window(from: self, c)
+        return tabs?.window(from: self, c, form: a.navigationType == .formSubmitted ? a.request.url : nil)
     }
 
     /// Only a window may close itself.

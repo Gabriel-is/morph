@@ -274,6 +274,38 @@ import XCTest
 
     /// Nor one posted to a place in the same page. A page its window can answer
     /// to stays awake with it.
+    /// Banks and shops do this to pay.
+    func testAFormThatOpensAWindowIsSentOnceAndThenAsks() async throws {
+        for target in ["_blank", "pay"] {
+            let e = engine()
+            let t = tabs(e)
+            t.awake = 1
+            let p = t.current
+            func orders() async throws -> Int { try await arrived().filter { $0.method == "POST" }.count }
+            let before = try await orders()
+            try await opened(p, "/form")
+            try await js(p, "document.forms[0].target = '\(target)'; document.forms[0].submit()")
+            try await until("the window") { t.current !== p && (t.current.trouble != nil || t.current.title == "/order" && !t.current.loading) }
+            let w = t.current
+            XCTAssertNil(w.trouble, "nothing was sent before this")
+            var n = try await orders()
+            XCTAssertEqual(n, before + 1)
+
+            t.close(p)
+            t.open()
+            XCTAssertNil(w.web)
+            await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+            t.show(w)
+            try await until("the question") { w.trouble == .sentForm(site) }
+            n = try await orders()
+            XCTAssertEqual(n, before + 1)
+            w.reload() // "Send again"
+            try await until("the page") { w.trouble == nil && w.title == "/order" && !w.loading && w.web?.url != nil }
+            n = try await orders()
+            XCTAssertEqual(n, before + 2)
+        }
+    }
+
     func testAWindowSendingAFormKeepsItsOpenerAwake() async throws {
         let e = engine()
         let t = tabs(e)
