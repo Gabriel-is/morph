@@ -445,34 +445,41 @@ import XCTest
 
     /// A page that arrives while you're on the way elsewhere gets its own name.
     func testAPageCannotArriveUnderTheNameYouAskedFor() async throws {
-        for (back, busy) in [(false, 1000), (true, 1000)] {
+        for back in [false, true] {
             for replace in [false, true] {
-                let p = page(engine())
-                if back { p.go("https://slow.test/once"); try await until("the slow site") { p.title == "Once" && !p.loading } }
-                try await opened(p, "/page?t=Evil")
-                try await js(p, "location.\(replace ? "replace" : "assign")('/drip'); setTimeout(() => { const end = Date.now() + \(busy); while (Date.now() < end); }, 100)")
-                try await Task.sleep(for: .milliseconds(200))
-                if back {
-                    await p.web!.configuration.websiteDataStore.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
-                    p.back()
-                } else { p.go("https://slow.test/never") }
-                let end = Date.now + 4
-                var landed = false
-                while Date.now < end {
-                    if p.title == "Drip" {
-                        if !landed { try await js(p, "location = '/empty'") }
-                        landed = true
-                    }
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-                let real = try await p.web!.callAsyncJavaScript("return location.hostname", arguments: [:], in: nil, contentWorld: .defaultClient) as? String
-                print("measured: back \(back), busy \(busy), replace \(replace): landed \(landed), bar \(p.url?.absoluteString ?? ""), page \(real ?? ""), loading \(p.loading)")
-                if back { XCTAssertTrue(landed, "or this shows nothing") }
-                if !p.loading, p.trouble == nil { XCTAssertEqual(p.url?.host(), real) }
-                p.stop()
-                XCTAssertEqual(p.url?.host(), real)
-                try await tell("__clear")
+                // On a busy Mac the page can be too late. Then it shows nothing.
+                var tries = 0
+                while tries < 4, try await !once(back: back, replace: replace, busy: 1000) { tries += 1 }
+                XCTAssertLessThan(tries, 4, "the page never landed")
             }
+        }
+        /// False if the page had to land, and didn't.
+        func once(back: Bool, replace: Bool, busy: Int) async throws -> Bool {
+            let p = page(engine())
+            if back { p.go("https://slow.test/once"); try await until("the slow site") { p.title == "Once" && !p.loading } }
+            try await opened(p, "/page?t=Evil")
+            try await js(p, "location.\(replace ? "replace" : "assign")('/drip'); setTimeout(() => { const end = Date.now() + \(busy); while (Date.now() < end); }, 100)")
+            try await Task.sleep(for: .milliseconds(200))
+            if back {
+                await p.web!.configuration.websiteDataStore.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+                p.back()
+            } else { p.go("https://slow.test/never") }
+            let end = Date.now + 4
+            var landed = false
+            while Date.now < end {
+                if p.title == "Drip" {
+                    if !landed { try await js(p, "location = '/empty'") }
+                    landed = true
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let real = try await p.web!.callAsyncJavaScript("return location.hostname", arguments: [:], in: nil, contentWorld: .defaultClient) as? String
+            print("measured: back \(back), busy \(busy), replace \(replace): landed \(landed), bar \(p.url?.absoluteString ?? ""), page \(real ?? ""), loading \(p.loading)")
+            if !p.loading, p.trouble == nil { XCTAssertEqual(p.url?.host(), real) }
+            p.stop()
+            XCTAssertEqual(p.url?.host(), real)
+            try await tell("__clear")
+            return landed || !back
         }
     }
 
