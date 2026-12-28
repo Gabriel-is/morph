@@ -821,6 +821,26 @@ import XCTest
 
     // ---- Windows ----
 
+    /// The yes was for the first of the two.
+    func testAPageThatEndsWhileItsFormIsSentAgainAsksAgain() async throws {
+        let p = page(engine())
+        func posts() async throws -> Int { try await arrived().filter { $0.path == "/once" }.count }
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].action = '/once'; document.forms[0].submit()")
+        try await until("the answer") { p.title == "Once" && !p.loading }
+        p.reload()
+        try await until("the question") { p.trouble == .sentForm(site) }
+        p.reload() // "Send again", and no answer comes
+        try await until("it to go out") { try await posts() == 2 }
+        let pid = try XCTUnwrap(p.web!.value(forKey: "_webProcessIdentifier") as? pid_t)
+        XCTAssertGreaterThan(pid, 1)
+        XCTAssertEqual(kill(pid, SIGKILL), 0)
+        try await until("the question again") { p.trouble == .sentForm(site) }
+        try await Task.sleep(for: .milliseconds(500))
+        let n = try await posts()
+        XCTAssertEqual(n, 2)
+    }
+
     /// Banks and shops do this to pay.
     func testAFormThatOpensAWindowIsSentOnceAndThenAsks() async throws {
         // Straight there, or sent on by the shop, also to another site.
