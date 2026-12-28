@@ -15,6 +15,21 @@ use std::collections::{BTreeMap, HashSet};
 
 const SCRIPT: &str = include_str!("hide.js");
 
+/// What the lists leave on well-known sites: the site (with any ending, for
+/// "amazon."), and a rule. Class names, not words, so any language will do.
+const LEFT: [(&str, &str); 2] = [
+    // A shelf of sponsored products among the results.
+    ("amazon.", ".s-widget-container:has(.s-widget-sponsored-label-text) { display: none !important }"),
+    // The top of the page keeps room for an ad that never comes.
+    ("cnn.com", ".header__wrapper-outer { min-height: 0 !important }"),
+];
+
+/// Morph's own rules for the page at `url`.
+fn left(url: &str) -> impl Iterator<Item = String> {
+    let site = crate::cookies::site_of(url).unwrap_or_default();
+    LEFT.iter().filter(move |(s, _)| if s.ends_with('.') { site.starts_with(s) } else { site == *s }).map(|(_, rule)| rule.to_string())
+}
+
 /// The reply a browser's page is waiting for. A newer page replaces it.
 enum Expect {
     /// The page's frames (a new browser's first page).
@@ -80,7 +95,7 @@ fn answered(browser: &Browser, expect: Expect, v: &Value) {
         Expect::Frames => begin(browser, &v["frameTree"]["frame"]),
         Expect::World(url) => {
             let (Some(context), Some(found)) = (v["executionContextId"].as_i64(), crate::adblock::cosmetic(&url)) else { return };
-            let css = json!(rules(found.hide_selectors));
+            let css = json!(rules(found.hide_selectors).into_iter().chain(left(&url)).collect::<Vec<_>>());
             evaluate(browser, context, format!("({SCRIPT})({css}, {})", !found.generichide), found.exceptions);
         }
         Expect::Names { context, keep } => {
@@ -132,6 +147,17 @@ wrap_dev_tools_message_observer! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_rules_go_only_where_they_belong() {
+        let count = |url| left(url).count();
+        for yes in ["https://www.amazon.com/s?k=shoes", "https://www.amazon.co.uk/", "https://edition.cnn.com/world"] {
+            assert_eq!(count(yes), 1, "{yes}");
+        }
+        for no in ["https://amazon.example.com/", "https://notcnn.com/", "https://cnn.com.example.org/", "https://example.com/?cnn.com", ""] {
+            assert_eq!(count(no), 0, "{no}");
+        }
+    }
 
     #[test]
     fn a_selector_cant_become_more_than_one_rule() {
