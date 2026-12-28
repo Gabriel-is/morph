@@ -22,4 +22,4 @@ With no window it exits by itself after 10 minutes without a client.
 - **iPhone:** `ios/build.sh sim` prepares the Xcode project (needs `xcodegen`).
 - **Install for a person:** `./scripts/install.sh` replaces `~/Applications/Morph.app`. Only when they ask.
 
-All switches: `crates/shell/src/config.rs`.
+Most switches are in `crates/shell/src/config.rs`; a few are read in `main.rs` and `app.rs` beside it.

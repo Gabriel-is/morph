@@ -1,6 +1,6 @@
 # Tests
 
-- **Unit tests** sit at the bottom of each Rust file.
+- **Unit tests** sit at the bottom of the Rust file they test, or in `tests.rs`. Many shell and bridge files have none; those are tested end to end.
 - **End-to-end tests** are `tests/e2e/NN-topic.test.js`. They start the bundled app, so after any change in `crates/`, JS included, run `cargo run -q -p morph-bundle` first (and `cargo build -q -p morph-bridge` if `crates/bridge` or `crates/lens` changed). An old bundle tests old code without saying so.
 - **Set up once:** `cd tests && npm ci`.
 - **One file:** `node --test tests/e2e/24-tracker-floor.test.js`

@@ -11,11 +11,11 @@ Shell files are in `crates/shell/src`, bridge files in `crates/bridge/src`, bund
 | Not outliving its controller, exits that hang, crashed runs | shell `main.rs`, `runtime.rs` | 10, 11 | `security.md` |
 | Chromium's sandbox | shell `main.rs`, `bin/morph_helper.rs` | 30-sandbox | `security.md` |
 | Morph contacting nobody by itself | shell `app.rs` | 32-calls-home | `tracking.md` |
-| Pages that misbehave | shell `app.rs` | 34-page-trouble | |
+| Crashed pages, dialogs, other page trouble | bridge `cdp.rs`, `browser.rs`, shell `app.rs`, `cdp_socket.rs` | 34-page-trouble | |
 | Nothing left behind on disk | shell `app.rs`, `tests/lib/harness.js` | 35-no-leftovers, 36-no-app-copies | `daily-driver.md` |
 | Profiles | shell `profile.rs` | 30-kept-profile | `daily-driver.md` |
 | Importing bookmarks and history | shell `import.rs` | 35-import | `daily-driver.md` |
-| Cookies, passwords and their Keychain key | shell `keychain.rs`, bundle `keychain.rs` | 31-keychain, 34-downloads-passwords | `security.md` |
+| Cookies, passwords and their Keychain key | shell `keychain.rs`, bundle `keychain.rs` | 31-keychain (with `MORPH_TEST_KEYCHAIN=1`, or part is skipped), 34-downloads-passwords | `security.md` |
 | Cookie lifetimes, asking after sign-in | shell `cookies.rs` | 19, 20, 22 | `tracking.md` |
 | Forgetting a site | bridge `browser.rs` (`forget_site`), `tools.rs` | 21 | `tracking.md` |
 | Tracking parts of links | shell `linkparams.rs` | 23 | `tracking.md` |
