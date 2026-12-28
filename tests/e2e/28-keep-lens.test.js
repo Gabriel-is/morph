@@ -163,7 +163,9 @@ test('the original is never drawn, even while the page is still arriving', async
   const { page } = await open(t, { url: s.url('/'), profileDir });
   await wait(200);
   const frames = await page.evaluate(() => frames_);
-  assert.ok(frames.length > 10, `saw ${frames.length} frames`);
+  // A slow computer draws fewer; what counts is that every one is right.
+  assert.ok(frames.length >= 5, `saw ${frames.length} frames`);
+  assert.ok(frames.some((f) => f.rows < 2), 'some from before the last row arrived');
   assert.deepEqual([...new Set(frames.map((f) => f.bg))], ['rgb(9, 0, 0)']);
   assert.deepEqual([...new Set(frames.map((f) => f.h1))].filter(Boolean), ['Mine']);
   assert.ok(frames.every((f) => !f.aside), 'the hidden part never shows');

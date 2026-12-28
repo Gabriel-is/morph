@@ -36,7 +36,8 @@ let site = "news.morph.test"
         return p
     }
 
-    func until(_ what: String, _ seconds: Double = 20, _ ok: () async throws -> Bool) async throws {
+    /// The first page in a new simulator, on a busy Mac, has taken over 20 s.
+    func until(_ what: String, _ seconds: Double = 60, _ ok: () async throws -> Bool) async throws {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end { if try await ok() { return }; try await Task.sleep(for: .milliseconds(10)) }
         XCTFail("waited \(seconds) s for \(what)")

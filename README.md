@@ -1,134 +1,93 @@
 # Morph
 
-An agent-native browser: a Rust shell embedding Chromium through
-[CEF](https://bitbucket.org/chromiumembedded/cef) (via [cef-rs](https://github.com/tauri-apps/cef-rs)).
-The agent sees everything (network via CDP, the DOM, history) and reshapes the UI live.
+A browser you and your AI agents share. It runs Chromium, blocks ads and trackers from the first
+launch, and lets you change how any site looks and keep it that way.
 
-License: AGPL-3.0-only.
+![A made-up page before and after Morph's knitted theme](docs/img/knitted.jpg)
+*A made-up page as it was, and knitted. The knitted look is an experiment, off unless you start Morph with `--themes`.*
 
-## Layout
+**Status: early.** It works on a Mac and changes every day. There are no downloads yet, so you build it
+yourself. Expect rough edges, and don't make it your only browser. **Right now (December 2026) its Chromium
+is missing Chrome's latest security fixes,** so don't use it for sites that matter to you
+([details](docs/design/security.md#behind-chromes-fixes)).
 
-| Path | What |
+## What it does
+
+- **Remix any site.** Hide, move, restyle or reword parts of a page, with an agent's help. A remix can't
+  run scripts, load anything from the network or read a password, and only your click keeps one for next time.
+- **Lets agents in, on your terms.** Agents drive real pages through an MCP server. Morph has no open
+  debugging port. A program that wants in needs a token, and a window you can see asks you first.
+- **Treats pages as untrusted.** Text a page sends to an agent is fenced off and marked, and text hidden
+  from you is left out.
+- **Blocks ads and known trackers,** with EasyList and EasyPrivacy. A site's cookies last a week at most,
+  unless you choose to keep that site. The tested [tracking matrix](docs/tracking-matrix.md) lists what's
+  covered and what isn't yet, such as fingerprinting.
+- **Works as a browser.** Tabs that come back, downloads, saved passwords locked with your Mac's Keychain,
+  and bookmarks and history brought over from Chrome.
+
+| Platform | State |
 |---|---|
-| `crates/shell` | `morph` (browser process) + `morph_helper` (Chromium sub-processes) |
-| `crates/shell/src/platform` | Per-OS setup (macOS `NSApplication`, others no-op) |
-| `crates/bridge` | `morph-mcp`: MCP server (stdio) that drives Morph over CDP |
-| `crates/bundle` | `cargo run -p morph-bundle` → `target/bundle/morph.app` |
-| `tests/` | Node + `playwright-core` end-to-end tests against local fixtures |
+| Mac | Works. Built on Apple silicon; Intel is untested |
+| iPhone | In progress, on Apple's WebKit: tabs, blocking, remixes. No agents ([design](docs/design/iphone.md)) |
+| Windows | Planned |
+| Linux | Later. Some of it compiles; nobody tests it |
 
-## Build and run
+## Build it
 
-Requires Rust, CMake, Ninja (`brew install ninja`), Node 22+.
-
-```sh
-cargo run -p morph-bundle                      # builds and bundles (first run downloads CEF to ./.cef)
-target/bundle/morph.app/Contents/MacOS/morph --url=https://example.com
-```
-
-Switches: `--url`, `--headed` (native window; default is off-screen), `--cdp-loopback` (see below),
-`--profile-dir` (see below), `--adblock-lists=<dir>` (Morph blocks
-ads and trackers with no flags; this uses the `*.txt` Adblock Plus lists in the folder instead of the
-bundled EasyList + EasyPrivacy), `--themes` (Morph's own remixes, such as a page as if knitted; not
-finished, see `docs/design/themes.md`). Run `./scripts/fetch-filters.sh` before bundling to include those lists. See `docs/design/` for design notes.
-
-**Install it as an app:** `./scripts/install.sh` builds, signs and puts `Morph.app` in `~/Applications`.
-Opened as an app (Finder, Dock, a link), Morph shows a window; run from a terminal it stays off-screen
-unless you pass `--headed`. To make it your default browser, pick it in System Settings → Desktop & Dock →
-Default web browser. Morph never changes that itself.
-
-**Profiles.** A window you open keeps its profile in `~/Library/Application Support/Morph/Profile`, so
-cookies on kept sites, history and bookmarks survive a restart. Opening Morph again adds a tab to the
-window that's running. Off-screen runs, and windows a program starts (`morph-mcp --launch`), get a
-temporary profile that's removed on exit; `--temp-profile` gives you one too. `--profile-dir=<dir>` picks
-any folder, but only a window you open can use your own profile, and Morph refuses a folder that other
-users can open.
-
-Your tabs come back when you open Morph again, after a crash too (`--no-restore` starts without them, and leaves them for next time).
-Private windows are never saved.
-
-**Bringing bookmarks and history over.** Quit your old browser (Chrome or another Chromium one) and Morph,
-then start Morph once with its profile folder, which it shows as "Profile Path" on `chrome://version`:
+You need a Mac with Xcode's command line tools, [Rust](https://rustup.rs), CMake, Ninja and Node 22 or
+newer, and 5 GB of free disk space. The first build downloads Chromium (through
+[CEF](https://bitbucket.org/chromiumembedded/cef) and [cef-rs](https://github.com/tauri-apps/cef-rs)).
 
 ```sh
-~/Applications/Morph.app/Contents/MacOS/morph --headed \
-  --import-from="$HOME/Library/Application Support/Google/Chrome/Default"
+brew install cmake ninja node
+git clone https://github.com/Gabriel-is/morph.git
+cd morph
+./scripts/fetch-filters.sh      # the ad and tracker lists
+cargo run -p morph-bundle       # makes target/bundle/morph.app
 ```
 
-Morph reads only the bookmarks and history there and changes nothing in that folder. Importing again adds
-only what's new.
+Try it without leaving anything behind:
 
-**Bringing passwords over.** Export them from your old browser as a CSV, open `chrome://password-manager/settings`
-in Morph and choose "Select file". The CSV holds your passwords in plain text: tick the box that deletes
-it when the import finishes.
+```sh
+target/bundle/morph.app/Contents/MacOS/morph --headed --temp-profile --url=https://example.com
+```
 
-A kept profile's cookies and saved passwords are encrypted with a key in your login Keychain
-("MorphApp Safe Storage"), so macOS may ask you to allow Morph; choose "Always Allow". A build that isn't
-signed with a certificate asks again after every rebuild. `--insecure-mock-keychain` uses a public key instead, for tests.
-History and site storage are never encrypted by Chromium, whatever the key.
+Or put it in `~/Applications`:
 
-Every page runs in Chromium's sandbox, so a hostile one can't read your files. `--no-sandbox` turns that
-off for debugging and prints a warning; never browse with it.
+```sh
+./scripts/install.sh
+```
 
-Off-screen is the default so it runs headless in CI and on the Mini without a Dock icon.
+[Using Morph](docs/using.md) covers profiles, bringing your things over, and every switch.
 
-## Agent bridge (MCP)
+## Let an agent use it
 
 ```sh
 cargo build -p morph-bridge
-target/debug/morph-mcp                       # connect to the only running Morph (found via its discovery file)
-target/debug/morph-mcp --instance <pid>      # pick one when several are running
-target/debug/morph-mcp --launch -- --url=https://example.com   # start a private Morph that exits with the bridge
+claude mcp add morph -- "$PWD/target/debug/morph-mcp" --launch
 ```
 
-Register it with an MCP client as a stdio server, e.g.
-`claude mcp add morph -- /path/to/morph/target/debug/morph-mcp --launch`.
+`--launch` gives the agent a Morph of its own, with a temporary profile. Without it, the agent connects
+to the Morph you have open, and Morph asks you first. Any MCP client works; this example is for Claude
+Code. The tools are listed in [Using Morph](docs/using.md#agent-bridge-mcp).
 
-Morph talks CDP over a private unix socket (owner-only, per-launch token in
-`~/Library/Application Support/Morph/run/<pid>.json`); the bridge verifies the
-socket is really served by that Morph. See docs/design/security.md.
+## Find your way around
 
-There is no Chromium debugging port (`--cdp-port` was removed: it had no
-authentication). For Playwright and other CDP tools, start Morph with
-`--cdp-loopback`: the discovery file then has a `"loopback"` URL on 127.0.0.1,
-which needs the token as a header:
+| Path | What |
+|---|---|
+| `crates/shell` | the browser |
+| `crates/bridge` | `morph-mcp`, the server agents talk to |
+| `crates/lens` | remixes and themes |
+| `crates/bundle` | makes `morph.app` |
+| `crates/phone`, `ios/` | the iPhone app |
+| `tests/` | end-to-end tests, against pages served locally |
+| `docs/design/` | why things are the way they are |
 
-```js
-const { loopback, token } = JSON.parse(readFileSync(discoveryFile, 'utf8'));
-const browser = await chromium.connectOverCDP(loopback, { headers: { Authorization: `Bearer ${token}` } });
-```
+[CONTRIBUTING.md](CONTRIBUTING.md) has how to test and send a change. For anything about security, read
+[SECURITY.md](SECURITY.md) first.
 
-Several clients can be connected at once (the bridge, Playwright, scripts);
-Morph keeps their message ids and page sessions apart.
+## License
 
-A visible (`--headed`) Morph asks first: "<program> wants to control Morph.
-Allow?" "Allow" is remembered in `~/Library/Application Support/Morph/allowed-clients.json`;
-"Don't Allow" (or no answer within 60 s) lasts until Morph quits. Off-screen
-instances and the program that launched Morph (`morph-mcp --launch`) are never
-asked. `--approve-clients=ask` turns the prompt on for off-screen runs too.
-
-Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(ref, option)`, `snapshot`, and `apply_lens` / `remove_lens`, which restyle and rearrange the page you're looking at and put it back (`docs/design/lenses.md`), `keep_lens`, which asks you in Morph's window whether to show the site that way on every visit, `list_lenses` / `forget_lens` for the ones you keep, and `screenshot`, with secrets left out. Actions return a one-line digest plus only what changed since your last snapshot (`observe: diff|full|none`), and `snapshot {diff: true}` polls for async changes.
-
-## Test
-
-```sh
-./scripts/test.sh
-```
-
-Tests never show a window or take the focus: windows they open are invisible and let clicks through.
-`MORPH_TEST_SHOW=1` shows them, to watch one.
-
-Before a merge, a Mac of ours runs the same tests on the pushed commit and reports to GitHub:
-
-```sh
-./scripts/ci-mini.sh
-```
-
-The pull request's `e2e` check waits for that result, for up to 80 minutes. The script takes only
-commits on this repo's own branches (never a fork's), builds in a temporary folder and deletes it.
-A pull request brings its own copy of `ci.yml`, so look closely at any that changes `.github/`.
-After a merge, GitHub's own Mac runs everything again on a clean machine; nothing waits for it.
-
-## Disk
-
-CEF lives in `./.cef` (~500 MB) and the build in `./target` (~2 GB). Both are gitignored and
-rebuildable. Delete them to reclaim space.
+[AGPL-3.0-only](LICENSE). If you share Morph, or run a changed one as a service for others, offer them its source.
+The filter lists are downloaded when you build, not kept here; they're EasyList's, under GPLv3 or
+CC BY-SA 3.0.

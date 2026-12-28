@@ -1,6 +1,8 @@
 # Design: Morph security model
 
-Status: **draft for Gabe's approval** (Design stage, process/PROCESS.md). Source: the red-team review of 2026-12-13; PR #7 fixed six small issues, and this doc covers the seven that need decisions. Grounded in branch `security-hardening` (commit 3b93ca5).
+> **Read this as history.** It was written on 2026-12-13, before the fixes. "Today" below means then: the open debugging port is gone, and pages run in Chromium's sandbox. What's built is in "Status notes"; what Morph promises now is in [SECURITY.md](../../SECURITY.md).
+
+Status: decided 2026-12-13 and mostly built. Source: a red-team review of 2026-12-13; PR 7 fixed six small issues, and this doc covers the seven that needed decisions.
 
 ## Problem, scope, success
 Morph is a CEF 158 shell (`crates/shell`) plus `morph-mcp` (`crates/bridge`), which drives it over one browser-level CDP websocket with flattened page sessions. Today, **anyone who can reach 127.0.0.1:9222 owns the browser.** That covers cookies, every tab and real input. Renderers run unsandboxed, agent JS runs in the page's own world, and page text reaches the model with no trust marking.

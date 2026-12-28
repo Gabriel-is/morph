@@ -1,0 +1,23 @@
+name: Build and test Morph
+description: Builds Morph and runs every test, on a clean GitHub Mac
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .cef
+          ~/.cargo/registry
+          target
+        key: cef-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+    - run: brew install ninja xcodegen
+      shell: bash
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+    - run: cd tests && npm ci
+      shell: bash
+    - run: ./scripts/test.sh
+      shell: bash
+      env:
+        MORPH_TEST_IOS: 1
