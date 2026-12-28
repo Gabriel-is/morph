@@ -272,6 +272,14 @@ impl Kept {
         std::fs::rename(&file, file.with_extension("json.forgotten")).is_ok()
     }
 
+    pub fn read(file: &Path) -> Result<Kept> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
+        if v["version"] != 1 {
+            bail!("made by another version of Morph");
+        }
+        Kept::new(v["site"].as_str().unwrap_or_default(), &v["calls"])
+    }
+
     /// Every kept lens that passes the checks, and what's wrong with the rest.
     pub fn load_all(profile: &Path) -> (Vec<Kept>, Vec<String>) {
         let (mut kept, mut wrong) = (Vec::new(), Vec::new());
@@ -280,14 +288,7 @@ impl Kept {
             if path.extension().is_none_or(|e| e != "json") {
                 continue;
             }
-            let read = || -> Result<Kept> {
-                let v: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-                if v["version"] != 1 {
-                    bail!("made by another version of Morph");
-                }
-                Kept::new(v["site"].as_str().unwrap_or_default(), &v["calls"])
-            };
-            match read() {
+            match Self::read(&path) {
                 Ok(k) => kept.push(k),
                 Err(e) => wrong.push(format!("{}: {e:#}", path.display())),
             }
