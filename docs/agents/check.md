@@ -21,4 +21,4 @@ cargo run -q -p morph-bundle
 cargo build -q -p morph-bridge   # only if the bridge changed
 ```
 
-Before a pull request, once: `./scripts/test.sh`.
+Before a pull request, once: `./scripts/test.sh`. It tests the iPhone app too when something that app uses differs from `origin/main`, or when there's no `origin/main` to compare with. That needs Xcode, an iPhone 17 simulator and `xcodegen`.
