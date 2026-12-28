@@ -17,7 +17,7 @@ target/bundle/morph.app/Contents/MacOS/morph --temp-profile --headed --url=https
 With no window it exits by itself after 10 minutes without a client.
 
 - **From an agent:** `target/debug/morph-mcp --launch -- --url=https://example.com` starts a private Morph that ends with the bridge.
-- **From Playwright:** add `--cdp-loopback`; see "Agent bridge" in `README.md`.
+- **From Playwright:** add `--cdp-loopback`; see "Agent bridge" in `docs/using.md`.
 - **iPhone:** `ios/build.sh sim` prepares the Xcode project (needs `xcodegen`).
 - **Install for a person:** `./scripts/install.sh` replaces `~/Applications/Morph.app`. Only when they ask.
 

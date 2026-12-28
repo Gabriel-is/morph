@@ -28,4 +28,5 @@ Shell files are in `crates/shell/src`, bridge files in `crates/bridge/src`, bund
 | What macOS is told, permission reasons | bundle `app.rs` | 32 | `daily-driver.md` |
 | Hidden windows in tests | shell `platform/mac.rs`, `tests/lib/harness.js` | 46 | |
 | iPhone app | `ios/App`, `crates/phone`, bundle `ios.rs` | `ios/Tests` | `iphone.md` |
-| Sync (design only) | | | `sync.md` |
+| Risky parts of Chromium switched off | shell `app.rs` (`RISKY_FEATURES`) | 47 | `security.md` |
+| Sync: merging changes made apart (nothing uses it yet) | `crates/sync` | in the crate | `sync.md` |

@@ -8,6 +8,7 @@ After each small change, run the fastest check for that part, then the narrowest
 | Bridge | `cargo check -q -p morph-bridge` | `cargo test -q -p morph-bridge <name>` |
 | Bundler | `cargo check -q -p morph-bundle` | `cargo test -q -p morph-bundle <name>` |
 | Remixes | `cargo check -q -p morph-lens` | `cargo test -q -p morph-lens <name>` |
+| Sync | `cargo check -q -p morph-sync` | `cargo test -q -p morph-sync <name>` |
 | iPhone, Rust part | `cargo check -q -p morph-phone` | `cargo test -q -p morph-phone <name>` |
 | iPhone, Swift part | `ios/build.sh sim` | `ios/test.sh` |
 | JS in `tests/` or `crates/` | `node --check <file>` | `node --test tests/e2e/<file>` |

@@ -7,7 +7,11 @@
 - Delete your own `target` when you're done.
 
 ## Chromium (CEF)
-- The version is pinned (`cef` in the root `Cargo.toml`). An update can move its built-in pages and texts; the bundler then stops and says which.
+- **Updating it is urgent when one is out:** Morph gets Chrome's security fixes only this way. `node scripts/cef-check.mjs` says whether a newer stable CEF exists, and whether `cef-rs` has it. To update:
+  1. Change `cef` in the root `Cargo.toml` and build. That downloads the new CEF.
+  2. Built-in pages and texts may have moved. The bundler stops and says which.
+  3. Go over "Behind Chrome's fixes" in `docs/design/security.md`, and switch back on what's fixed.
+  4. Run everything: `./scripts/test.sh`.
 - CEF calls some handlers back before the call you made returns, for example cancelling a request. Never hold a lock or a borrow across a call into CEF.
 - Most browser calls belong on CEF's UI thread; requests arrive on the IO thread.
 - macOS limits a unix socket's path to about 100 bytes. A long `TMPDIR` breaks the start.
