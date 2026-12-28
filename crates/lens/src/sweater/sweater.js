@@ -56,7 +56,7 @@
   };
   const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-  const mix = (top, under, a) => top.map((v, i) => Math.round(v * a + under[i] * (1 - a)));
+  const mix = (top, under, a) => top.slice(0, 3).map((v, i) => Math.round(v * a + under[i] * (1 - a)));
   const css = (c) => `rgb(${c.slice(0, 3).join(' ')})`;
   const WARM = 80 * Math.PI / 180, NIGHT = 275 * Math.PI / 180;
 
@@ -74,21 +74,30 @@
   const shaded = (c, tile, lighter) => (lighter ? mix([255, 250, 240], c, TILE[tile][1]) : mix([38, 22, 14], c, TILE[tile][0]));
   const CREAM = [255, 252, 245], BARK = [30, 18, 12];
   // Wool that text of that kind (lighter or darker than it) can be read on.
+  // Light text on a coarse knit gets some to spare, for what's faded there.
   const carry = (c, tile, lighter) => {
     let [L, C, h] = toLch(c), out = c;
-    for (let i = 0; i < 40 && ratio(lighter ? CREAM : BARK, shaded(out, tile, lighter)) < 4.75; i++) { L += lighter ? -0.015 : 0.015; C *= 0.997; out = toRgb([L, C, h]); }
+    const least = lighter && (tile === 'chunky' || tile === 'rib') ? 6 : 4.75;
+    for (let i = 0; i < 40 && ratio(lighter ? CREAM : BARK, shaded(out, tile, lighter)) < least; i++) { L += lighter ? -0.015 : 0.015; C *= 0.997; out = toRgb([L, C, h]); }
     return out;
   };
   // Thread for text: the same hue, readable on that wool. It stays lighter
-  // or darker than what's behind it, as it was.
-  const ink = (c, on, tile = 'none', lighter = lum(c) > lum(on), least = 4.6) => {
+  // or darker than what's behind it, as it was. `faded` is how see-through the
+  // site makes the text, [on its surface, together with its surface, over what].
+  const reading = (on, tile, lighter, faded) => {
     const bg = shaded(on, tile, lighter);
+    if (!faded) return (v) => ratio(v, bg);
+    const [a, b, under] = faded;
+    return (v) => ratio(mix(mix(v, bg, a), under, b), mix(bg, under, b));
+  };
+  const ink = (c, on, tile = 'none', lighter = lum(c) > lum(on), least = 4.6, faded = null) => {
+    const reads = reading(on, tile, lighter, faded);
     let [L, C, h] = toLch(c);
     if (C < 0.03) [C, h] = lighter ? [0.025, WARM] : [0.03, 0.9]; else C = Math.min(C, 0.14);
     L = lighter ? Math.min(0.95, L) : Math.max(0.27, L);
     let out = toRgb([L, C, h]);
-    for (let i = 0; i < 45 && ratio(out, bg) < least; i++) { L += lighter ? 0.02 : -0.02; if (L < 0 || L > 1) break; out = toRgb([L, C, h]); }
-    if (ratio(out, bg) >= least) return out;
+    for (let i = 0; i < 45 && reads(out) < least; i++) { L += lighter ? 0.02 : -0.02; if (L < 0 || L > 1) break; out = toRgb([L, C, h]); }
+    if (reads(out) >= least) return out;
     return ratio(CREAM, shaded(on, tile, true)) > ratio(BARK, shaded(on, tile, false)) ? CREAM : BARK;
   };
 
@@ -114,6 +123,9 @@
     ${Y('patch')} { outline: 2px dashed var(--mthread, #9b2f36) !important; outline-offset: -5px !important }
     ${Y('bt')} { border-top-style: dashed !important } ${Y('br')} { border-right-style: dashed !important }
     ${Y('bb')} { border-bottom-style: dashed !important } ${Y('bl')} { border-left-style: dashed !important }
+    ${Y('cream')} { color: ${css(CREAM)} !important; -webkit-text-fill-color: currentcolor !important }
+    ${Y('bark')} { color: ${css(BARK)} !important; -webkit-text-fill-color: currentcolor !important }
+    ${Y('solid')} { opacity: 1 !important }
     ${Y('pic')} { outline: 2px dashed rgb(255 250 240 / .85) !important; outline-offset: -6px !important; box-shadow: 0 2px 7px rgb(38 22 14 / .45) !important }
     ${['', '::before', '::after'].map((p) => Y('still') + p).join(', ')} { transition-duration: 0s !important; transition-delay: 0s !important }
     a { text-decoration-style: dashed !important; text-decoration-thickness: 1.5px }
@@ -129,12 +141,15 @@
   const layer = dyed.cssRules[0];
   const tokens = new Map();
   // A page that never runs out of new colours can't grow the sheet forever:
-  // past this, what's new keeps the site's own look.
-  const FULL = 4000;
+  // past this, an element that needs a new one keeps the site's own look. Every
+  // rule slows every element down; busy real pages need 40 to 330.
+  const FULL = 1000;
+  let refused = false;
   const token = (kind, value, body, part = '') => {
     const key = kind + value;
     let t = tokens.get(key);
     if (!t) {
+      if (tokens.size >= FULL) { refused = true; return null; }
       t = `${kind}${tokens.size}`;
       tokens.set(key, t);
       layer.insertRule(`${Y(t)}${part} { ${body} }`, layer.cssRules.length);
@@ -149,7 +164,9 @@
   // What's inside an area being edited may be saved by the site as it stands,
   // marks and all, so it gets none. The area itself is dressed like a field.
   const editing = (el) => el.isContentEditable === true && el.parentElement?.isContentEditable === true;
-  const surfaces = new WeakMap(); // element -> { was, now }: the colour behind its content
+  // element -> the colour behind its content: { was, now, tile }, `picture` if
+  // that's really a photo, and `dim`, `under` if it's see-through itself.
+  const surfaces = new WeakMap();
   const flatParent = (n) => n.assignedSlot ?? n.parentElement ?? (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
   const canvasColor = () => (matchMedia('(prefers-color-scheme: dark)').matches && /dark/.test(getComputedStyle(document.documentElement).colorScheme) ? [18, 18, 18] : [255, 255, 255]);
   const surface = (el) => {
@@ -157,6 +174,61 @@
     const c = canvasColor();
     return { was: c, now: wool(c), tile: 'chunky' };
   };
+  // How see-through an element is, with all it's in. Something all but
+  // invisible is on its way in or out, so it's read as if it were there.
+  const dims = new WeakMap();
+  const dim = (el, own) => {
+    let d = own ?? dims.get(el);
+    if (own === undefined && d !== undefined) return d;
+    d = +(own ?? getComputedStyle(el).opacity);
+    const up = flatParent(el);
+    d = (d < 0.3 ? 1 : d) * (up ? dim(up) : 1);
+    dims.set(el, d);
+    return d;
+  };
+  // A caption is often laid over a photo or a coloured box that it isn't
+  // inside. Finds that among what's next to it, and what's first in there.
+  const MEDIA = 'img, video, canvas';
+  let beside = new Map(); // parent -> what could be under one of its children
+  const waited = new WeakSet();
+  const stacked = (el) => { const s = getComputedStyle(el); return [s.position !== 'static', parseInt(s.zIndex) || 0]; };
+  const backdrop = (el, rect) => {
+    const parent = el.parentNode;
+    if (!parent || parent.childElementCount < 2 || parent.childElementCount > 30) return null;
+    let list = beside.get(parent);
+    if (!list) {
+      beside.set(parent, list = []);
+      [...parent.children].forEach((child, at) => {
+        for (let n = child, i = 0; n && i < 5; n = n.localName === 'picture' ? n.querySelector('img') : n.firstElementChild, i++) {
+          if (n.matches(MEDIA) || !n.matches(SKIP)) list.push({ n, child, at });
+        }
+      });
+    }
+    let r, found = null, mine, index;
+    const mineAt = () => (index ??= [...parent.children].indexOf(el));
+    for (const k of list) {
+      if (k.child === el) continue;
+      const media = k.n.matches(MEDIA), s = media ? null : surfaces.get(k.n);
+      if (!media && !s && (k.at < mineAt() || waited.has(el))) continue;
+      const b = (k.box ??= k.n.getBoundingClientRect());
+      if (b.width < 24 || b.height < 14) continue;
+      r ??= rect();
+      const w = Math.min(r.right, b.right) - Math.max(r.left, b.left), h = Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top);
+      if (w <= 0 || h <= 0 || w * h < 0.6 * r.width * r.height) continue;
+      if (!k.n.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      const [placed, z] = (mine ??= stacked(el)), [theirs, y] = (k.z ??= stacked(k.child));
+      const before = k.at < mineAt();
+      if (y < z || (y === z && (placed === theirs ? before : placed))) {
+        // One that comes later in the page hasn't been read yet: look again then.
+        if (!media && !s) { if (rgba(getComputedStyle(k.n).backgroundColor)[3] >= 0.5) { waited.add(el); stale.add(el); queue(); } continue; }
+        found = media ? { ...surface(el), picture: true } : s;
+      }
+    }
+    return found;
+  };
+  // Is a background picture the photo behind the words, or just an icon?
+  const photo = (s, r, solid) => /cover|contain|100%/.test(s.backgroundSize)
+    || (/no-repeat/.test(s.backgroundRepeat) ? !solid && r.width > 300 && r.height > 140 : r.width > 120 && r.height > 120);
   const EDGE = 'header, footer, nav, [role="banner" i], [role="contentinfo" i], [role="navigation" i]';
   // The colour the site uses most for its links; denim if it has none.
   let hue = null;
@@ -197,7 +269,8 @@
     if (fade) body += `background-image: ${fade} !important;`;
     return body && token(which === '::before' ? 'pb' : 'pa', body, body, which);
   };
-  const ownText = (el) => { let t = ''; for (let n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) t += n.data; return t.trim(); };
+  const ownText = (el) => [el, el.shadowRoot].some((r) => { for (let n = r?.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && n.data.trim()) return true; return false; });
+  const worded = new WeakSet(); // elements that had text when they were read, or that get no colour for it
 
   // Text takes on the colour of what it's in, so inside something already dyed
   // it reads as dyed: that stands for the site's own colour there.
@@ -211,9 +284,12 @@
 
   // Reads only; returns the marks.
   const look = (el) => {
-    if (el.matches(SKIP) || secret(el) || tokens.size > FULL) return null;
+    worded.add(el);
+    if (el.matches(SKIP) || secret(el)) return null;
     const s = getComputedStyle(el);
     if (s.display === 'none') return null;
+    refused = false;
+    const shown = dim(el, s.opacity);
     const marks = [], root = el === document.documentElement, body = el === document.body;
     const outer = surface(flatParent(el));
     let bg = rgba(s.backgroundColor), here = outer;
@@ -226,7 +302,9 @@
     const media = el.matches('img, video, picture, canvas, svg');
     let box;
     const rect = () => (box ??= el.getBoundingClientRect());
-    if (bg[3] >= 0.5 && !textClip && !media) {
+    const behind = picture && !media && rect().width > 80 && photo(s, rect(), bg[3] >= 0.5);
+    if (behind) surfaces.set(el, here = { ...outer, picture: true });
+    else if (bg[3] >= 0.5 && !textClip && !media) {
       const was = mix(bg.slice(0, 3), outer.was, bg[3]), edge = el.matches(EDGE) && rect().width > innerWidth * 0.6 && rect().height < 700;
       let to = wool(was);
       // A white header or footer is a collar or a hem in the site's own hue.
@@ -240,7 +318,7 @@
       // menu whose links are light often leaves its own text black.
       const text = siteColor(el, s.color);
       to = carry(to, tile, ratio(text, was) < 2 ? lum(was) < 0.18 : lum(text) > lum(was));
-      here = { was, now: to, tile };
+      here = { was, now: to, tile, dim: shown, under: outer.now };
       surfaces.set(el, here);
       marks.push(token('s', to.join(), `background-color: ${css(to)} !important; --mw: ${css(to)}`));
       if (tile !== 'none') marks.push(tile);
@@ -253,9 +331,14 @@
           if (s.borderLeftStyle === 'none' && s.borderTopStyle === 'none') marks.push('patch', token('t', to.join(), `--mthread: ${css(ink([155, 47, 54], to, tile, lum(to) < 0.18, 2.6))}`));
         }
       }
-    } else if (picture && !media) {
-      surfaces.set(el, here = { ...outer, picture: rect().width > 80 });
-    } else surfaces.delete(el);
+    } else {
+      surfaces.delete(el);
+      const on = media ? null : backdrop(el, rect);
+      if (on) here = on;
+      // A light tint stays as it is: the wool shows through.
+      if (bg[3] > 0.03 && !textClip && !media && !here.picture) here = { ...here, was: mix(bg, here.was, bg[3]), now: mix(bg, here.now, bg[3]) };
+      if (here !== outer) surfaces.set(el, here);
+    }
 
     const lined = !media && el.localName !== 'hr' && ['Top', 'Right', 'Bottom', 'Left'].some((side) => s[`border${side}Style`] === 'solid' && parseFloat(s[`border${side}Width`]) >= 1);
     if (lined && Math.max(rect().width, rect().height) >= 30) for (const [side, t] of [['Top', 'bt'], ['Right', 'br'], ['Bottom', 'bb'], ['Left', 'bl']]) {
@@ -273,19 +356,62 @@
 
     if (!media && !field) for (const which of ['::before', '::after']) { const t = around(el, which); if (t) marks.push(t); }
 
-    const text = field || el.matches('input') ? 'x' : ownText(el);
-    if (text && !here.picture && !textClip) {
+    const loose = Math.min(1, shown / (here.dim ?? 1)), faded = shown < 0.99 ? [loose, shown / loose, here.under ?? here.now] : null;
+    // Words made of a gradient: the same one, each colour readable here, but
+    // for what couldn't be seen. Over a photo it's left as it is.
+    if (textClip && gradient && !here.picture) {
+      const fade = refade(image, (c) => { const v = rgba(c), was = mix(v, here.was, v[3]); return css(ratio(was, here.was) < 1.15 ? here.now : ink(was, here.now, here.tile, lum(was) > lum(here.was), 4.6, faded)); });
+      if (fade) marks.push(token('g', fade, `background-image: ${fade} !important`));
+    }
+    const text = field || el.matches('input') || ownText(el);
+    if (!text) worded.delete(el);
+    if (text && here.picture && !textClip) {
+      // On a photo the site's own colour is the one that was chosen for it.
+      const c = siteColor(el, s.color), as = (v) => `rgb(${v.slice(0, 3).join(' ')} / ${+v[3].toFixed(3)})`;
+      const fill = s.webkitTextFillColor === s.color ? 'currentcolor' : as(rgba(s.webkitTextFillColor));
+      inking.push([el, { to: c.join(), was: c }]);
+      marks.push(token('i', c.join() + fill, `color: ${as(c)} !important; -webkit-text-fill-color: ${fill} !important`));
+    } else if (text && !textClip) {
+      if (field && el.placeholder) {
+        const p = getComputedStyle(el, '::placeholder'), v = rgba(p.color), a = v[3] * +p.opacity, was = mix(v, here.was, a);
+        if (a > 0.3 && ratio(was, here.was) >= 1.15) {
+          const to = ink(was, here.now, here.tile, lum(was) > lum(here.was), 4.6, faded);
+          marks.push(token('h', to.join(), `color: ${css(to)} !important; -webkit-text-fill-color: currentcolor !important; opacity: 1 !important`, '::placeholder'));
+        }
+      }
       const c = siteColor(el, s.color);
       if (c[3] > 0.3) {
         const was = mix(c.slice(0, 3), here.was, c[3]);
         // Text that couldn't be seen must stay that way: it's a common way
         // to plant instructions.
-        const to = ratio(was, here.was) < 1.15 ? here.now : ink(was, here.now, here.tile, lum(was) > lum(here.was));
+        const hidden = ratio(was, here.was) < 1.15, lighter = lum(was) > lum(here.was), own = +s.opacity;
+        let to = hidden ? here.now : ink(was, here.now, here.tile, lighter, 4.6, faded);
+        // Words the site fades that no colour can save: the fade goes into the
+        // colour instead. Not where the fade moves, or fades more than words.
+        if (!hidden && loose < 0.99 && own >= 0.3 && own < 0.99 && !el.childElementCount && reading(here.now, here.tile, lighter, faded)(to) < 4.5 && !el.getAnimations().length) {
+          const rest = [Math.min(1, loose / own), faded[1], faded[2]];
+          to = ink(mix(was, here.was, own), here.now, here.tile, lighter, 4.6, rest);
+          marks.push('solid');
+        }
         // currentcolor: a colour here would reach into password fields, which
         // take on the fill of what they're in.
+        const full = refused;
+        let mark = token('i', to.join(), `color: ${css(to)} !important; -webkit-text-fill-color: currentcolor !important`);
+        // No room for this colour: one of two that are always there.
+        if (!mark && !full && !hidden) {
+          refused = false;
+          const pale = ratio(CREAM, shaded(here.now, here.tile, true)) > ratio(BARK, shaded(here.now, here.tile, false));
+          [mark, to] = pale ? ['cream', CREAM] : ['bark', BARK];
+        }
         inking.push([el, { to: [...to, 1].join(), was: c }]);
-        marks.push(token('i', to.join(), `color: ${css(to)} !important; -webkit-text-fill-color: currentcolor !important`));
+        marks.push(mark);
       }
+    }
+    if (refused) {
+      // Half dressed could be unreadable. What's in it is judged by what it is.
+      if (inking.at(-1)?.[0] === el) inking.pop();
+      if (here.now !== outer.now) surfaces.set(el, { ...here, now: here.was, tile: 'none' });
+      return null;
     }
     return marks.length ? marks.join(' ') : null;
   };
@@ -346,6 +472,7 @@
     // The marks change what's read, so they go first.
     for (const el of els) { inked.delete(el); if (few) el.setAttribute(MARK, 'still'); else if (el.hasAttribute(MARK)) el.removeAttribute(MARK); }
     inking = [];
+    beside = new Map();
     const out = els.map((el) => (el.isConnected ? look(el) : null));
     if (few) { els.forEach((el, i) => el.setAttribute(MARK, `${out[i] ?? ''} still`)); draw(); }
     els.forEach((el, i) => put(el, out[i]));
@@ -407,14 +534,27 @@
     if (rest > 8) setTimeout(() => requestAnimationFrame(go), rest); else requestAnimationFrame(go);
     setTimeout(go, rest + 250); // for windows that aren't drawn
   };
-  const OBSERVE = { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-theme', 'aria-expanded', 'aria-selected', 'contenteditable', 'type', 'autocomplete', 'name', 'id'] };
+  const OBSERVE = { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-theme', 'aria-expanded', 'aria-selected', 'contenteditable', 'type', 'autocomplete', 'placeholder', 'name', 'id'] };
+  // Words that come to something that had none when it was read.
+  const wrote = (text) => {
+    const root = text.parentNode, el = root instanceof ShadowRoot ? root.host : root;
+    if (el?.nodeType === 1 && !worded.has(el) && text.data.trim() && !editing(el)) alone.add(el);
+  };
   const watch = new MutationObserver((records) => {
-    for (const r of records) { if (r.type === 'attributes') stale.add(r.target); else { for (const n of r.addedNodes) if (n.nodeType === 1) stale.add(n); for (const n of r.removedNodes) if (n.nodeType === 1) { gone.add(n); if (n.matches('link, style')) all = true; } } }
-    if (stale.size || gone.size || all || !document.adoptedStyleSheets.includes(dyed)) queue();
+    for (const r of records) { if (r.type === 'attributes') stale.add(r.target); else if (r.type === 'characterData') wrote(r.target); else { for (const n of r.addedNodes) if (n.nodeType === 1) stale.add(n); else if (n.nodeType === 3) wrote(n); for (const n of r.removedNodes) if (n.nodeType === 1) { gone.add(n); if (n.matches('link, style')) all = true; } } }
+    if (stale.size || alone.size || gone.size || all || !document.adoptedStyleSheets.includes(dyed)) queue();
   });
   // Styles that arrive or change later mean every colour has to be read again.
   const restyled = () => { all = true; queue(); };
-  const loaded = (e) => { if (e.target.nodeType === 1 && e.target.matches('link, style')) restyled(); };
+  const loaded = (e) => {
+    if (e.target.nodeType !== 1) return;
+    if (e.target.matches('link, style')) restyled();
+    // A photo may have had no size until now: read again what lies over it.
+    if (e.target.matches('img')) for (let n = e.target, i = 0; n?.parentNode && i < 5; n = n.parentElement, i++) {
+      const near = n.parentNode.children;
+      if (near.length > 1 && near.length <= 30) for (const o of near) if (o !== n && !o.matches(SKIP) && (stacked(o)[0] || stacked(n)[0])) again([o], 400);
+    }
+  };
   const dark = matchMedia('(prefers-color-scheme: dark)');
   const settle = (e) => { if (/color|background/.test(e.propertyName) && e.target.nodeType === 1) { stale.add(e.target); queue(); } };
 
