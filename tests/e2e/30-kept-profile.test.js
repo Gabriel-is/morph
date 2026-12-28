@@ -143,5 +143,12 @@ test('several pages opened at once each get a tab', async (t) => {
   const runs = await Promise.all(urls.map((u) => run([...HEADED, `--url=${u}`], { MORPH_CONFIG_DIR: config })));
   for (const r of runs) assert.equal(r.code, 0, r.log);
   for (const u of urls) await tabAt(cdp, u);
-  assert.deepEqual((await tabAt(cdp, urls[0])).sort(), [...urls].sort(), 'no page lost, no empty tab left');
+  // A tab's address can be empty for a moment while its page arrives.
+  let now;
+  for (let i = 0; i < 50; i++) {
+    now = (await tabAt(cdp, urls[0])).sort();
+    if (now.length === urls.length && !now.includes('')) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.deepEqual(now, [...urls].sort(), 'no page lost, no empty tab left');
 });

@@ -22,6 +22,7 @@ mod import;
 mod keychain;
 mod lenses;
 mod linkparams;
+mod lists;
 mod cookies;
 mod loopback;
 mod marks;
@@ -178,7 +179,7 @@ fn main() {
     }
     if !off && !own_lists {
         match adblock::init_bundled() {
-            Ok((versions, ms)) => log!("morph: adblock: bundled lists ({versions}), loaded in {ms} ms"),
+            Ok((versions, ms)) => log!("morph: adblock: {versions}, loaded in {ms} ms"),
             Err(e) => log!("morph: adblock: no bundled lists, only the built-in trackers are blocked: {e}"),
         }
     }
@@ -224,6 +225,10 @@ fn main() {
         }
     }
 
+    if config.background && std::env::var_os("MORPH_TEST_SHOW").is_none() {
+        platform::hide_windows();
+    }
+    platform::prepare_surface(config.surface, config.background);
     let settings = Settings {
         no_sandbox: !sandbox as _,
         windowless_rendering_enabled: true as _,

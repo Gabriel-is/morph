@@ -62,6 +62,12 @@ import WebKit
     private enum Resend: Equatable { case no, yes(URL?), sent }
     @ObservationIgnored private var resend = Resend.no
     @ObservationIgnored private var form: URL?
+    /// Whose form that is. Steps of a checkout can all have the same address.
+    @ObservationIgnored private var agreed: WKBackForwardListItem?
+    /// The page in the Back list that arrived last, and the one that ended while
+    /// a question was over it.
+    @ObservationIgnored private var here: WKBackForwardListItem?
+    @ObservationIgnored private var ended: WKBackForwardListItem?
     /// The page in the Back list whose form Morph asked about, unless it's the
     /// one on screen, and the last one you didn't want sent. WebKit's own idea of
     /// the current page won't do: on the way back to another site's form, that's
@@ -104,7 +110,7 @@ import WebKit
 
     func open(_ u: URL) {
         url = u
-        (trouble, resend, waking) = (nil, .no, false)
+        (trouble, resend, waking, ended) = (nil, .no, false, nil)
         bar = Shrink()
         whenReady { $0.load(u) }
     }
@@ -134,17 +140,18 @@ import WebKit
         }
     }
 
+    /// The button in the bar. While Morph asks whether to send a form again, only
+    /// "Send again" is a yes: a second tap here may just be an impatient one.
+    func reloadTapped() { if !asking { reload() } }
+
+    /// Also "Try again" and "Send again".
     func reload() {
         stopped = nil
         if case .sentForm = trouble {
             let (item, form) = (questioned, form)
-            (trouble, questioned, declined, step) = (nil, nil, nil, nil)
-            // A tab that woke up to this question never got as far as a page.
-            // On the way back, it's about another page than the one it woke for.
-            let again = shown == nil && item == nil
-            if again { sleep() }
-            resend = .yes(form)
-            if let item { web?.go(to: item) } else if again { wake() } else { web?.reload() }
+            (trouble, questioned, declined, step, ended) = (nil, nil, nil, nil, nil)
+            (resend, agreed) = (.yes(form), item ?? web?.backForwardList.currentItem)
+            if let item { web?.go(to: item) } else { web?.reload() }
         } else if trouble != nil || web?.url == nil {
             covered = shown != nil
             if let url { open(url) }
@@ -216,7 +223,7 @@ import WebKit
         w.uiDelegate = nil
         w.stopLoading()
         w.removeFromSuperview()
-        (web, shown, asked, opener) = (nil, nil, nil, nil)
+        (web, shown, asked, opener, here, ended) = (nil, nil, nil, nil, nil, nil)
         arrivals += 1 // what it still answers doesn't count
         (loading, progress, bar, trouble) = (false, 1, Shrink(), nil)
         (morph, peeking) = (Morphed(), false)
@@ -243,9 +250,14 @@ import WebKit
     /// From an error, the page before it is the one still loaded. From the
     /// start of a window, back is the page that opened it.
     func back() {
+        resend = .no
         if asking, let shown {
             // Not sent, and the page that was there still is.
             (trouble, declined, url, step) = (nil, questioned, shown, nil)
+        } else if asking, let page = ended {
+            // Not sent either, but that page has to be loaded again.
+            (trouble, questioned, step, ended, url) = (nil, nil, nil, nil, page.url)
+            web?.go(to: page)
         } else if trouble != nil, let u = under {
             trouble = nil
             url = u
@@ -258,8 +270,8 @@ import WebKit
         } else if hasOpener { tabs?.close(self) }
     }
 
-    var hasBack: Bool { canGoBack || (trouble != nil && under != nil) || (asking && shown != nil) || hasOpener }
-    private var asking: Bool { if case .sentForm = trouble { true } else { false } }
+    var hasBack: Bool { canGoBack || (trouble != nil && under != nil) || (asking && (shown != nil || ended != nil)) || hasOpener }
+    var asking: Bool { if case .sentForm = trouble { true } else { false } }
     /// The bar has the address that failed, whatever the page under it does.
     private var failed: Bool { trouble != nil && !asking }
     private var under: URL? { shown?.scheme == "about" || shown == url ? nil : shown }
@@ -384,7 +396,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         wearAgain()
         lookAgain()
         (trouble, resend, covered) = (nil, .no, false)
-        (questioned, declined) = (nil, nil)
+        (questioned, declined, ended, here) = (nil, nil, nil, w.backForwardList.currentItem)
         bar = Shrink()
         tabs?.save()
         // A page that comes back whole doesn't start again, so ask it.
@@ -431,7 +443,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         guard let t = Trouble(e, asked: url) else {
             // Given up, or the page on screen went somewhere else instead: that
             // page is still here. Unless you've asked for another since.
-            if n === asked || !w.isLoading, let shown, !failed { url = shown }
+            if waiting == nil, n === asked || !w.isLoading, let shown, !failed { url = shown }
             return
         }
         // The bar keeps the address that failed, to fix or try again.
@@ -446,27 +458,45 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         leaving = nil
         if let tabs, tabs.current !== self { sleep(); if web == nil { return } }
         // Nothing is on screen now, and an empty page's address isn't this one's.
-        if shown != nil { state = saved?.state; rememberMorph() }
+        let now = w.backForwardList.currentItem
+        if shown != nil {
+            state = saved?.state
+            rememberMorph()
+            if asking { (ended, questioned) = (now === questioned ? here : now, questioned ?? now) }
+        }
         (morph, peeking) = (Morphed(), false)
-        shown = nil
+        // A yes was for the load that ended with it.
+        (shown, resend) = (nil, .no)
         arrivals += 1
-        let now = ContinuousClock.now
-        if let stopped, now - stopped < .seconds(60) {
+        // Loading it now would ask about another form under the same words.
+        if asking { return }
+        let time = ContinuousClock.now
+        if let stopped, time - stopped < .seconds(60) {
             trouble = .crashed(Address.shown(url))
         } else {
             w.reload()
         }
-        stopped = now
+        stopped = time
     }
 
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard ["http", "https", "about", "blob", "data"].contains(a.request.url?.scheme?.lowercased() ?? "") else { return .cancel }
         let u = a.request.url, main = a.targetFrame?.isMainFrame
-        // Loading what came from a form could order a second time.
-        if a.navigationType == .formResubmitted, resend != .sent {
-            guard resend == .yes(u) else {
+        let sending = a.request.httpMethod?.uppercased() == "POST"
+        // Going back, the list is already at the page it would go to.
+        let item = w.backForwardList.currentItem
+        if main == true, a.navigationType == .backForward { step = (item, u) }
+        // Loading what came from a form could order a second time. When a page
+        // is brought back, iOS 26 doesn't say that's what it is. Only then is
+        // nothing shown: a window that a form opens starts with an empty page.
+        // Just looking for a copy sends nothing.
+        let back = shown == nil && sending && a.navigationType != .formSubmitted && a.request.cachePolicy != .returnCacheDataDontLoad
+        if back || a.navigationType == .formResubmitted, resend != .sent {
+            guard resend == .yes(u), main != true || item === agreed else {
                 if main != false {
-                    (questioned, form) = (step?.to == u ? step?.item : nil, u)
+                    // With nothing shown, it's always the page the list is at. iOS 26
+                    // doesn't say when that's going back.
+                    (questioned, form) = (shown == nil ? item : step?.to == u ? step?.item : nil, u)
                     (trouble, leaving) = (.sentForm(Address.shown(u)), nil)
                 }
                 return .cancel
@@ -474,10 +504,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
             if main != false { resend = .sent }
         }
         guard main == true else { return .allow }
-        // Going back, the list is already at the page it would go to.
-        if a.navigationType == .backForward { step = (w.backForwardList.currentItem, u) }
         // Moving within the page isn't leaving it.
-        let sending = a.request.httpMethod?.uppercased() == "POST"
         if sending || u?.fragment() == nil || Self.whole(u) != Self.whole(shown) { leaving = Leaving(sending: sending) }
         return .allow
     }

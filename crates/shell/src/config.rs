@@ -62,10 +62,13 @@ pub struct Config {
     pub stuck_windows: bool,
     /// Test hook (`--test-only-app-link=open|stay`): see applinks.rs.
     pub test_app_link: Option<bool>,
+    /// Test hook (`--test-only-lists-from=<url>/`): fetch the ad lists there, at once.
+    pub test_lists_from: Option<String>,
     /// Test hook (`--test-only-pick-file`): see picker.rs.
     pub test_pick_file: Option<String>,
-    /// Test hook (`--test-only-background`): a window without a Dock
-    /// icon. (It does take the focus as it opens.)
+    /// Test hook (`--test-only-background`, or `MORPH_TEST_BACKGROUND=1`,
+    /// which every test sets): windows nobody sees, that never take the focus.
+    /// `MORPH_TEST_SHOW=1` shows them.
     pub background: bool,
     /// Orderly-shutdown deadline (`--shutdown-deadline-ms`, default 10 s).
     pub shutdown_deadline: std::time::Duration,
@@ -204,6 +207,7 @@ impl Config {
         if import_from.is_some() && handing_over {
             return Err("Morph is running with this profile; quit it before importing".into());
         }
+        let test_lists_from = switch(cmd, "test-only-lists-from");
         let test_pick_file = switch(cmd, "test-only-pick-file");
         let test_app_link = match switch(cmd, "test-only-app-link").as_deref() {
             None => None,
@@ -211,10 +215,10 @@ impl Config {
             Some("stay") => Some(false),
             Some(v) => return Err(format!("invalid --test-only-app-link: {v} (open or stay)")),
         };
-        let background = switch(cmd, "test-only-background").is_some();
+        let background = switch(cmd, "test-only-background").is_some() || std::env::var_os("MORPH_TEST_BACKGROUND").is_some();
         let quit_signal = switch(cmd, "test-only-quit-signal").is_some();
         let stuck_windows = switch(cmd, "test-only-stuck-windows").is_some();
-        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_pick_file, test_app_link, background, quit_signal, stuck_windows, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
+        Ok(Self { url, cdp_loopback, ask_clients, test_approval, surface, profile_dir, temp_profile, handing_over, mock_keychain, no_keychain_prompt, import_from, no_restore, themes, test_lists_from, test_pick_file, test_app_link, background, quit_signal, stuck_windows, shutdown_deadline, stall_shutdown, swept, lifeline_fd, idle_exit, cookie_cap_days, keep_sites, test_keep_answer })
     }
 }
 

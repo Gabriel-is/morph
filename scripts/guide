@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# The guide for agents (docs/agents), one topic at a time.
+#   scripts/guide            the list of topics
+#   scripts/guide <topic>    that topic
+#   scripts/guide <words>    the lines about anything else
+set -euo pipefail
+cd "$(dirname "$0")/../docs/agents"
+[ -n "$*" ] || exec cat INDEX.md
+for f in *.md; do
+  if [ "$f" = "$*.md" ] && [ "$f" != INDEX.md ]; then exec cat "$f"; fi
+done
+if ! grep -iF -- "$*" [a-z]*.md; then
+  echo "guide: nothing about \"$*\". The topics:" >&2
+  cat INDEX.md >&2
+  exit 1
+fi

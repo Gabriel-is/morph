@@ -63,6 +63,20 @@ process.env.MORPH_RUNTIME_DIR = RUNTIME_DIR;
 export const CONFIG_DIR = mkdtempSync(join(tmpdir(), 'morph-config-'));
 process.env.MORPH_CONFIG_DIR = CONFIG_DIR;
 
+// No test shows a window or takes the focus, however it starts Morph.
+// MORPH_TEST_SHOW=1 shows them, to see what a test does.
+process.env.MORPH_TEST_BACKGROUND = '1';
+
+/** `count(pid)`: the windows a process has (macOS). `count(pid, true)`: those a
+ * person can see. Pid 0 is everyone's. */
+export function windowCounter(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'morph-windows-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'windows');
+  execFileSync('cc', ['-o', bin, join(ROOT, 'tests/lib/windows.c'), '-framework', 'CoreGraphics', '-framework', 'CoreFoundation']);
+  return (pid, seen = false) => Number(execFileSync(bin, [String(pid), ...(seen ? ['seen'] : [])]));
+}
+
 export function morphBinary() {
   if (process.env.MORPH_BIN) return process.env.MORPH_BIN;
   const mac = join(ROOT, 'target/bundle/morph.app/Contents/MacOS/morph');
@@ -214,6 +228,7 @@ export async function launchMorph({ url = 'about:blank', timeoutMs = 30000, prof
     }
     // Helpers may still be flushing the profile for a moment after exit.
     if (profile && !keep) rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (log.includes('a hidden test window took the focus')) throw new Error(`Morph took the focus from the person using this Mac:\n${log}`);
     return { code: proc.exitCode, forced };
   };
   return { proc, socketPath, token, wsEndpoint, headers, connectPlaywright, close, log: () => log };

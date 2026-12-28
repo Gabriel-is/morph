@@ -14,6 +14,42 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 
 const SCRIPT: &str = include_str!("hide.js");
+/// Chromium's settings, with a line about the lists at the bottom of its menu.
+const SETTINGS: &str = "chrome://settings";
+const NOTE: &str = r#"(text) => {
+  const note = document.createElement('div');
+  note.id = 'morph-lists';
+  note.textContent = text;
+  note.style = 'position: fixed; bottom: 0; box-sizing: border-box; padding: 16px 24px; font: 12px/1.5 system-ui; color: light-dark(#5f6368, #9aa0a6); pointer-events: none';
+  const wide = matchMedia('(min-width: 981px)'); // narrower, the menu isn't there
+  const tall = matchMedia('(min-height: 820px)'); // shorter, the menu reaches down here
+  const show = () => {
+    note.hidden = !wide.matches;
+    Object.assign(note.style, tall.matches ? { left: 0, right: 'auto', width: '266px' } : { left: 'auto', right: 0, width: '170px' });
+  };
+  for (const m of [wide, tall]) m.addEventListener('change', show);
+  show();
+  const put = () => {
+    document.documentElement.style.colorScheme = 'light dark';
+    document.body.append(note);
+  };
+  if (document.body) put(); else document.addEventListener('DOMContentLoaded', put);
+}"#;
+
+/// What the lists leave on well-known sites: the site (with any ending, for
+/// "amazon."), and a rule. Class names, not words, so any language will do.
+const LEFT: [(&str, &str); 2] = [
+    // A shelf of sponsored products among the results.
+    ("amazon.", ".s-widget-container:has(.s-widget-sponsored-label-text) { display: none !important }"),
+    // The top of the page keeps room for an ad that never comes.
+    ("cnn.com", ".header__wrapper-outer { min-height: 0 !important }"),
+];
+
+/// Morph's own rules for the page at `url`.
+fn left(url: &str) -> impl Iterator<Item = String> {
+    let site = crate::cookies::site_of(url).unwrap_or_default();
+    LEFT.iter().filter(move |(s, _)| if s.ends_with('.') { site.starts_with(s) } else { site == *s }).map(|(_, rule)| rule.to_string())
+}
 
 /// The reply a browser's page is waiting for. A newer page replaces it.
 enum Expect {
@@ -54,7 +90,7 @@ fn ask(browser: &Browser, method: &str, params: Value, then: Expect) {
 /// A page has begun: `frame` is its main frame.
 fn begin(browser: &Browser, frame: &Value) {
     let url = frame["url"].as_str().unwrap_or_default();
-    if url.starts_with("http://") || url.starts_with("https://") {
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with(SETTINGS) {
         ask(browser, "Page.createIsolatedWorld", json!({ "frameId": frame["id"], "worldName": "morph-hide" }), Expect::World(url.to_string()));
     } else {
         EXPECT.with(|e| e.borrow_mut().remove(&browser.identifier()));
@@ -78,9 +114,13 @@ fn names(v: &Value) -> Vec<&str> {
 fn answered(browser: &Browser, expect: Expect, v: &Value) {
     match expect {
         Expect::Frames => begin(browser, &v["frameTree"]["frame"]),
+        Expect::World(url) if url.starts_with(SETTINGS) => {
+            let (Some(context), Some(host)) = (v["executionContextId"].as_i64(), browser.host()) else { return };
+            send(&host, "Runtime.evaluate", json!({ "expression": format!("({NOTE})({})", json!(crate::lists::line())), "contextId": context }));
+        }
         Expect::World(url) => {
             let (Some(context), Some(found)) = (v["executionContextId"].as_i64(), crate::adblock::cosmetic(&url)) else { return };
-            let css = json!(rules(found.hide_selectors));
+            let css = json!(rules(found.hide_selectors).into_iter().chain(left(&url)).collect::<Vec<_>>());
             evaluate(browser, context, format!("({SCRIPT})({css}, {})", !found.generichide), found.exceptions);
         }
         Expect::Names { context, keep } => {
@@ -132,6 +172,17 @@ wrap_dev_tools_message_observer! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_rules_go_only_where_they_belong() {
+        let count = |url| left(url).count();
+        for yes in ["https://www.amazon.com/s?k=shoes", "https://www.amazon.co.uk/", "https://edition.cnn.com/world"] {
+            assert_eq!(count(yes), 1, "{yes}");
+        }
+        for no in ["https://amazon.example.com/", "https://notcnn.com/", "https://cnn.com.example.org/", "https://example.com/?cnn.com", ""] {
+            assert_eq!(count(no), 0, "{no}");
+        }
+    }
 
     #[test]
     fn a_selector_cant_become_more_than_one_rule() {

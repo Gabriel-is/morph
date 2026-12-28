@@ -1,5 +1,5 @@
 //! Chromium's `.pak` files, which hold its texts and built-in pages. Read whole,
-//! changed and written again by names.rs.
+//! changed and written again by names.rs and newtab.rs.
 
 use std::path::Path;
 

@@ -128,8 +128,8 @@ private struct Bar: View {
                 HStack(spacing: 0) {
                     Button { typing = true } label: { name.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.leading, 44).contentShape(.rect) }
                         .accessibilityLabel(page.url == nil ? "Address or search" : "Address, \(Address.warning(page.url))\(Address.name(page.url))")
-                    Button(page.loading ? "Stop" : "Reload", systemImage: page.loading ? "xmark" : "arrow.clockwise") { if page.loading { page.stop() } else { page.reload() } }
-                        .labelStyle(.iconOnly).font(.footnote).frame(width: 44, height: 44).opacity(page.url == nil ? 0 : 1).disabled(page.url == nil)
+                    Button(page.loading ? "Stop" : "Reload", systemImage: page.loading ? "xmark" : "arrow.clockwise") { if page.loading { page.stop() } else { page.reloadTapped() } }
+                        .labelStyle(.iconOnly).font(.footnote).frame(width: 44, height: 44).opacity(page.url == nil ? 0 : 1).disabled(page.url == nil || page.asking)
                 }
             }
         }

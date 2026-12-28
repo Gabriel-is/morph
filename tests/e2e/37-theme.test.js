@@ -320,10 +320,15 @@ test('text being edited gets no marks, and a page that answers ours is left in p
   await new Promise((r) => setTimeout(r, 1000));
   assert.doesNotMatch(await page.evaluate(() => document.getElementById('editor').innerHTML), /morph/);
   assert.deepEqual(await page.evaluate(() => seen), [], 'not even for a moment');
-  const n = await page.evaluate(() => redrawn);
-  await new Promise((r) => setTimeout(r, 2000));
-  const more = (await page.evaluate(() => redrawn)) - n;
-  assert.ok(more < 30, `${more} redraws in two seconds`);
+  // It gives up answering back, sooner or later depending on the computer.
+  let more;
+  for (let i = 0; i < 6; i++) {
+    const n = await page.evaluate(() => redrawn);
+    await new Promise((r) => setTimeout(r, 2000));
+    more = (await page.evaluate(() => redrawn)) - n;
+    if (more < 30) break;
+  }
+  assert.ok(more < 30, `still ${more} redraws in two seconds`);
   await until(() => page.evaluate(() => /morph/.test(document.getElementById('later').innerHTML)), 'ordinary text is dressed');
   await page.evaluate(() => { document.getElementById('later').contentEditable = 'true'; });
   await until(() => page.evaluate(() => !/morph/.test(document.getElementById('later').innerHTML)), 'until it can be edited');

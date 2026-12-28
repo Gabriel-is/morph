@@ -19,9 +19,19 @@ fn apply_switches(process_type: Option<&CefString>, cmd: &mut CommandLine, confi
     ] {
         cmd.append_switch(Some(&CefString::from(name)));
     }
+    if config.background {
+        // A page in a window nobody can see still runs as if they could.
+        cmd.append_switch(Some(&CefString::from("disable-backgrounding-occluded-windows")));
+    }
     if browser_process {
         no_calls_home(cmd);
         disable_features(cmd, &[APP_COPY]);
+        if cmd.has_switch(Some(&CefString::from("test-only-risky-parts"))) == 0 {
+            disable_features(cmd, &RISKY_FEATURES);
+            add_features(cmd, "disable-blink-features", &RISKY_PAGE_FEATURES);
+        } else {
+            log!("morph: WARNING: parts of Chromium with known security holes are ON (--test-only-risky-parts)");
+        }
     }
     if config.mock_keychain {
         // A public key instead of the real macOS Keychain, so no prompts
@@ -48,6 +58,16 @@ fn no_calls_home(cmd: &mut CommandLine) {
     disable_features(cmd, &CALLS_HOME);
     add_features(cmd, "enable-features", &[STARTUP_DONE]);
 }
+
+/// Parts of Chromium that had critical holes, fixed in Chrome 159 but not in
+/// the CEF release Morph is built with, and that few pages need
+/// (docs/design/security.md, "Behind Chrome's fixes"). Look at the list again
+/// at every CEF update.
+const RISKY_FEATURES: [&str; 2] = [
+    "WebGPUService",    // graphics programs written by pages. WebGL stays
+    "BackForwardCache", // keeps the page you left alive, to go back at once. Now Back loads it again
+];
+const RISKY_PAGE_FEATURES: [&str; 1] = ["BarcodeDetector"];
 
 /// Chromium's copy of the whole app for each running browser (macOS). It keeps
 /// a running app's signature valid while an update replaces the app, which
@@ -127,6 +147,7 @@ wrap_browser_process_handler! {
             crate::quit::configure(self.config.stuck_windows);
             crate::applinks::configure(self.config.test_app_link);
             crate::tabs::configure(&self.config);
+            crate::lists::configure(&self.config);
             crate::session::configure(&self.config);
             assert!(crate::surface::start(&self.config, &mut client(None)), "failed to create browser");
         }
@@ -400,6 +421,7 @@ fn left(id: i32) {
     }
     // Last browser gone: the app is done.
     if empty {
+        crate::lists::stop();
         quit_message_loop();
     }
 }
@@ -480,6 +502,7 @@ pub fn close_all_browsers() {
     // "Leave site?" may already be on show.
     crate::quit::answer_all(true);
     if open.is_empty() {
+        crate::lists::stop();
         quit_message_loop();
     }
     for b in open {
