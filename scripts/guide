@@ -5,7 +5,7 @@
 #   scripts/guide <words>    the lines about anything else
 set -euo pipefail
 cd "$(dirname "$0")/../docs/agents"
-[ $# -gt 0 ] || exec cat INDEX.md
+[ -n "$*" ] || exec cat INDEX.md
 for f in *.md; do
   if [ "$f" = "$*.md" ] && [ "$f" != INDEX.md ]; then exec cat "$f"; fi
 done

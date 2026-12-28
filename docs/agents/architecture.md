@@ -10,6 +10,6 @@
 
 How an agent reaches a page: agent → MCP (stdio) → `morph-mcp` → Chromium's DevTools protocol over a private unix socket (`cdp_socket.rs`) → page. Each launch writes a discovery file with the socket's path and a token. There is no debugging port.
 
-A visible Morph asks before a program may control it. The program that started it is never asked.
+A visible Morph asks before a program may control it. `morph-mcp --launch` isn't asked for the Morph it started.
 
 Why it's built this way: `docs/design/security.md` and the other notes in `docs/design/`. How work is done: `docs/METHOD.md`.

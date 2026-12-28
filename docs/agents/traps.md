@@ -14,8 +14,8 @@
   4. Run everything: `./scripts/test.sh`.
 - CEF calls some handlers back before the call you made returns, for example cancelling a request. Never hold a lock or a borrow across a call into CEF.
 - Most browser calls belong on CEF's UI thread; requests arrive on the IO thread.
-- macOS limits a unix socket's path to about 100 bytes. A long `TMPDIR` breaks the start.
-- A visible Morph asks before a program may control it, which looks like a hang in a script. The program that started it isn't asked.
+- macOS limits a unix socket's path to about 100 bytes. If its usual folder is too long, Morph uses one in `/tmp`.
+- A visible Morph asks before a program may control it, which looks like a hang in a script. After 60 seconds without an answer it refuses. Only `morph-mcp --launch` isn't asked, for the Morph it started.
 - Don't hide that Morph is automated, and don't try to get past a CAPTCHA.
 
 ## Signing and the Keychain

@@ -1,10 +1,11 @@
 # Tests
 
 - **Unit tests** sit at the bottom of each Rust file.
-- **End-to-end tests** are `tests/e2e/NN-topic.test.js`. They start the bundled app, so after a Rust change run `cargo run -q -p morph-bundle` first (and `cargo build -q -p morph-bridge` if the bridge changed). An old bundle tests old code without saying so.
+- **End-to-end tests** are `tests/e2e/NN-topic.test.js`. They start the bundled app, so after any change in `crates/`, JS included, run `cargo run -q -p morph-bundle` first (and `cargo build -q -p morph-bridge` if `crates/bridge` or `crates/lens` changed). An old bundle tests old code without saying so.
 - **Set up once:** `cd tests && npm ci`.
 - **One file:** `node --test tests/e2e/24-tracker-floor.test.js`
 - **One test:** `node --test --test-name-pattern="part of its name" tests/e2e/30-kept-profile.test.js`
+- **The Keychain:** two tests in `31-keychain.test.js` are skipped unless `MORPH_TEST_KEYCHAIN=1` is set. They use a throwaway Keychain, never yours.
 - **Everything:** `./scripts/test.sh`
 - **iPhone:** `ios/test.sh`, in a simulator it makes and deletes.
 

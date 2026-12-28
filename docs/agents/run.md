@@ -3,6 +3,7 @@
 Needs Rust, CMake, Ninja and Node 22 or newer. From the root:
 
 ```sh
+./scripts/fetch-filters.sh       # the ad and tracker lists; without them, only a few trackers are blocked
 cargo run -q -p morph-bundle     # build target/bundle/morph.app; the first time downloads Chromium to .cef
 cargo build -q -p morph-bridge   # build target/debug/morph-mcp
 ```
