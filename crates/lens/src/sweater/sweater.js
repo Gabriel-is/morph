@@ -169,6 +169,11 @@
   // across the page), or { out } (a piece, and how far its edge reaches past it).
   let parts = new Map(), ground = null, paper = null, thread = null, below = 0, uncut = '';
   const cut = () => {
+    // Read as the site has it, not in the wool it may have on by now.
+    still.disabled = false; fixed.disabled = dyed.disabled = true;
+    try { measure(); } finally { fixed.disabled = dyed.disabled = false; draw(); still.disabled = true; }
+  };
+  const measure = () => {
     parts = new Map(); ground = null; below = 0; hue = siteHue();
     const body = document.body, W = innerWidth, page = body && rgba(getComputedStyle(body).backgroundColor), under = rgba(getComputedStyle(document.documentElement).backgroundColor);
     if (!body || W < 700) return;
@@ -333,9 +338,19 @@
     if (rewritten.get(el) > 5 || size < 19 || !text || text.length > 90 || r.width < 20 || r.width > 1300 || r.height > 260 || r.height < size * 0.7) return null;
     if (/\p{Extended_Pictographic}/u.test(text) || el.querySelector('img, svg, video, canvas, button, input, select, textarea, iframe, sup, sub, code')) return null;
     if (s.overflow !== 'visible' && (el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 4)) return null; // cut short by the site
-    // Words the site hid stay hidden: then none of it is drawn.
+    // Words that aren't where the heading is, as when a logo stands in for them.
+    const all_ = document.createRange();
+    all_.selectNodeContents(el);
+    const at = all_.getBoundingClientRect();
+    if (at.width < 2 || at.left < r.left - 10 || at.right > r.right + 10 || at.top < r.top - size / 2 || at.bottom > r.bottom + size / 2) return null;
+    // Words the site hid stay hidden, and what isn't words can't be drawn: then
+    // none of it is. A link mark such as # stays beside the drawing.
     for (const k of [el, ...el.querySelectorAll('*')]) {
-      const t = getComputedStyle(k), c = siteColor(k, t.color), fill = rgba(t.webkitTextFillColor);
+      const t = getComputedStyle(k);
+      if (t.backgroundImage !== 'none' || t.display === 'list-item' || ['::before', '::after'].some((w) => !/^(none|normal|"[\s#¶§]*")$/.test(getComputedStyle(k, w).content))) return null;
+      if (parseFloat(t.fontSize) < size * 0.3 || t.clipPath !== 'none' || t.maskImage !== 'none') return null;
+      if (k !== el && (t.filter !== 'none' || (t.overflow !== 'visible' && t.display !== 'inline') || (k.textContent.trim() && t.display !== 'contents' && k.getBoundingClientRect().width < 2))) return null;
+      const c = siteColor(k, t.color), fill = rgba(t.webkitTextFillColor);
       if (t.visibility !== 'visible' || +t.opacity < 0.9 || t.display === 'none' || t.position === 'absolute' || c[3] < 0.5 || fill[3] < 0.5 || (rgba(t.backgroundColor)[3] > 0.1 && k !== el) || ratio(mix(c, here.was, c[3]), here.was) < 1.5) return null;
     }
     const title = el.localName === 'h1' || size >= 34, kind = title && size >= 46 ? 'pile' : size >= 23 ? (el.localName === 'h3' ? 'chain' : 'rope') : 'satin';
@@ -351,6 +366,7 @@
       looked.set(el, (when) => draw_(3 + when, () => { if (el.isConnected && wordsOf(el) === text) return letters(el, kind, color, grow, size); headings.delete(key); return null; }, (url) => {
         rule(`${Y(k.mark)} { border-image: ${url} 0 fill / 0 / ${grow}px stretch !important }`);
         rule(`${Y(k.mark).repeat(3)}, ${Y(k.mark).repeat(3)} * { -webkit-text-fill-color: transparent !important; text-shadow: none !important; text-decoration-color: transparent !important; background-image: none !important }`);
+        rule(`${['', ' *'].flatMap((d) => ['::before', '::after'].map((w) => Y(k.mark).repeat(3) + d + w)).join(', ')} { -webkit-text-fill-color: currentcolor !important }`);
         if (making && el.isConnected && el.getAttribute(MARK)?.includes(k.mark)) { put(el, `${el.getAttribute(MARK)} sewing`); setTimeout(() => { if (!stopped && el.hasAttribute(MARK)) put(el, el.getAttribute(MARK).replace(' sewing', '')); }, 1000); }
       }));
       nearby.observe(el);
@@ -359,21 +375,27 @@
   };
   const letters = function* (el, kind, color, grow, size) {
     const b = el.getBoundingClientRect(), s = getComputedStyle(el), lines = [], w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    for (let n; (n = w.nextNode());) for (const m of n.data.matchAll(/\S+/g)) {
+    // The letters as they're shown, in capitals or not. If they don't match
+    // the words one to one, there's no telling which goes where.
+    const shown = el.innerText.replace(/\s+/g, '');
+    let used = 0, before = ' ';
+    if (shown.length !== el.textContent.replace(/\s+/g, '').length) return null;
+    for (let n; (n = w.nextNode()); before = n.data || before) for (const m of n.data.matchAll(/\S+/g)) {
       const g = document.createRange();
       g.setStart(n, m.index); g.setEnd(n, m.index + m[0].length);
+      const word = shown.slice(used, used += m[0].length);
       for (const q of [...g.getClientRects()].slice(0, 1)) {
-        const l = lines.at(-1), joined = m.index === 0 && !/\s$/.test(n.previousSibling?.data ?? ' ');
-        if (l && Math.abs(l.y - q.top) < q.height * 0.6) { l.s += (joined ? '' : ' ') + m[0]; l.r = q.right; l.b = Math.max(l.b, q.bottom); } else lines.push({ s: m[0], x: q.left, y: q.top, r: q.right, b: q.bottom });
+        const l = lines.at(-1), joined = m.index === 0 && !/\s$/.test(before) && q.left - l?.r < size * 0.15;
+        if (l && Math.abs(l.y - q.top) < q.height * 0.6) { l.s += (joined ? '' : ' ') + word; l.r = q.right; l.b = Math.max(l.b, q.bottom); } else lines.push({ s: word, x: q.left, y: q.top, r: q.right, b: q.bottom });
       }
     }
     if (!lines.length) return null;
-    const cap = (t) => (s.textTransform === 'uppercase' ? t.toUpperCase() : t), hand = kind !== 'satin' && script(cap(lines.map((l) => l.s).join(' ')));
+    const hand = kind !== 'satin' && script(lines.map((l) => l.s).join(' '));
     const px = size * S * (hand ? 1.36 : 1), mask = yarn.maskOf((b.width + grow * 2) * S, (b.height + grow * 2) * S, (g) => {
       g.textBaseline = 'middle'; g.lineJoin = 'round';
       const font = (v) => (hand ? `400 ${v}px "SignPainter"` : `${s.fontStyle} ${Math.max(+s.fontWeight, kind === 'satin' ? 600 : 700)} ${v}px ${s.fontFamily}`);
       for (const l of lines) {
-        const t = cap(l.s), room = (Math.max(l.r, /center|right|end/.test(s.textAlign) ? 0 : b.right) - l.x + (hand ? 10 : 2)) * S;
+        const t = l.s, room = (Math.max(l.r, /center|right|end/.test(s.textAlign) ? 0 : b.right) - l.x + (hand ? 10 : 2)) * S;
         g.font = font(px);
         const wide = g.measureText(t).width, v = wide > room ? (px * room) / wide : px;
         g.font = font(v);
@@ -383,7 +405,7 @@
       }
     });
     yield;
-    yarn.reseed(text32(el.textContent));
+    yarn.reseed(text32(shown));
     if (kind === 'pile') return yield* yarn.chenille(mask, color, { yarn: Math.min(2.9, Math.max(1.7, size / 13)), puff: 0.8 });
     if (kind === 'satin' || !hand) return yield* yarn.satin(mask, color, { thread: 1.1, lift: 0.9, inset: 0.5, drop: 0.45 });
     return yield* yarn.lines(yield* yarn.centreLines(mask), mask.w, mask.h, color, { kind, r: Math.min(4.2, Math.max(2.6, size / 6.6)) });
@@ -876,6 +898,7 @@
     document.removeEventListener('transitionend', settle, true);
     document.removeEventListener('securitypolicyviolation', plain);
     removeEventListener('load', restyled);
+    document.removeEventListener('DOMContentLoaded', restyled);
     dark.removeEventListener('change', restyled);
     removeEventListener('resize', resized);
     nearby.disconnect(); sized.disconnect(); jobs.length = 0;
@@ -889,6 +912,7 @@
     adopt(document);
     listen(document, true);
     addEventListener('load', restyled);
+    document.addEventListener('DOMContentLoaded', restyled);
     dark.addEventListener('change', restyled);
     addEventListener('resize', resized);
     watch.observe(document, OBSERVE);

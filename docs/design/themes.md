@@ -57,6 +57,9 @@ A remix needs an idea and an agent. A theme is a finished remix you put on with 
 - **Pages can tell** from the marks and styles that a theme is on, as they can with a lens.
 - **A drawing can go stale.** A heading's picture shows the words it was drawn from. When they change, its mark goes and the real words show until it's drawn again.
 - **A drawn heading could lie.** It's drawn only from the text in that heading, by our own code, at the same place.
+- **A drawing can leave something out.** Numbers and icons a site adds with CSS, a logo standing in for the words, and words hidden or out of sight aren't in the heading's text, or shouldn't be shown. Then the heading isn't drawn at all.
+- **Reading our own look.** Cutting reads the site's colours, so the theme's sheets are off while it measures. Otherwise a resize or a late style sheet would cut from our own wool.
+- **Coloured code being edited** gets no marks, so its words can lose some contrast on the wool behind them. Seen on MDN's live examples (4.5 down to 3.7).
 - **It beats an agent's CSS** on the same page. Fine for now; the tool's reply should say so.
 
 ## Bites (each its own PR and tests)

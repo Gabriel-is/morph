@@ -161,6 +161,21 @@ test('a kept file can only name a theme Morph has', async (t) => {
   }
 });
 
+test('a page that opens with it on is cut into pieces too', async (t) => {
+  const s = await serve(t, { '/': `<!doctype html><title>Page</title><style>body { margin: 0; background: rgb(255, 255, 255) } main { display: grid; grid-template-columns: 220px 1fr; gap: 50px; padding: 40px }</style><main><nav>${'<p>A line</p>'.repeat(12)}</nav><article>${`<p>${'Words to read here. '.repeat(60)}</p>`.repeat(4)}</article></main><img src="/late1500" alt="">`, '/late1500': 'no picture' });
+  const profileDir = newProfile(t);
+  write(profileDir, s.site, [{ theme: 'sweater' }]);
+  const { page } = await open(t, { url: s.url('/'), profileDir, extraArgs: ['--themes'] });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload({ waitUntil: 'commit' });
+  const sewn = () => page.evaluate(() => /url/.test(getComputedStyle(document.documentElement).backgroundImage) && ['nav', 'article'].every((q) => /url/.test(getComputedStyle(document.querySelector(q)).borderImageSource)));
+  await until(sewn, 'sewn');
+  assert.notEqual(await page.evaluate(() => document.readyState), 'complete', 'without waiting for the pictures');
+  await page.waitForLoadState('load');
+  await new Promise((r) => setTimeout(r, 700)); // read again by now
+  assert.ok(await sewn(), 'and once they are in');
+});
+
 test("it follows the page, and makes a site's fades again from their colours", async (t) => {
   const s = await serve(t, { '/': `<!doctype html><title>Page</title><style>
       div { height: 40px; position: relative } div::after { content: ''; position: absolute; inset: 0; }

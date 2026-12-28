@@ -266,3 +266,53 @@ test('it is knitted in front of whoever is watching, and a key finishes it', asy
   await until(() => page.evaluate(() => document.querySelectorAll('[data-morph-yarn]').length > 10), 'on');
   assert.equal(await film(), '', 'no film for people who ask for less motion');
 });
+
+test('it stays cut and sewn when the window or the styles change', async (t) => {
+  const { page, visit, wear } = await open(t, { '/': ARTICLE });
+  const sewn = () => page.evaluate(() => { const image = (q, k) => /url/.test(getComputedStyle(document.querySelector(q))[k]); return image('html', 'backgroundImage') && !image('body', 'backgroundImage') && ['article', 'nav'].every((q) => image(q, 'borderImageSource')); });
+  const ground = () => page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+  await visit('/');
+  await wear();
+  assert.ok(await sewn());
+  const was = await ground();
+  const changes = {
+    'a smaller window': () => page.setViewportSize({ width: 1100, height: 700 }),
+    'a style sheet that comes late': () => page.evaluate(() => { const s = document.createElement('style'); s.id = 'late'; s.textContent = 'p { margin-bottom: 14px }'; document.head.append(s); }),
+    'one that goes': () => page.evaluate(() => document.getElementById('late').remove()),
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    await change();
+    await new Promise((r) => setTimeout(r, 900)); // read again by now
+    assert.ok(await sewn(), what);
+    assert.equal(await ground(), was, `${what}: the same wool, not dyed twice`);
+  }
+});
+
+test('a heading is only drawn if all of it can be, and as it reads', async (t) => {
+  const page_ = (h) => ARTICLE.replace('<h1>', `<style>
+    #before::before { content: '1. ' } #after span::after { content: '\\2192' } #logo { text-indent: -9999px; background: url(/logo.png) no-repeat } #pushed { text-indent: -9999px }
+    #none span { font-size: 0 } #clip span { clip-path: inset(50%) } #cut span { display: inline-block; width: 0; height: 1em; overflow: hidden } #blur span { filter: blur(9px) } #empty::before { content: '' } #link span::after { content: '#' }
+    </style>${h}<h1>`);
+  const not = ['before', 'after', 'logo', 'pushed', 'none', 'clip', 'cut', 'blur'];
+  const pairs = [['Git<b>Hub</b> now', 'GitHub now'], ['<a>Bring</a>? Yes', 'Bring? Yes'], ['<span style="text-transform: capitalize">what to bring</span>', 'What To Bring'], ['<span style="text-transform: lowercase">QUIET</span>', 'quiet']];
+  const two = (i) => pairs.map((p, n) => `<h2 id="p${n}">${p[i]}</h2>`).join('').replaceAll('<b>', '<b style="color: inherit">');
+  const { page, visit, wear } = await open(t, { '/not': page_([...not, 'empty', 'link'].map((id) => `<h2 id="${id}">Some <span>words</span></h2>`).join('')), '/a': page_(two(0)), '/b': page_(two(1)) });
+  const image = (id) => page.evaluate((i) => getComputedStyle(document.getElementById(i)).borderImageSource, id);
+  await visit('/not');
+  await wear();
+  await until(async () => /url/.test(await image('empty')), 'one with nothing in the way is drawn');
+  await until(async () => /url/.test(await image('link')), 'one with a link mark is too');
+  assert.notEqual(await page.evaluate(() => getComputedStyle(document.querySelector('#link span'), '::after').webkitTextFillColor), 'rgba(0, 0, 0, 0)', 'which still shows');
+  for (const id of not) {
+    assert.ok(await image(id) === 'none', `#${id} is left as it was`);
+    assert.notEqual(await page.evaluate((i) => getComputedStyle(document.getElementById(i)).webkitTextFillColor, id), 'rgba(0, 0, 0, 0)', id);
+  }
+  const drawings = [];
+  for (const path of ['/a', '/b']) {
+    await visit(path);
+    await wear();
+    for (const n of pairs.keys()) await until(async () => /url/.test(await image(`p${n}`)), `${path} ${n} is drawn`);
+    drawings.push(await Promise.all(pairs.map((_, n) => image(`p${n}`))));
+  }
+  for (const [n, p] of pairs.entries()) assert.ok(drawings[0][n] === drawings[1][n], `${p[0]} is drawn as "${p[1]}"`);
+});
