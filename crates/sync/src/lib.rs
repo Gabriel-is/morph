@@ -427,8 +427,10 @@ impl Store {
         Ok(all)
     }
 
+    /// Only real sites: each one names a file, and a hacked device could send
+    /// `/any/path`.
     pub fn morphs(&self) -> impl Iterator<Item = &str> {
-        self.docs.keys().filter(|i| i.kind == "morph").map(|i| i.name.as_str())
+        self.docs.keys().filter(|i| i.kind == "morph" && morph_lens::is_site(&i.name)).map(|i| i.name.as_str())
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<Value>> {
@@ -793,7 +795,9 @@ fn visible(doc: &mut AutoCommit, when: &History) -> Result<Vec<Value>> {
 fn one_value_each(doc: &AutoCommit, change: ChangeHash) -> Result<()> {
     let mine = |all: Vec<(Stored, ObjId)>| all.len() > 1 && all.iter().filter(|(_, id)| doc.hash_for_opid(id) == Some(change)).count() > 1;
     let list = &blank().calls;
-    ensure!(!mine(doc.get_all(ROOT, "value")?), "one place set twice");
+    for key in doc.keys(ROOT) {
+        ensure!(!mine(doc.get_all(ROOT, key)?), "one place set twice");
+    }
     if calls(doc).is_ok() {
         for i in 0..doc.length(list) {
             ensure!(!mine(doc.get_all(list, i)?), "one place set twice");
