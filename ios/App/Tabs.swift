@@ -42,11 +42,10 @@ import WebKit
 
     /// A window a page opened. Nil for one the page didn't open from view, or
     /// too many: it's told that the window was refused.
-    /// `form` is where the form goes that opens it, if one does.
-    func window(from p: Page, _ c: WKWebViewConfiguration, form: URL? = nil) -> WKWebView? {
+    func window(from p: Page, _ c: WKWebViewConfiguration) -> WKWebView? {
         guard p === current else { return nil }
         let new = add(after: p)
-        let w = new.become(windowOf: p, c, form: form)
+        let w = new.become(windowOf: p, c)
         if !typing { show(new) }
         return w
     }
