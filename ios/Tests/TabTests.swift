@@ -841,6 +841,70 @@ import XCTest
         XCTAssertEqual(n, 2)
     }
 
+    /// Two steps of a checkout with the same address, and a tab that wakes up on
+    /// the second. Whatever happens before the yes, it's for what was asked last.
+    func testAYesIsForOneForm() async throws {
+        enum Way { case forwardAgain, backAfterYes, pageEnds }
+        for way in [Way.forwardAgain, .backAfterYes, .pageEnds] {
+            try await tell("__clear")
+            let e = engine()
+            let t = tabs(e)
+            t.awake = 1
+            let p = t.current
+            func sent() async throws -> [String] { try await arrived().filter { $0.method == "POST" }.map { $0.body } }
+            func question() async throws {
+                try await until("the question") { p.trouble == .sentForm(site) }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            try await opened(p, "/step")
+            for n in ["n=1", "n=2"] {
+                try await js(p, "document.forms[0].n.value = '\(n.suffix(1))'; document.forms[0].submit()")
+                try await until(n) { p.title == n && !p.loading }
+            }
+            try await Task.sleep(for: .seconds(1))
+            var last: String? = "n=1"
+            if way == .pageEnds {
+                await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+                p.back()
+                // WebKit may still have the first page whole; then there's nothing to ask.
+                try await until("an answer") { p.trouble != nil || p.title == "n=1" }
+                guard p.trouble != nil else { continue }
+                try await question()
+                let pid = try XCTUnwrap(p.web!.value(forKey: "_webProcessIdentifier") as? pid_t)
+                XCTAssertGreaterThan(pid, 1)
+                XCTAssertEqual(kill(pid, SIGKILL), 0)
+                try await Task.sleep(for: .seconds(1))
+                try await question()
+            } else {
+                t.open()
+                await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+                t.show(p)
+                try await question()
+                if way == .forwardAgain {
+                    p.back()
+                    try await question()
+                    p.web!.goForward() // a swipe
+                    try await question()
+                    last = "n=2"
+                } else {
+                    p.reload() // yes, and at once:
+                    p.back()
+                    try await question()
+                    last = nil // whichever it got to
+                }
+            }
+            var log = try await sent()
+            XCTAssertEqual(log, ["n=1", "n=2"], "\(way)")
+            p.reload()
+            try await until("it to go out, \(way)") { try await sent().count > 2 }
+            try await until("the page, \(way)") { p.trouble == nil && !p.loading && p.web?.url != nil }
+            try await Task.sleep(for: .milliseconds(300))
+            log = try await sent()
+            XCTAssertEqual(log, ["n=1", "n=2", last ?? log[2]], "\(way)")
+            XCTAssertEqual(p.title, log[2], "\(way)")
+        }
+    }
+
     /// Banks and shops do this to pay.
     func testAFormThatOpensAWindowIsSentOnceAndThenAsks() async throws {
         // Straight there, or sent on by the shop, also to another site.
