@@ -438,7 +438,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         guard let t = Trouble(e, asked: url) else {
             // Given up, or the page on screen went somewhere else instead: that
             // page is still here. Unless you've asked for another since.
-            if n === asked || !w.isLoading, let shown, !failed { url = shown }
+            if waiting == nil, n === asked || !w.isLoading, let shown, !failed { url = shown }
             return
         }
         // The bar keeps the address that failed, to fix or try again.
