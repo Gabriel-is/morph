@@ -2,10 +2,9 @@
 //! Before exchanging changes, `absorb` picks up what the person did to them;
 //! afterwards `write` puts the result back.
 
-use crate::{Store, common};
+use crate::{Item, Store, guarded};
 use anyhow::{Context, Result, bail};
 use morph_lens::Kept;
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -39,7 +38,7 @@ impl Store {
             if self.files.get(site) == Some(file) {
                 continue;
             }
-            match self.absorb_one(site, file, now) {
+            match self.keep_file(file, now) {
                 Ok(()) => {
                     self.files.insert(site.clone(), file.clone());
                 }
@@ -51,6 +50,7 @@ impl Store {
             match self.forget(&site, now) {
                 Ok(()) => {
                     self.files.remove(&site);
+                    self.saw_all(&site);
                 }
                 Err(e) => wrong.push(format!("{site}: {e:#}")),
             }
@@ -58,30 +58,23 @@ impl Store {
         Ok(wrong)
     }
 
-    fn absorb_one(&mut self, site: &str, file: &Kept, now: u64) -> Result<()> {
-        // What another device sent since isn't in the file, and that doesn't
-        // mean the person removed it.
-        let base = self.files.get(site).map(|k| k.calls.clone()).unwrap_or_default();
-        let calls = match self.morph(site) {
-            Ok(here) => {
-                let here = here.map(|m| m.kept.calls).unwrap_or_default();
-                if here == base { file.calls.clone() } else { redo(&base, &file.calls, &here) }
-            }
-            // What's here can't be used, and this can.
-            Err(_) => file.calls.clone(),
-        };
-        // Too many together: the person's own version is what they see.
-        self.keep(&Kept::new(site, &json!(calls)).unwrap_or_else(|_| file.clone()), now)
+    /// The file, or its absence, has everything in it that's here.
+    fn saw_all(&mut self, site: &str) {
+        if let Some(doc) = self.docs.get_mut(&Item::morph(site)) {
+            self.seen.insert(site.to_owned(), doc.get_heads());
+        }
     }
 
     pub fn write(&mut self, profile: &Path) -> Result<Wrote> {
+        let read = |site: &str| std::fs::read(Kept::file(profile, site)).ok();
+        let sites: Vec<_> = self.morphs().map(|s| (s.to_owned(), read(s))).collect();
         let (disk, _) = on_disk(profile, !self.files.is_empty())?;
         let mut wrote = Wrote::default();
-        for site in self.morphs().map(str::to_owned).collect::<Vec<_>>() {
+        for (site, bytes) in sites {
             let was = self.files.get(&site);
             // Edited since `absorb`, or unreadable: that's the person's. The
             // next `absorb` looks at it.
-            if disk.get(&site) != was || (was.is_none() && !missing(profile, &site)) {
+            if disk.get(&site) != was || (was.is_none() && !missing(profile, &site)) || read(&site) != bytes {
                 continue;
             }
             match self.write_one(profile, &site) {
@@ -94,8 +87,10 @@ impl Store {
     }
 
     fn write_one(&mut self, profile: &Path, site: &str) -> Result<bool> {
-        match self.morph(site)?.map(|m| m.kept) {
-            now if now.as_ref() == self.files.get(site) => return Ok(false),
+        let (now, has) = guarded(|| self.merged(site))?.map(|(m, has)| (m.kept, has)).unzip();
+        let wrote = now.as_ref() != self.files.get(site);
+        match now {
+            _ if !wrote => {}
             Some(k) => {
                 k.save(profile)?;
                 self.files.insert(site.to_owned(), k);
@@ -107,36 +102,10 @@ impl Store {
                 self.files.remove(site);
             }
         }
-        Ok(true)
-    }
-}
-
-/// The person turned `base` into `file`; do the same to `here`.
-fn redo(base: &[Value], file: &[Value], here: &[Value]) -> Vec<Value> {
-    let kept = common(base, file);
-    let there = common(base, here);
-    let in_here = |b: usize| there.iter().find(|t| t.0 == b).map(|t| t.1);
-    let removed: Vec<usize> = (0..base.len()).filter(|b| !kept.iter().any(|k| k.0 == *b)).filter_map(in_here).collect();
-    // Calls another device added. One the person added too is one call.
-    let mut theirs: Vec<&Value> = here.iter().enumerate().filter(|(h, _)| !there.iter().any(|t| t.1 == *h)).map(|(_, c)| c).collect();
-    // What the person added, after the call it follows; 0 is the start.
-    let mut added: Vec<Vec<&Value>> = vec![vec![]; here.len() + 1];
-    let mut after = 0;
-    for (j, call) in file.iter().enumerate() {
-        if let Some(k) = kept.iter().find(|k| k.1 == j) {
-            after = in_here(k.0).map_or(after, |h| h + 1);
-        } else if let Some(t) = theirs.iter().position(|c| *c == call) {
-            theirs.remove(t);
-        } else {
-            added[after].push(call);
+        match has {
+            Some(has) => _ = self.seen.insert(site.to_owned(), has),
+            None => self.saw_all(site),
         }
+        Ok(wrote)
     }
-    let mut out: Vec<Value> = added[0].iter().copied().cloned().collect();
-    for (h, call) in here.iter().enumerate() {
-        if !removed.contains(&h) {
-            out.push(call.clone());
-        }
-        out.extend(added[h + 1].iter().copied().cloned());
-    }
-    out
 }

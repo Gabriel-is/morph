@@ -97,7 +97,8 @@ pub struct Report {
 pub struct Merged {
     pub kept: Kept,
     /// Together the edits are more than a morph may hold. This is the latest
-    /// version that fits, and the person has to choose.
+    /// version that fits, and the person has to choose. `keep` is that choice;
+    /// a change to the file (files.rs) isn't.
     pub choose: bool,
 }
 
@@ -185,11 +186,14 @@ pub struct Store {
     last: u64,
     /// The morphs as this profile's files had them (files.rs).
     files: BTreeMap<String, Kept>,
+    /// And the newest edits those files had in them, or whose forgetting took
+    /// the file away.
+    seen: BTreeMap<String, Vec<ChangeHash>>,
 }
 
 impl Store {
     pub fn new(me: Device) -> Self {
-        Store { me, round: 0, docs: BTreeMap::new(), last: 0, files: BTreeMap::new() }
+        Store { me, round: 0, docs: BTreeMap::new(), last: 0, files: BTreeMap::new(), seen: BTreeMap::new() }
     }
 
     // ---- Edits made here. `now` is in ms since 1970. ----
@@ -201,42 +205,30 @@ impl Store {
     }
 
     fn put_calls(&mut self, site: &str, new: &[Value], now: u64) -> Result<()> {
-        self.edit(Item::morph(site), now, |e| {
-            let when = History::of(&mut e.doc);
-            let list = calls(&e.doc)?;
-            let over = gone(&e.doc, &when)?;
-            if forgotten(&e.doc, &when)?.is_some() {
-                e.room(0);
-                e.doc.put(ROOT, "gone", 0)?;
-            }
-            // A new morph after a forget. In the old calls' places, a change
-            // made elsewhere to one of those could hide a new one.
-            if over {
-                for i in (0..e.doc.length(&list)).rev() {
-                    e.room(0);
-                    e.doc.delete(&list, i)?;
-                }
-            }
-            for step in steps(&rows(&e.doc, &when)?, new) {
-                match step {
-                    Step::Remove(i) => {
-                        e.room(0);
-                        e.doc.delete(&list, i)?;
-                    }
-                    Step::Replace(i, c) => {
-                        let c = c.to_string();
-                        e.room(c.len());
-                        e.doc.put(&list, i, c)?;
-                    }
-                    Step::Insert(i, c) => {
-                        let c = c.to_string();
-                        e.room(c.len());
-                        e.doc.insert(&list, i, c)?;
-                    }
-                }
-            }
-            Ok(())
-        })
+        self.edit(Item::morph(site), now, |e| arrange(e, new))
+    }
+
+    /// The person changed the file, which may not have what arrived since. So
+    /// this is an edit made apart: on what the file had in it, and then joined.
+    fn keep_file(&mut self, file: &Kept, now: u64) -> Result<()> {
+        let item = Item::morph(&file.site);
+        let mut doc = self.docs.get(&item).cloned().unwrap_or_default();
+        let mut knew = match self.seen.get(&file.site) {
+            Some(seen) if !seen.is_empty() => doc.fork_at(seen)?,
+            _ => AutoCommit::new(),
+        };
+        // It would use the numbers of this device's own later edits again.
+        let me = self.actor();
+        let mine = |d: &mut AutoCommit| d.get_changes_meta(&[]).iter().filter(|c| *c.actor == me).count();
+        if mine(&mut doc) != mine(&mut knew) {
+            self.round += 1;
+        }
+        let mut knew = self.edit_on(knew, now, |e| arrange(e, &file.calls))?;
+        let new: Vec<_> = knew.get_changes(&[]).into_iter().filter(|c| doc.get_change_by_hash(&c.hash()).is_none()).collect();
+        doc.apply_changes(new)?;
+        self.docs.insert(item, doc);
+        self.seen.insert(file.site.clone(), knew.get_heads());
+        Ok(())
     }
 
     pub fn forget(&mut self, site: &str, now: u64) -> Result<()> {
@@ -256,13 +248,23 @@ impl Store {
     }
 
     fn edit(&mut self, item: Item, now: u64, f: impl FnOnce(&mut Edit) -> Result<()>) -> Result<()> {
+        let doc = self.docs.get(&item).cloned().unwrap_or_default();
+        let doc = self.edit_on(doc, now, f)?;
+        self.docs.insert(item, doc);
+        Ok(())
+    }
+
+    fn actor(&self) -> ActorId {
+        ActorId::from([&self.me[..], &self.round.to_be_bytes()].concat())
+    }
+
+    fn edit_on(&mut self, mut doc: AutoCommit, now: u64, f: impl FnOnce(&mut Edit) -> Result<()>) -> Result<AutoCommit> {
         // Time and a counter in one: always after everything seen so far.
         let at = now.max(self.last + 1);
-        let mut doc = self.docs.get(&item).cloned().unwrap_or_default();
         if doc.get_change_by_hash(&blank().start.hash()).is_none() {
             doc.apply_changes([blank().start.clone()])?;
         }
-        act_as(&mut doc, ActorId::from([&self.me[..], &self.round.to_be_bytes()].concat()))?;
+        act_as(&mut doc, self.actor())?;
         let before = doc.get_heads();
         let mut e = Edit { doc, at, bytes: 0, ops: 0 };
         f(&mut e)?;
@@ -272,8 +274,7 @@ impl Store {
             size::check(c.raw_bytes())?;
         }
         self.last = e.at;
-        self.docs.insert(item, e.doc);
-        Ok(())
+        Ok(e.doc)
     }
 
     // ---- What it comes to ----
@@ -281,10 +282,11 @@ impl Store {
     /// None: this site has no morph, or none this version may use. An error:
     /// there is something, but no version of it is usable.
     pub fn morph(&self, site: &str) -> Result<Option<Merged>> {
-        guarded(|| self.merged(site))
+        Ok(guarded(|| self.merged(site))?.map(|m| m.0))
     }
 
-    fn merged(&self, site: &str) -> Result<Option<Merged>> {
+    /// Also the newest edits that are in it.
+    fn merged(&self, site: &str) -> Result<Option<(Merged, Vec<ChangeHash>)>> {
         let Some(doc) = self.docs.get(&Item::morph(site)) else { return Ok(None) };
         let mut doc = doc.clone();
         let when = History::of(&mut doc);
@@ -293,13 +295,13 @@ impl Store {
             return Ok(None);
         }
         if let Ok(kept) = Kept::new(site, &json!(now)) {
-            return Ok(Some(Merged { kept, choose: false }));
+            return Ok(Some((Merged { kept, choose: false }, doc.get_heads())));
         }
         // Each call is fine, so together they're too many.
         for hash in when.latest_first().into_iter().take(LOOK_BACK) {
             let calls = visible(&doc.fork_at(&[hash][..])?, &when)?;
             if !calls.is_empty() && let Ok(kept) = Kept::new(site, &json!(calls)) {
-                return Ok(Some(Merged { kept, choose: true }));
+                return Ok(Some((Merged { kept, choose: true }, vec![hash])));
             }
         }
         bail!("too many changes, and no recent version that fits")
@@ -333,7 +335,8 @@ impl Store {
         let Some(doc) = self.docs.get(&Item::setting(name)) else { return Ok(None) };
         let mut doc = doc.clone();
         let when = History::of(&mut doc);
-        Ok(latest(&doc, &ROOT, "value", &when)?.and_then(|(v, _)| serde_json::from_str(v.as_str()?).ok()).filter(|v| fits(name, v)))
+        let usable = |v: &ScalarValue| serde_json::from_str(v.as_str()?).ok().filter(|v| fits(name, v));
+        Ok(latest(&doc, &ROOT, "value", &when, usable)?.map(|l| l.0))
     }
 
     // ---- Between devices ----
@@ -459,7 +462,11 @@ impl Store {
             if !ours || !doc.get_changes_meta(&[]).iter().any(|c| ahead(c.timestamp)) {
                 continue;
             }
-            if let Err(e) = guarded(|| next.redo(item, doc, now, ahead)) {
+            let done = guarded(|| {
+                next.redo(item, doc, now, ahead)?;
+                next.look_again(item, doc)
+            });
+            if let Err(e) = done {
                 next.docs.insert(item.clone(), doc.clone());
                 failed.push(format!("{:?} {:?}: {e:#}", item.kind, item.name));
             }
@@ -483,11 +490,33 @@ impl Store {
                 was if was.is_empty() => self.forget(&item.name, now),
                 was => self.put_calls(&item.name, &was, now),
             }
-        } else if let Some((v, _)) = latest(old, &ROOT, "value", &when)? {
+        } else if let Some((v, _)) = latest(old, &ROOT, "value", &when, |v| Some(v.clone()))? {
             self.edit(item.clone(), now, |e| Ok(e.doc.put(ROOT, "value", v)?))
         } else {
             Ok(())
         }
+    }
+
+    /// `old` was made again, and the edits this morph's file had in it may
+    /// have new names.
+    fn look_again(&mut self, item: &Item, old: &mut AutoCommit) -> Result<()> {
+        if item.kind != "morph" {
+            return Ok(());
+        }
+        let (Some(seen), Some(new)) = (self.seen.get(&item.name), self.docs.get_mut(item)) else { return Ok(()) };
+        let when = History::of(old);
+        let heads = if visible(&old.fork_at(seen)?, &when)? == visible(old, &when)? {
+            new.get_heads()
+        } else {
+            // The file lacked something, so go by the edits that are still the
+            // same. What the file had beyond those is then added on both sides,
+            // which is once.
+            let had: HashSet<_> = seen.iter().flat_map(|h| when.known_to(*h)).filter(|h| new.get_change_by_hash(h).is_some()).collect();
+            let older: HashSet<_> = had.iter().flat_map(|h| when.after[h].clone()).collect();
+            had.difference(&older).copied().collect()
+        };
+        self.seen.insert(item.name.clone(), heads);
+        Ok(())
     }
 }
 
@@ -551,14 +580,20 @@ fn calls(doc: &AutoCommit) -> Result<ObjId> {
 }
 
 /// Of the values set at the same place by devices that didn't know of each
-/// other, the later one.
-fn latest(doc: &AutoCommit, obj: &ObjId, at: impl Into<Prop>, when: &History) -> Result<Option<(ScalarValue, When)>> {
+/// other, the latest that `read` can use.
+fn latest<T>(doc: &AutoCommit, obj: &ObjId, at: impl Into<Prop>, when: &History, read: impl Fn(&ScalarValue) -> Option<T>) -> Result<Option<(T, When)>> {
     let all = doc.get_all(obj, at)?;
-    let scalars = all.into_iter().filter_map(|(v, id)| match v {
-        Stored::Scalar(s) => Some((s.into_owned(), when.when.get(&doc.hash_for_opid(&id)?)?.clone())),
+    let usable = all.into_iter().filter_map(|(v, id)| match v {
+        Stored::Scalar(s) => Some((read(&s)?, when.when.get(&doc.hash_for_opid(&id)?)?.clone())),
         Stored::Object(_) => None,
     });
-    Ok(scalars.max_by(|a, b| a.1.cmp(&b.1)))
+    Ok(usable.max_by(|a, b| a.1.cmp(&b.1)))
+}
+
+/// A call as it's stored, if it passes the check a new one gets.
+fn call(v: &ScalarValue) -> Option<Value> {
+    let call: Value = serde_json::from_str(v.as_str()?).ok()?;
+    Kept::new("any.site", &json!([call])).ok()?.calls.pop()
 }
 
 /// The calls that may be used, in order. One that fails the check is left out,
@@ -571,10 +606,7 @@ fn rows(doc: &AutoCommit, when: &History) -> Result<Vec<Row>> {
     let mut same: HashMap<String, Vec<usize>> = HashMap::new();
     let mut known: HashMap<ChangeHash, HashSet<ChangeHash>> = HashMap::new();
     for i in 0..doc.length(&list) {
-        let Some((v, w)) = latest(doc, &list, i, when)? else { continue };
-        let Some(call) = v.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()) else { continue };
-        let Ok(checked) = Kept::new("any.site", &json!([call])) else { continue };
-        let call = checked.calls[0].clone();
+        let Some((call, w)) = latest(doc, &list, i, when, call)? else { continue };
         let places = same.entry(call.to_string()).or_default();
         let mut apart = |a: ChangeHash, b: ChangeHash| {
             a != b && [(a, b), (b, a)].iter().all(|(x, y)| !known.entry(*x).or_insert_with(|| when.known_to(*x)).contains(y))
@@ -594,15 +626,19 @@ fn rows(doc: &AutoCommit, when: &History) -> Result<Vec<Row>> {
 }
 
 fn forgotten(doc: &AutoCommit, when: &History) -> Result<Option<When>> {
-    Ok(latest(doc, &ROOT, "gone", when)?.filter(|(v, _)| v.as_i64().is_some_and(|at| at > 0)).map(|(_, w)| w))
+    Ok(latest(doc, &ROOT, "gone", when, ScalarValue::as_i64)?.filter(|(at, _)| *at > 0).map(|(_, w)| w))
 }
 
 /// Forgotten, and not touched since.
 fn gone(doc: &AutoCommit, when: &History) -> Result<bool> {
     let Some(forgotten) = forgotten(doc, when)? else { return Ok(false) };
+    let any = |_: &ScalarValue| Some(());
+    if latest(doc, &ROOT, "touched", when, any)?.is_some_and(|(_, w)| w > forgotten) {
+        return Ok(false);
+    }
     let list = calls(doc)?;
     for i in 0..doc.length(&list) {
-        if latest(doc, &list, i, when)?.is_some_and(|(_, w)| w > forgotten) {
+        if latest(doc, &list, i, when, any)?.is_some_and(|(_, w)| w > forgotten) {
             return Ok(false);
         }
     }
@@ -615,6 +651,50 @@ fn visible(doc: &AutoCommit, when: &History) -> Result<Vec<Value>> {
         return Ok(vec![]);
     }
     Ok(rows(doc, when)?.into_iter().map(|r| r.call).collect())
+}
+
+/// Make a morph's list exactly these calls.
+fn arrange(e: &mut Edit, new: &[Value]) -> Result<()> {
+    let when = History::of(&mut e.doc);
+    let list = calls(&e.doc)?;
+    let over = gone(&e.doc, &when)?;
+    if forgotten(&e.doc, &when)?.is_some() {
+        e.room(0);
+        e.doc.put(ROOT, "gone", 0)?;
+    }
+    // A new morph after a forget. In the old calls' places, a change
+    // made elsewhere to one of those could hide a new one.
+    if over {
+        for i in (0..e.doc.length(&list)).rev() {
+            e.room(0);
+            e.doc.delete(&list, i)?;
+        }
+    }
+    let steps = steps(&rows(&e.doc, &when)?, new);
+    // What's removed leaves nothing with a date, and `gone` needs one.
+    if steps.iter().any(|s| matches!(s, Step::Remove(_))) {
+        e.room(0);
+        e.doc.put(ROOT, "touched", e.at as i64)?;
+    }
+    for step in steps {
+        match step {
+            Step::Remove(i) => {
+                e.room(0);
+                e.doc.delete(&list, i)?;
+            }
+            Step::Replace(i, c) => {
+                let c = c.to_string();
+                e.room(c.len());
+                e.doc.put(&list, i, c)?;
+            }
+            Step::Insert(i, c) => {
+                let c = c.to_string();
+                e.room(c.len());
+                e.doc.insert(&list, i, c)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug)]

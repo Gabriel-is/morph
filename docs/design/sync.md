@@ -67,7 +67,8 @@ Gabe decided on 2026-12-27 that it syncs. It's the most private list Morph has, 
 - **Never:** private windows, or pages only an agent opened off-screen.
 - **Kept 90 days,** as on each device today, then dropped everywhere.
 - **Clearing works everywhere.** Clearing an hour, a site or everything sends a "cleared" change. Each device erases what it covers, and refuses late arrivals from before it. A device that's off erases when it's next on, and the window says which ones haven't yet. An erased entry isn't kept in any item's history, unlike a morph's.
-- **Sealed copies must become useless too,** since a carrier may keep them. History is sealed with its own key per week, given to the paired devices under the vault key and never saved by a carrier in readable form. When a week expires or is cleared, every device forgets that key. When only part of a week is cleared, what's left is sealed again under a new one.
+- **Sealed copies must become useless too,** since a carrier may keep everything it ever passed on. So history isn't sealed with the vault key, or with any key that once travelled sealed under it: whoever kept both could open them later. Each week has a key of its own, made on the devices from a chain that only runs forwards. When a week expires or is cleared, every device forgets its key, and what's left of a partly cleared week is sealed again under a new one.
+  **To settle before B5b:** how a new device, a removal or the recovery code hands over these keys without leaving a carrier something a device could still open afterwards.
 - **Timing gives you away.** A change per page would tell a carrier when you browse. History goes in batches of a fixed size, at set times or along with other changes, never page by page.
 - **A switch per device,** "Share this device's history", on by default. Turning it off offers to erase what it already shared.
 - **Encrypted while the phone is locked,** and left out of backups, like the phone's own history today.
@@ -151,7 +152,7 @@ A synced setting must never be a way around a question Morph asks the person. So
 - **Blindness:** put known words in every kind of item, then search everything the carrier and the network saw. The control run, with sealing off, must find them.
 - **Hostile carrier:** drop, repeat, reorder, corrupt and replay changes. Each is noticed.
 - **Removal:** a removed device with every sealed change still can't read the later ones. A device that was offline during the removal loses nothing. Two devices removing each other, and two new keys made apart, end in one agreed list.
-- **History:** clear a site on one device while another is off: when it's back, the site is gone from both, and an old copy played back doesn't return it. The carrier's sealed copy can't be opened with any key a device still has. A private window's pages never appear. Watching when and how much is sent doesn't show when pages were opened.
+- **History:** clear a site on one device while another is off: when it's back, the site is gone from both, and an old copy played back doesn't return it. With everything a carrier ever passed on and every key any device still has, the cleared pages can't be opened. A private window's pages never appear. Watching when and how much is sent doesn't show when pages were opened.
 - **Coming back late:** a device returns after 90 days, and a kind this version doesn't know passes through a removal and a new key unharmed.
 - **A stolen phone fights back:** it removes the computer that removed it. It still can't read anything new, and the computer loses nothing.
 - **Safety:** a hacked device sends a tracking exception, an agent approval and a morph with a script. None takes effect.
