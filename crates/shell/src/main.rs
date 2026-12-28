@@ -22,6 +22,7 @@ mod import;
 mod keychain;
 mod lenses;
 mod linkparams;
+mod lists;
 mod cookies;
 mod loopback;
 mod marks;
@@ -178,7 +179,7 @@ fn main() {
     }
     if !off && !own_lists {
         match adblock::init_bundled() {
-            Ok((versions, ms)) => log!("morph: adblock: bundled lists ({versions}), loaded in {ms} ms"),
+            Ok((versions, ms)) => log!("morph: adblock: {versions}, loaded in {ms} ms"),
             Err(e) => log!("morph: adblock: no bundled lists, only the built-in trackers are blocked: {e}"),
         }
     }

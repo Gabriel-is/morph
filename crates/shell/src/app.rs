@@ -147,6 +147,7 @@ wrap_browser_process_handler! {
             crate::quit::configure(self.config.stuck_windows);
             crate::applinks::configure(self.config.test_app_link);
             crate::tabs::configure(&self.config);
+            crate::lists::configure(&self.config);
             crate::session::configure(&self.config);
             assert!(crate::surface::start(&self.config, &mut client(None)), "failed to create browser");
         }
@@ -420,6 +421,7 @@ fn left(id: i32) {
     }
     // Last browser gone: the app is done.
     if empty {
+        crate::lists::stop();
         quit_message_loop();
     }
 }
@@ -500,6 +502,7 @@ pub fn close_all_browsers() {
     // "Leave site?" may already be on show.
     crate::quit::answer_all(true);
     if open.is_empty() {
+        crate::lists::stop();
         quit_message_loop();
     }
     for b in open {

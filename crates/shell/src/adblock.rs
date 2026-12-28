@@ -17,12 +17,12 @@ use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request as AbRequest;
 use cef::*;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Read-only after startup; `Engine` is `Send + Sync` with the crate's
-/// `single-thread` feature off, so the hot path takes no lock.
-static ENGINE: OnceLock<Engine> = OnceLock::new();
+/// The lists. Newer ones may take their place while Morph runs (lists.rs), so
+/// a request takes its own handle and holds the lock only for that.
+static ENGINE: RwLock<Option<Arc<Engine>>> = RwLock::new(None);
 /// The compiled-in tracker floor.
 static FLOOR: OnceLock<Engine> = OnceLock::new();
 const FLOOR_LIST: &str = include_str!("tracker-floor.txt");
@@ -35,8 +35,16 @@ pub struct Loaded {
     pub millis: u128,
 }
 
+fn lists() -> Option<Arc<Engine>> {
+    ENGINE.read().unwrap().clone()
+}
+
+pub fn replace(engine: Engine) {
+    *ENGINE.write().unwrap() = Some(Arc::new(engine));
+}
+
 /// Rules in a list: not blank, comments or the `[Adblock Plus]` header.
-fn count_rules(text: &str) -> usize {
+pub fn count_rules(text: &str) -> usize {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!') && !l.starts_with('[')).count()
 }
 
@@ -97,18 +105,25 @@ pub fn check_websocket_extension(dir: std::path::PathBuf) {
     });
 }
 
-/// Load the lists compiled into the app bundle; returns their versions and
-/// the load time in ms. Errors leave only the floor.
+/// Load the newer of the lists compiled into the app bundle and the ones
+/// fetched since; returns which, with their versions, and the load time in ms.
+/// Errors leave only the floor.
 pub fn init_bundled() -> Result<(String, u128), String> {
     let started = std::time::Instant::now();
     let dir = resources().ok_or("no app folder")?.join("filters");
+    let versions = std::fs::read_to_string(dir.join("VERSION.txt")).unwrap_or_default().trim().to_string();
+    if let Some((engine, versions)) = crate::lists::fetched(&versions) {
+        replace(engine);
+        crate::lists::using(&versions);
+        return Ok((format!("fetched lists ({versions})"), started.elapsed().as_millis()));
+    }
     let file = dir.join("filters.dat");
     let data = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let mut engine = Engine::new_with_filter_set(FilterSet::new(false));
     engine.deserialize(&data).map_err(|e| format!("{}: {e:?}", file.display()))?;
-    ENGINE.set(engine).map_err(|_| "adblock already initialised".to_string())?;
-    let versions = std::fs::read_to_string(dir.join("VERSION.txt")).unwrap_or_default();
-    Ok((versions.trim().to_string(), started.elapsed().as_millis()))
+    replace(engine);
+    crate::lists::using(&versions);
+    Ok((format!("bundled lists ({versions})"), started.elapsed().as_millis()))
 }
 
 /// Load every `.txt` filter list in `dir`. Errors leave only the floor.
@@ -130,30 +145,28 @@ pub fn init(dir: &Path) -> Result<Loaded, String> {
         rules += count_rules(&text);
         set.add_filter_list(text, ParseOptions::default());
     }
-    ENGINE
-        .set(Engine::new_with_filter_set(set))
-        .map_err(|_| "adblock already initialised".to_string())?;
+    replace(Engine::new_with_filter_set(set));
     Ok(Loaded { lists: entries.len(), rules, millis: started.elapsed().as_millis() })
 }
 
 /// Are there lists, not only the built-in one?
 pub fn has_lists() -> bool {
-    ENGINE.get().is_some()
+    ENGINE.read().unwrap().is_some()
 }
 
 /// What to hide on the page at `url`.
 pub fn cosmetic(url: &str) -> Option<adblock::cosmetic_filter_cache::UrlSpecificResources> {
-    ENGINE.get().map(|e| e.url_cosmetic_resources(url))
+    lists().map(|e| e.url_cosmetic_resources(url))
 }
 
 /// The lists' general selectors about these class names and ids, but not the
 /// ones in `keep`.
 pub fn cosmetic_for(classes: &[&str], ids: &[&str], keep: &std::collections::HashSet<String>) -> Vec<String> {
-    ENGINE.get().map(|e| e.hidden_class_id_selectors(classes, ids, keep)).unwrap_or_default()
+    lists().map(|e| e.hidden_class_id_selectors(classes, ids, keep)).unwrap_or_default()
 }
 
 pub fn enabled() -> bool {
-    FLOOR.get().is_some() || ENGINE.get().is_some()
+    FLOOR.get().is_some() || has_lists()
 }
 
 /// (blocked, checked) so far.
@@ -189,7 +202,8 @@ pub fn should_block(url: &str, source: &str, kind: &str, method: &str) -> bool {
     let Ok(req) = AbRequest::new(url, source, kind, method) else { return false };
     CHECKED.fetch_add(1, Ordering::Relaxed);
     // Floor first: a list's exceptions apply only to that list's own rules.
-    let hit = [&FLOOR, &ENGINE].iter().any(|e| e.get().is_some_and(|e| e.check_network_request(&req).should_block()));
+    let blocks = |e: &Engine| e.check_network_request(&req).should_block();
+    let hit = FLOOR.get().is_some_and(blocks) || lists().is_some_and(|e| blocks(&e));
     if hit {
         BLOCKED.fetch_add(1, Ordering::Relaxed);
     }
