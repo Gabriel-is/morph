@@ -58,7 +58,7 @@ A merge without errors can still be a bad result, so each kind has its own rule:
 
 **A merged morph can get too big.** `crates/lens` refuses one with more than 50 steps. If merging passes that, every device keeps using the version with the later change, keeps the other in history, and asks you to choose.
 
-**Deleting** leaves a marker, so an old copy can't bring the item back. Markers are dropped once every paired device has seen them. A device not seen for 90 days stops counting; if it returns, it starts from a fresh copy, and anything it changed meanwhile is shown to you, not merged silently.
+**Deleting** leaves a marker, so an old copy can't bring the item back. The marker stays when the item is made again, and hides everything from before it. Only an edit made later on a device that hadn't heard keeps what that device still had. Markers are dropped once every paired device has seen them. A device not seen for 90 days stops counting; if it returns, it starts from a fresh copy, and anything it changed meanwhile is shown to you, not merged silently.
 
 ### 2b. Browsing history
 Gabe decided on 2026-12-27 that it syncs. It's the most private list Morph has, and by far the fastest growing, so it gets rules of its own.

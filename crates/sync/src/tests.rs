@@ -537,7 +537,9 @@ fn mending_the_clock_loses_nothing_even_when_a_morph_is_too_big() {
         assert_eq!(s.morph("other.test").unwrap().unwrap().kept.calls, [css(1)]);
         assert_eq!(s.setting("theme").unwrap(), Some(json!("sweater")));
         assert!(s.morph(SITE).unwrap().unwrap().choose);
-        assert!(s.versions(SITE).unwrap().iter().any(|v| v.calls.len() == 60));
+        for whole in [of("a", 30), of("b", 30)] {
+            assert!(s.versions(SITE).unwrap().iter().any(|v| v.calls == whole));
+        }
     }
 }
 
@@ -962,6 +964,187 @@ fn a_call_removed_from_the_file_right_after_mending_stays_removed() {
 }
 
 #[test]
+fn forgetting_again_does_not_bring_back_what_the_first_time_hid() {
+    let (mut a, mut b) = (dev(1), dev(2));
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    meet(&mut a, &mut b, NOW);
+    b.keep(&morph(&[css(1), css("b")]), NOW + 5).unwrap();
+    a.forget(SITE, NOW + 10).unwrap();
+    a.keep(&morph(&[css("new")]), NOW + 20).unwrap();
+    meet(&mut a, &mut b, NOW);
+    assert_eq!(shown(&b), [css("new")]);
+    a.forget(SITE, NOW + 30).unwrap();
+    b.keep(&morph(&[css("new"), css("x")]), NOW + 40).unwrap();
+    meet(&mut a, &mut b, NOW);
+    for s in [&a, &b] {
+        assert_eq!(shown(s), [css("new"), css("x")]);
+    }
+}
+
+/// Only a device that's hacked dates an edit before what it's built on.
+#[test]
+fn mending_also_makes_again_what_was_built_on_a_wrong_date() {
+    let mut a = dev(1);
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    a.keep(&morph(&[css(1), css(2)]), NOW + 9 * DAY).unwrap();
+    let c = raw(&mut a, SITE, |d, l| d.insert(l, 2, css(3).to_string()).unwrap());
+    assert_eq!(a.take(vec![c], NOW + 9 * DAY).new, 1);
+    assert_eq!(a.mend(NOW + 10), [""; 0]);
+    let mut b = dev(2);
+    meet(&mut a, &mut b, NOW + 10);
+    assert_eq!((shown(&a), shown(&b)), (vec![css(1), css(2), css(3)], vec![css(1), css(2), css(3)]));
+}
+
+#[test]
+fn mending_makes_a_forget_again_too() {
+    let far = NOW + 9 * DAY;
+    for over in [false, true] {
+        let (mut a, mut b) = (dev(1), dev(2));
+        a.keep(&morph(&[css(1)]), NOW).unwrap();
+        meet(&mut a, &mut b, NOW);
+        b.keep(&morph(&[css(1), css("b")]), NOW + 1).unwrap();
+        a.forget(SITE, far).unwrap();
+        if over {
+            a.keep(&morph(&[css("new")]), far + 1).unwrap();
+        }
+        assert_eq!(a.mend(NOW + 10), [""; 0]);
+        meet(&mut a, &mut b, NOW + 10);
+        let want = if over { vec![css("new")] } else { vec![] };
+        assert_eq!((shown(&a), shown(&b)), (want.clone(), want));
+    }
+    // Made and forgotten under the wrong clock, on a morph the other has too.
+    let (mut a, mut b) = (dev(1), dev(2));
+    a.keep(&morph(&[css(1)]), far).unwrap();
+    a.forget(SITE, far + 1).unwrap();
+    b.keep(&morph(&[css("b")]), NOW).unwrap();
+    assert_eq!(a.mend(NOW + 10), [""; 0]);
+    meet(&mut a, &mut b, NOW + 10);
+    assert!(shown(&a).is_empty() && shown(&b).is_empty());
+}
+
+/// What one edit did, for the rules written out plainly below.
+struct Event {
+    at: (u64, usize),
+    /// Itself too.
+    knew: BTreeSet<usize>,
+    adds: Option<Value>,
+    takes_out: Vec<usize>,
+    forgets: bool,
+}
+
+/// What a device that knows these should show, in no order: every call that
+/// was put in and not taken out, and that no forget hides. One hides a call
+/// from before it unless an edit after it, by someone who hadn't heard of it,
+/// knew that call.
+fn by_the_rules(all: &[Event], known: &BTreeSet<usize>) -> Vec<usize> {
+    let hides = |f: usize, call: usize| {
+        let saved = |c: &usize| all[*c].at > all[f].at && !all[*c].knew.contains(&f) && all[*c].knew.contains(&call);
+        all[f].forgets && all[f].at > all[call].at && !known.iter().any(saved)
+    };
+    let shows = |call: &usize| {
+        all[*call].adds.is_some() && !known.iter().any(|e| all[*e].takes_out.contains(call) || hides(*e, *call))
+    };
+    known.iter().copied().filter(shows).collect()
+}
+
+/// Every edit on three devices, one with a clock that's wrong now and then,
+/// gives what the rules say, on each of them, at every step.
+#[test]
+fn what_shows_is_what_the_rules_say() {
+    let one = |seed: u64| {
+        let mut r = Rng(seed * 0x9e37_79b9);
+        let mut s = [dev(1), dev(2), dev(3)];
+        let mut all: Vec<Event> = vec![];
+        let mut known = [const { BTreeSet::new() }; 3];
+        // What the first device made since its clock went wrong.
+        let mut wrong: Option<Vec<usize>> = None;
+        let (mut hid, mut mended) = (0, 0);
+        for n in 0..90u64 {
+            let d = r.below(3);
+            let real = NOW + n * 1000 + 1;
+            let now = if d == 0 && wrong.is_some() { real + 9 * DAY } else { real };
+            let shows = by_the_rules(&all, &known[d]);
+            let calls = shown(&s[d]);
+            let mut event = Event { at: (0, d), knew: known[d].clone(), adds: None, takes_out: vec![], forgets: false };
+            match r.below(12) {
+                0..4 if shows.len() < 9 => {
+                    let mut c = calls;
+                    c.insert(r.below(c.len() + 1), css(n));
+                    s[d].keep(&morph(&c), now).unwrap();
+                    event.adds = Some(css(n));
+                    // Started over: the old ones are taken out for good.
+                    if shows.is_empty() {
+                        event.takes_out = known[d].iter().copied().filter(|e| all[*e].adds.is_some()).collect();
+                    }
+                }
+                4 | 5 if shows.len() > 1 => {
+                    let out = shows[r.below(shows.len())];
+                    let c: Vec<_> = calls.into_iter().filter(|c| Some(c) != all[out].adds.as_ref()).collect();
+                    s[d].keep(&morph(&c), now).unwrap();
+                    event.takes_out = vec![out];
+                }
+                6 if !known[d].is_empty() => {
+                    s[d].forget(SITE, now).unwrap();
+                    event.forgets = true;
+                }
+                7 if d == 0 => {
+                    let Some(made) = wrong.take() else {
+                        wrong = Some(vec![]);
+                        continue;
+                    };
+                    let before = shown(&s[0]);
+                    assert_eq!(s[0].mend(real), [""; 0]);
+                    assert_eq!(shown(&s[0]).len(), before.len(), "seed {seed}, {n}");
+                    for (i, e) in made.iter().enumerate() {
+                        all[*e].at.0 = s[0].last + 1 + i as u64 - made.len() as u64;
+                        mended += 1;
+                    }
+                    continue;
+                }
+                _ => {
+                    let to = (d + 1 + r.below(2)) % 3;
+                    let have = s[to].have();
+                    let sent = s[d].missing(&have);
+                    let to_now = if to == 0 && wrong.is_some() { real + 9 * DAY } else { real };
+                    let got = s[to].take(sent, to_now);
+                    assert!(got.refused.is_empty() && got.two_faced.is_empty(), "{got:?}");
+                    let ahead = wrong.iter().flatten().copied().collect();
+                    let new: Vec<_> = if to == 0 { known[d].iter().copied().collect() } else { known[d].difference(&ahead).copied().collect() };
+                    known[to].extend(new);
+                    let shows = by_the_rules(&all, &known[to]);
+                    let mut want: Vec<_> = shows.iter().map(|e| all[*e].adds.clone().unwrap().to_string()).collect();
+                    let mut got: Vec<_> = shown(&s[to]).iter().map(Value::to_string).collect();
+                    want.sort();
+                    got.sort();
+                    assert_eq!(got, want, "seed {seed}, step {n}, {d} to {to}");
+                    let out: BTreeSet<_> = known[to].iter().flat_map(|e| &all[*e].takes_out).collect();
+                    hid += known[to].iter().filter(|e| all[**e].adds.is_some() && !out.contains(e)).count() - shows.len();
+                    continue;
+                }
+            }
+            if event.adds.is_none() && event.takes_out.is_empty() && !event.forgets {
+                continue;
+            }
+            event.at.0 = s[d].last;
+            event.knew.insert(all.len());
+            known[d].insert(all.len());
+            if d == 0 && let Some(made) = &mut wrong {
+                made.push(all.len());
+            }
+            all.push(event);
+        }
+        (hid, mended)
+    };
+    let seeds = 1..=150;
+    let done: Vec<_> = std::thread::scope(|s| {
+        let each: Vec<_> = seeds.map(|seed| s.spawn(move || one(seed))).collect();
+        each.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let (hid, mended) = done.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    assert!(hid > 1000 && mended > 300, "hid {hid}, mended {mended}: too few to mean much");
+}
+
+#[test]
 fn mending_keeps_the_setting_that_showed() {
     let mut a = dev(1);
     a.set("theme", &Value::Null, NOW).unwrap();
@@ -1015,7 +1198,7 @@ fn a_second_file_for_a_site_is_left_alone_and_named() {
 fn a_change_that_sets_one_place_many_times_is_refused() {
     let mut a = dev(1);
     a.keep(&morph(&[css(1)]), NOW).unwrap();
-    let c = raw(&mut a, SITE, |d, _| (0..4000).for_each(|i| d.put(ROOT, "gone", i as i64 + 1).unwrap()));
+    let c = raw(&mut a, SITE, |d, _| (0..4000).for_each(|i| d.put(&blank().calls, 0, i as i64).unwrap()));
     // As if none of them knew of the one before.
     let mut e = Raw::from_bytes(c.bytes).unwrap().decode();
     e.operations.iter_mut().for_each(|o| o.pred = vec![].into());
@@ -1023,7 +1206,7 @@ fn a_change_that_sets_one_place_many_times_is_refused() {
     let c = Change { item: c.item, bytes: Raw::from(e).raw_bytes().to_vec() };
     let report = a.take(vec![c], NOW);
     assert_eq!((report.new, report.refused.len()), (0, 1), "{report:?}");
-    a.forget(SITE, NOW + 5).unwrap();
+    a.keep(&morph(&[css(2)]), NOW + 5).unwrap();
 }
 
 /// Files saved, taken away and written at any moment, on three devices.
