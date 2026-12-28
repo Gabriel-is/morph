@@ -841,11 +841,11 @@ import XCTest
         XCTAssertEqual(n, 2)
     }
 
-    /// Two steps of a checkout with the same address, and a tab that wakes up on
-    /// the second. Whatever happens before the yes, it's for what was asked last.
+    /// Two steps of a checkout with the same address. Whatever happens before the
+    /// yes, it's for what was asked last.
     func testAYesIsForOneForm() async throws {
-        enum Way { case forwardAgain, backAfterYes, pageEnds }
-        for way in [Way.forwardAgain, .backAfterYes, .pageEnds] {
+        enum Way { case forwardAgain, backAfterYes, pageEnds, pageEndsAfterYes }
+        for way in [Way.forwardAgain, .backAfterYes, .pageEnds, .pageEndsAfterYes] {
             try await tell("__clear")
             let e = engine()
             let t = tabs(e)
@@ -853,8 +853,13 @@ import XCTest
             let p = t.current
             func sent() async throws -> [String] { try await arrived().filter { $0.method == "POST" }.map { $0.body } }
             func question() async throws {
-                try await until("the question") { p.trouble == .sentForm(site) }
+                try await until("the question, \(way)") { p.trouble == .sentForm(site) }
                 try await Task.sleep(for: .milliseconds(300))
+            }
+            func end() throws {
+                let pid = try XCTUnwrap(p.web!.value(forKey: "_webProcessIdentifier") as? pid_t)
+                XCTAssertGreaterThan(pid, 1)
+                XCTAssertEqual(kill(pid, SIGKILL), 0)
             }
             try await opened(p, "/step")
             for n in ["n=1", "n=2"] {
@@ -862,47 +867,72 @@ import XCTest
                 try await until(n) { p.title == n && !p.loading }
             }
             try await Task.sleep(for: .seconds(1))
-            var last: String? = "n=1"
-            if way == .pageEnds {
-                await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+            var before = ["n=1", "n=2"], last = "n=1"
+            if way != .pageEnds { t.open() }
+            await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+            if way != .pageEnds { t.show(p); try await question() }
+            switch way {
+            case .pageEnds:
                 p.back()
-                // WebKit may still have the first page whole; then there's nothing to ask.
-                try await until("an answer") { p.trouble != nil || p.title == "n=1" }
-                guard p.trouble != nil else { continue }
                 try await question()
-                let pid = try XCTUnwrap(p.web!.value(forKey: "_webProcessIdentifier") as? pid_t)
-                XCTAssertGreaterThan(pid, 1)
-                XCTAssertEqual(kill(pid, SIGKILL), 0)
+                try end()
                 try await Task.sleep(for: .seconds(1))
+            case .forwardAgain:
+                p.back()
                 try await question()
-            } else {
-                t.open()
-                await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
-                t.show(p)
+                p.web!.goForward() // a swipe
+                last = "n=2"
+            case .backAfterYes:
+                p.reload()
+                p.back()
+            case .pageEndsAfterYes:
+                p.back()
                 try await question()
-                if way == .forwardAgain {
-                    p.back()
-                    try await question()
-                    p.web!.goForward() // a swipe
-                    try await question()
-                    last = "n=2"
-                } else {
-                    p.reload() // yes, and at once:
-                    p.back()
-                    try await question()
-                    last = nil // whichever it got to
-                }
+                try await tell("__hang")
+                p.reload()
+                try await until("it to go out") { try await sent().count == 3 }
+                try end()
+                try await until("the question") { p.trouble == .sentForm(site) }
+                try await tell("__hang")
+                before.append("n=1")
             }
+            try await question()
             var log = try await sent()
-            XCTAssertEqual(log, ["n=1", "n=2"], "\(way)")
+            XCTAssertEqual(log, before, "\(way)")
             p.reload()
-            try await until("it to go out, \(way)") { try await sent().count > 2 }
+            try await until("it to go out, \(way)") { try await sent().count > before.count }
             try await until("the page, \(way)") { p.trouble == nil && !p.loading && p.web?.url != nil }
             try await Task.sleep(for: .milliseconds(300))
             log = try await sent()
-            XCTAssertEqual(log, ["n=1", "n=2", last ?? log[2]], "\(way)")
-            XCTAssertEqual(p.title, log[2], "\(way)")
+            XCTAssertEqual(log, before + [last], "\(way)")
+            XCTAssertEqual(p.title, last, "\(way)")
         }
+    }
+
+    /// The page under the question ended, so it has to be loaded again.
+    func testNoAfterThePageEndedIsThePageThatWasThere() async throws {
+        let e = engine()
+        let p = page(e)
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].action = '/cart'; document.forms[0].submit()")
+        try await until("the cart") { p.title == "/cart" && !p.loading }
+        // By another site, so that the cart isn't kept whole.
+        try await opened(p, "/page?t=C", host: "other.morph.test")
+        try await Task.sleep(for: .seconds(1))
+        await e.store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+        p.back()
+        try await until("an answer") { p.trouble != nil || p.title == "/cart" }
+        guard p.trouble == .sentForm(site) else { throw XCTSkip("WebKit had a copy") }
+        let pid = try XCTUnwrap(p.web!.value(forKey: "_webProcessIdentifier") as? pid_t)
+        XCTAssertGreaterThan(pid, 1)
+        XCTAssertEqual(kill(pid, SIGKILL), 0)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(p.trouble, .sentForm(site))
+        XCTAssertTrue(p.hasBack)
+        p.back() // no
+        try await until("C") { p.title == "C" && p.trouble == nil && !p.loading && p.url?.query() == "t=C" }
+        let sent = try await arrived().filter { $0.method == "POST" }.count
+        XCTAssertEqual(sent, 1)
     }
 
     /// Banks and shops do this to pay.
