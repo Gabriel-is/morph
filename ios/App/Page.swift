@@ -462,8 +462,12 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard ["http", "https", "about", "blob", "data"].contains(a.request.url?.scheme?.lowercased() ?? "") else { return .cancel }
         let u = a.request.url, main = a.targetFrame?.isMainFrame
-        // Loading what came from a form could order a second time.
-        if a.navigationType == .formResubmitted, resend != .sent {
+        // Loading what came from a form could order a second time. Up to iOS 26,
+        // a tab that wakes up doesn't call that sending it again. Only looking
+        // for a copy sends nothing.
+        let sending = a.request.httpMethod?.uppercased() == "POST"
+        let again = a.navigationType == .formResubmitted || (sending && a.navigationType != .formSubmitted && a.request.cachePolicy != .returnCacheDataDontLoad)
+        if again, resend != .sent {
             guard resend == .yes(u) else {
                 if main != false {
                     (questioned, form) = (step?.to == u ? step?.item : nil, u)
@@ -477,7 +481,6 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         // Going back, the list is already at the page it would go to.
         if a.navigationType == .backForward { step = (w.backForwardList.currentItem, u) }
         // Moving within the page isn't leaving it.
-        let sending = a.request.httpMethod?.uppercased() == "POST"
         if sending || u?.fragment() == nil || Self.whole(u) != Self.whole(shown) { leaving = Leaving(sending: sending) }
         return .allow
     }
