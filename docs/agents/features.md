@@ -24,12 +24,12 @@ Shell files are in `crates/shell/src`, bridge files in `crates/bridge/src`, bund
 | Hiding empty ad boxes and leftover ads | shell `hide.rs`, `hide.js` | 41, 45 | `adblock.md` |
 | Links to other apps (mail, Zoom) | shell `applinks.rs` | 38 | |
 | Page remixes (lenses) | `crates/lens`, shell `lenses.rs`, `marks.rs`, bridge `lens.rs` | 26, 28, 29 | `lenses.md` |
-| Themes (sweater mode) | `crates/lens/src/sweater` | 37 | `themes.md` |
+| Themes (sweater mode) | `crates/lens/src/sweater` | 37, 43-theme-readable | `themes.md` |
 | Asking before a program takes control | shell `approval.rs` | 15 | `security.md` |
 | Private socket, discovery file, loopback | shell `cdp_socket.rs`, `runtime.rs`, `loopback.rs` | 09, 12, 14 | `security.md` |
 | Finding a running Morph | bridge `instances.rs` | 13 | `security.md` |
 | Agent tools: snapshot, click, type, screenshot | bridge `tools.rs`, `snapshot.rs`, `actions.rs`, `diff.rs`, `hidden.rs`, `screenshot.rs` | 02-05, 07, 16-18, 27 | `security.md` |
-| New-tab page | bundle `newtab.rs`, `newtab.html` | 43 | |
+| New-tab page | bundle `newtab.rs`, `newtab.html` | 43-new-tab-page | |
 | Built-in pages say Morph | bundle `names.rs`, `pak.rs` | 42 | |
 | What macOS is told, permission reasons | bundle `app.rs` | 32-app-launch | `daily-driver.md` |
 | Hidden windows in tests | shell `platform/mac.rs`, `tests/lib/harness.js` | 46 | |

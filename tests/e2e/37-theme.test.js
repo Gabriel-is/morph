@@ -34,6 +34,7 @@ async function open(t, opts) {
   t.after(() => pw.close());
   const page = pw.contexts()[0].pages()[0];
   await page.waitForLoadState('load');
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // put on at once, not knitted
   return { morph, mcp, pw, page };
 }
 async function serve(t, pages) {
@@ -75,7 +76,7 @@ test('put on by name, taken off without a trace, kept, and undone with "Show ori
   assert.match((await mcp.tool('apply_theme', { theme: 'sweater' })).digest, /now wears the sweater theme/);
   await until(async () => await dressed(page) > 10, 'dressed');
   assert.match((await mcp.tool('apply_theme', { theme: 'sweater' })).digest, /already wears/);
-  assert.match(await page.evaluate(() => getComputedStyle(document.body).backgroundImage), /url|gradient/, 'wool');
+  assert.match(await page.evaluate(() => [document.documentElement, document.body].map((e) => getComputedStyle(e).backgroundImage).join()), /url|gradient/, 'wool');
   assert.deepEqual(await looks(page, 'input[name=pw]'), password, 'the password field is untouched');
   assert.deepEqual(await frameLooks(page), frame, 'so is the frame');
   await page.focus('input[name=pw]');
@@ -158,6 +159,21 @@ test('a kept file can only name a theme Morph has', async (t) => {
     assert.doesNotMatch(await page.evaluate(() => getComputedStyle(document.querySelector('h1')).backgroundImage), /evil/);
     await morph.close();
   }
+});
+
+test('a page that opens with it on is cut into pieces too', async (t) => {
+  const s = await serve(t, { '/': `<!doctype html><title>Page</title><style>body { margin: 0; background: rgb(255, 255, 255) } main { display: grid; grid-template-columns: 220px 1fr; gap: 50px; padding: 40px }</style><main><nav>${'<p>A line</p>'.repeat(12)}</nav><article>${`<p>${'Words to read here. '.repeat(60)}</p>`.repeat(4)}</article></main><img src="/late1500" alt="">`, '/late1500': 'no picture' });
+  const profileDir = newProfile(t);
+  write(profileDir, s.site, [{ theme: 'sweater' }]);
+  const { page } = await open(t, { url: s.url('/'), profileDir, extraArgs: ['--themes'] });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload({ waitUntil: 'commit' });
+  const sewn = () => page.evaluate(() => /url/.test(getComputedStyle(document.documentElement).backgroundImage) && ['nav', 'article'].every((q) => /url/.test(getComputedStyle(document.querySelector(q)).borderImageSource)));
+  await until(sewn, 'sewn');
+  assert.notEqual(await page.evaluate(() => document.readyState), 'complete', 'without waiting for the pictures');
+  await page.waitForLoadState('load');
+  await new Promise((r) => setTimeout(r, 700)); // read again by now
+  assert.ok(await sewn(), 'and once they are in');
 });
 
 test("it follows the page, and makes a site's fades again from their colours", async (t) => {
