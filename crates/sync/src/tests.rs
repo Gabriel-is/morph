@@ -1250,17 +1250,40 @@ fn a_second_file_for_a_site_is_left_alone_and_named() {
 /// The next edit there would have to name them all, and be too large to send.
 #[test]
 fn a_change_that_sets_one_place_many_times_is_refused() {
+    // `raw` dates its change NOW + 1, so this device's next one is NOW + 2.
+    let next = format!("{GONE} {}", NOW + 2);
+    let puts: [&dyn Fn(&mut AutoCommit, i64); 2] = [&|d, i| d.put(&blank().calls, 0, i).unwrap(), &|d, i| d.put(ROOT, next.as_str(), i).unwrap()];
+    for put in puts {
+        let mut a = dev(1);
+        a.keep(&morph(&[css(1)]), NOW).unwrap();
+        let c = raw(&mut a, SITE, |d, _| (1..=4096).for_each(|i| put(d, i)));
+        // As if none of them knew of the one before.
+        let mut e = Raw::from_bytes(c.bytes).unwrap().decode();
+        e.operations.iter_mut().for_each(|o| o.pred = vec![].into());
+        e.hash = None;
+        let c = Change { item: c.item, bytes: Raw::from(e).raw_bytes().to_vec() };
+        let report = a.take(vec![c], NOW);
+        assert_eq!((report.new, report.refused.len()), (0, 1), "{report:?}");
+        a.keep(&morph(&[css(2)]), NOW + 2).unwrap();
+        a.forget(SITE, NOW + 2).unwrap();
+        assert!(shown(&a).is_empty());
+    }
+}
+
+/// It would be read as a file, and on Windows even from another computer.
+#[test]
+fn a_morph_for_something_that_is_not_a_site_never_reaches_the_files() {
+    let p = Folder::new("p");
     let mut a = dev(1);
-    a.keep(&morph(&[css(1)]), NOW).unwrap();
-    let c = raw(&mut a, SITE, |d, _| (0..4000).for_each(|i| d.put(&blank().calls, 0, i as i64).unwrap()));
-    // As if none of them knew of the one before.
-    let mut e = Raw::from_bytes(c.bytes).unwrap().decode();
-    e.operations.iter_mut().for_each(|o| o.pred = vec![].into());
-    e.hash = None;
-    let c = Change { item: c.item, bytes: Raw::from(e).raw_bytes().to_vec() };
-    let report = a.take(vec![c], NOW);
-    assert_eq!((report.new, report.refused.len()), (0, 1), "{report:?}");
-    a.keep(&morph(&[css(2)]), NOW + 5).unwrap();
+    let outside = p.0.join("outside");
+    let start = blank().start.raw_bytes().to_vec();
+    for name in [outside.to_str().unwrap(), "../outside", "\\\\host\\share\\x", "a/b"] {
+        let c = Change { item: Item::morph(name), bytes: start.clone() };
+        assert_eq!(a.take(vec![c], NOW).new, 1, "still passed on");
+    }
+    assert_eq!(a.morphs().count(), 0);
+    assert_eq!(a.write(&p.0).unwrap(), files::Wrote::default());
+    assert_eq!(a.missing(&Have::new()).len(), 4);
 }
 
 /// Files saved, taken away and written at any moment, on three devices.

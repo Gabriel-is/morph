@@ -138,7 +138,7 @@ fn unescape(css: &str) -> String {
     out
 }
 
-fn is_site(s: &str) -> bool {
+pub fn is_site(s: &str) -> bool {
     !s.is_empty() && s.len() <= 260 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-:[]_".contains(&b))
 }
 
