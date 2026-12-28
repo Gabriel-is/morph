@@ -4,9 +4,12 @@ A browser you and your AI agents share. It runs Chromium, blocks ads and tracker
 launch, and lets you change how any site looks and keep it that way.
 
 ![A made-up page before and after Morph's knitted theme](docs/img/knitted.jpg)
+*A made-up page as it was, and knitted. The knitted look is an experiment, off unless you start Morph with `--themes`.*
 
 **Status: early.** It works on a Mac and changes every day. There are no downloads yet, so you build it
-yourself. Expect rough edges, and don't make it your only browser.
+yourself. Expect rough edges, and don't make it your only browser. **Right now (December 2026) its Chromium
+is missing Chrome's latest security fixes,** so don't use it for sites that matter to you
+([details](docs/design/security.md#behind-chromes-fixes)).
 
 ## What it does
 

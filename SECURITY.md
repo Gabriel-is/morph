@@ -38,6 +38,7 @@ Any of these failing is a vulnerability:
   [tracking matrix](docs/tracking-matrix.md).
 - Anything with `--no-sandbox` or `--insecure-mock-keychain`. They're for debugging and tests.
 
-A Morph you build yourself gets Chromium's security fixes only when you update and rebuild.
+A Morph you build yourself gets Chromium's security fixes only when you update and rebuild. Those fixes also
+reach Morph later than Chrome: [where it stands now](docs/design/security.md#behind-chromes-fixes).
 
 The reasoning is in [docs/design/security.md](docs/design/security.md).
