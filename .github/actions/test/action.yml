@@ -17,7 +17,7 @@ runs:
         node-version: 22
     - run: cd tests && npm ci
       shell: bash
-    - run: ./scripts/test.sh
+    - run: ./scripts/fetch-filters.sh; ios/test.sh
       shell: bash
       env:
         MORPH_TEST_IOS: 1

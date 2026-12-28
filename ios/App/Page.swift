@@ -462,6 +462,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard ["http", "https", "about", "blob", "data"].contains(a.request.url?.scheme?.lowercased() ?? "") else { return .cancel }
         let u = a.request.url, main = a.targetFrame?.isMainFrame
+        print("measured:   type \(a.navigationType.rawValue) \(a.request.httpMethod ?? "-") \(u?.absoluteString ?? "-") cache \(a.request.cachePolicy.rawValue) body \(a.request.httpBody?.count ?? -1)")
         // Loading what came from a form could order a second time.
         if a.navigationType == .formResubmitted, resend != .sent {
             guard resend == .yes(u) else {
