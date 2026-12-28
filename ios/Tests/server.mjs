@@ -13,7 +13,7 @@ import { extname, join, normalize, sep } from 'node:path';
 const FIXTURES = join(import.meta.dirname, '../../tests/fixtures');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript' };
 let requests = [];
-let down = false;
+let down = false, hang = false;
 
 const dir = mkdtempSync(join(tmpdir(), 'morph-ios-'));
 const [k, c] = [join(dir, 'k.pem'), join(dir, 'c.pem')];
@@ -43,6 +43,7 @@ const site = https(tls, (req, res) => {
   if (u.pathname === '/cookie') return res.writeHead(200, { 'content-type': TYPES['.html'], 'set-cookie': 'strict=1; SameSite=Strict; Secure; Path=/' }).end('<!doctype html><title>Cookie</title>');
   // Answers once, and then never again.
   if (u.pathname === '/once') return requests.filter((r) => r.path === '/once').length > 1 ? undefined : html('<!doctype html><title>Once</title>');
+  if (hang && req.method === 'POST') return;
   // Steps of a checkout that all have the same address.
   if (u.pathname === '/step') return void req.on('end', () => html(`<!doctype html><title>${requests.findLast((r) => r.path === '/step' && r.method === req.method).body || 'start'}</title><form method="post" action="/step"><input name="n"></form>`));
   // Says it's coming, and takes its time.
@@ -65,7 +66,8 @@ site.listen(0, '127.0.0.1');
 
 const proxy = http((req, res) => {
   if (req.url === '/__log') return res.end(JSON.stringify(requests));
-  if (req.url === '/__clear') { requests = []; down = false; return res.end(); }
+  if (req.url === '/__clear') { requests = []; down = hang = false; return res.end(); }
+  if (req.url === '/__hang') { hang = !hang; return res.end(); } // forms get no answer
   if (req.url === '/__down') { down = true; return res.end(); }
   res.writeHead(404).end();
 });
