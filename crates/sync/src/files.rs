@@ -5,17 +5,37 @@
 use crate::{Item, Store, guarded};
 use anyhow::{Context, Result, bail};
 use morph_lens::Kept;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-fn on_disk(profile: &Path, expected: bool) -> Result<(BTreeMap<String, Kept>, Vec<String>)> {
+struct Disk {
+    kept: BTreeMap<String, Kept>,
+    /// Sites with a file by another name, such as a copy the person made. Which
+    /// of the two counts is theirs to say, so those are left alone.
+    unclear: BTreeSet<String>,
+    wrong: Vec<String>,
+}
+
+fn on_disk(profile: &Path, expected: bool) -> Result<Disk> {
     // A folder that can't be read must not look like one the person emptied.
     match std::fs::read_dir(profile.join("lenses")) {
         Err(e) if expected || e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("the morphs can't be read"),
         _ => {}
     }
-    let (kept, wrong) = Kept::load_all(profile);
-    Ok((kept.into_iter().map(|k| (k.site.clone(), k)).collect(), wrong))
+    let (all, wrong) = Kept::load_all(profile);
+    let mut disk = Disk { kept: BTreeMap::new(), unclear: BTreeSet::new(), wrong };
+    for k in all {
+        let named_right = Kept::read(&Kept::file(profile, &k.site)).is_ok_and(|f| f == k);
+        if !named_right || disk.kept.contains_key(&k.site) {
+            disk.unclear.insert(k.site.clone());
+        }
+        disk.kept.insert(k.site.clone(), k);
+    }
+    for site in &disk.unclear {
+        disk.kept.remove(site);
+        disk.wrong.push(format!("{site}: a second file, or one by another name, is for this site too"));
+    }
+    Ok(disk)
 }
 
 /// Not there, for certain.
@@ -33,7 +53,7 @@ pub struct Wrote {
 impl Store {
     /// Returns what couldn't be read or taken in. Those files are left alone.
     pub fn absorb(&mut self, profile: &Path, now: u64) -> Result<Vec<String>> {
-        let (disk, mut wrong) = on_disk(profile, !self.files.is_empty())?;
+        let Disk { kept: disk, unclear, mut wrong } = on_disk(profile, !self.files.is_empty())?;
         for (site, file) in &disk {
             if self.files.get(site) == Some(file) {
                 continue;
@@ -45,7 +65,9 @@ impl Store {
                 Err(e) => wrong.push(format!("{site}: {e:#}")),
             }
         }
-        let removed: Vec<_> = self.files.keys().filter(|s| !disk.contains_key(*s) && missing(profile, s)).cloned().collect();
+        let removed: Vec<_> = self.files.keys().filter(|s| !disk.contains_key(*s) && !unclear.contains(*s) && missing(profile, s)).cloned().collect();
+        // Dated now, since nothing says when. So it also hides what another
+        // device added and wasn't written here yet; that stays in `versions`.
         for site in removed {
             match self.forget(&site, now) {
                 Ok(()) => {
@@ -68,13 +90,13 @@ impl Store {
     pub fn write(&mut self, profile: &Path) -> Result<Wrote> {
         let read = |site: &str| std::fs::read(Kept::file(profile, site)).ok();
         let sites: Vec<_> = self.morphs().map(|s| (s.to_owned(), read(s))).collect();
-        let (disk, _) = on_disk(profile, !self.files.is_empty())?;
+        let Disk { kept: disk, unclear, .. } = on_disk(profile, !self.files.is_empty())?;
         let mut wrote = Wrote::default();
         for (site, bytes) in sites {
             let was = self.files.get(&site);
             // Edited since `absorb`, or unreadable: that's the person's. The
             // next `absorb` looks at it.
-            if disk.get(&site) != was || (was.is_none() && !missing(profile, &site)) || read(&site) != bytes {
+            if unclear.contains(&site) || disk.get(&site) != was || (was.is_none() && !missing(profile, &site)) || read(&site) != bytes {
                 continue;
             }
             match self.write_one(profile, &site) {

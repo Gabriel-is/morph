@@ -109,6 +109,78 @@ fn removing_a_call_later_than_a_forget_brings_the_morph_back() {
     }
 }
 
+#[test]
+fn a_later_edit_brings_back_a_call_someone_else_had_changed() {
+    let (mut a, mut b, mut c) = (dev(1), dev(2), dev(3));
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    meet(&mut a, &mut b, NOW);
+    meet(&mut a, &mut c, NOW);
+    a.keep(&morph(&[css("x")]), NOW + 10).unwrap();
+    b.forget(SITE, NOW + 20).unwrap();
+    // It knew the call, not the change to it.
+    c.keep(&morph(&[css(1), css(2)]), NOW + 30).unwrap();
+    meet(&mut a, &mut b, NOW);
+    assert!(shown(&a).is_empty());
+    meet(&mut a, &mut c, NOW);
+    meet(&mut a, &mut b, NOW);
+    for s in [&a, &b, &c] {
+        assert_eq!(shown(s), [css("x"), css(2)]);
+    }
+}
+
+/// Started over or not, a forget also covers what it didn't know of.
+#[test]
+fn an_edit_older_than_a_forget_stays_hidden_once_the_morph_is_started_over() {
+    for (edit, want) in [(10, vec![css("new")]), (25, vec![css("b"), css("new")])] {
+        let (mut a, mut b) = (dev(1), dev(2));
+        a.keep(&morph(&[css(1)]), NOW).unwrap();
+        meet(&mut a, &mut b, NOW);
+        b.keep(&morph(&[css(1), css("b")]), NOW + edit).unwrap();
+        a.forget(SITE, NOW + 20).unwrap();
+        let mut c = a.clone();
+        c.me = [3; 16];
+        meet(&mut c, &mut b.clone(), NOW);
+        assert_eq!(shown(&c).is_empty(), edit < 20);
+        a.keep(&morph(&[css("new")]), NOW + 30).unwrap();
+        meet(&mut a, &mut b, NOW);
+        for s in [&a, &b] {
+            let mut got = shown(s);
+            got.sort_by_key(|c| c.to_string());
+            assert_eq!(got, want, "{edit}");
+        }
+    }
+}
+
+/// Automerge keeps one of two values at a place as its own first choice.
+/// Choosing that one, when the other shows, is an edit like any other.
+#[test]
+fn going_back_to_the_version_that_lost_counts_as_an_edit() {
+    let json = |v: &str| if v.is_empty() { Value::Null } else { json!(v) };
+    for (x, y) in [("x", "y"), ("y", "x")] {
+        let (mut a, mut b) = (dev(1), dev(2));
+        a.keep(&morph(&[css(1)]), NOW).unwrap();
+        meet(&mut a, &mut b, NOW);
+        b.keep(&morph(&[css(x)]), NOW + 10).unwrap();
+        b.set("theme", &json(""), NOW + 10).unwrap();
+        a.keep(&morph(&[css(y)]), NOW + 20).unwrap();
+        a.set("theme", &json("sweater"), NOW + 20).unwrap();
+        meet(&mut a, &mut b, NOW);
+        assert_eq!((shown(&a), a.setting("theme").unwrap()), (vec![css(y)], Some(json("sweater"))));
+        let mut c = b.clone();
+        c.me = [3; 16];
+        c.keep(&morph(&[css("c")]), NOW + 35).unwrap();
+        c.set("theme", &json("sweater"), NOW + 35).unwrap();
+        b.forget(SITE, NOW + 30).unwrap();
+        a.keep(&morph(&[css(x)]), NOW + 40).unwrap();
+        a.set("theme", &json(""), NOW + 40).unwrap();
+        meet(&mut a, &mut b, NOW);
+        assert_eq!((shown(&a), shown(&b)), (vec![css(x)], vec![css(x)]), "later than the forget");
+        meet(&mut a, &mut c, NOW);
+        assert_eq!((shown(&a), shown(&c)), (vec![css(x)], vec![css(x)]), "later than another change");
+        assert_eq!((a.setting("theme").unwrap(), c.setting("theme").unwrap()), (Some(json("")), Some(json(""))));
+    }
+}
+
 /// A newer Morph, or a hacked one, sets what this one can't use.
 #[test]
 fn a_value_this_version_cannot_use_does_not_hide_one_it_can() {
@@ -273,21 +345,18 @@ fn whatever_happens_all_devices_agree_and_nothing_is_lost() {
         let sites: Vec<String> = (0..12).map(|i| format!("s{i}.test")).collect();
         let mut touched = BTreeSet::new();
         let mut added = vec![];
-        let mut fresh = BTreeMap::new();
+        let mut forgot = BTreeMap::new();
         let mut checked = 0;
         for n in 0..1200u64 {
             let (d, site) = (r.below(3), &sites[r.below(12)]);
             // Clocks disagree by up to an hour.
             let now = NOW + n * 1000 + d as u64 * 1_800_000;
             let mut c = s[d].morph(site).unwrap().map(|m| m.kept.calls).unwrap_or_default();
-            let started_over = c.is_empty() && s[d].docs.contains_key(&Item::morph(site));
+            let before = added.len();
             match r.below(10) {
                 0..4 if c.len() < 12 => {
                     let new = css(n);
-                    added.push((site.clone(), new.clone(), Some(n)));
-                    if started_over {
-                        fresh.insert(site.clone(), n);
-                    }
+                    added.push((site.clone(), new.clone(), Some(0)));
                     c.insert(r.below(c.len() + 1), new);
                 }
                 4..7 if c.len() > 1 => {
@@ -303,6 +372,8 @@ fn whatever_happens_all_devices_agree_and_nothing_is_lost() {
                 8 if r.below(8) == 0 && !c.is_empty() => {
                     touched.extend(c.iter().map(Value::to_string));
                     s[d].forget(site, now).unwrap();
+                    let last = forgot.entry(site.clone()).or_insert(0);
+                    *last = s[d].last.max(*last);
                     continue;
                 }
                 _ => {
@@ -323,6 +394,9 @@ fn whatever_happens_all_devices_agree_and_nothing_is_lost() {
             if !c.is_empty() {
                 s[d].keep(&Kept::new(site, &json!(c)).unwrap(), now).unwrap();
             }
+            for (_, _, at) in &mut added[before..] {
+                *at = at.map(|_| s[d].last);
+            }
         }
         let end = NOW + 9_000_000;
         let [a, b, c] = &mut s;
@@ -342,27 +416,30 @@ fn whatever_happens_all_devices_agree_and_nothing_is_lost() {
             .map(|x| {
                 let mut doc = s[0].docs[&Item::morph(x)].clone();
                 let when = History::of(&mut doc);
-                (x.clone(), rows(&doc, &when).unwrap())
+                (x.clone(), visible(&mut doc, &when).unwrap())
             })
             .collect();
-        // Forgotten if the last thing that happened to it anywhere was that.
-        for (i, site) in sites.iter().enumerate().filter(|(_, x)| !history[*x].is_empty()) {
-            let forgotten = history[site].last().unwrap().calls.is_empty();
-            let shown = s[0].morph(site).unwrap().is_some();
-            assert_eq!(shown, !forgotten && !now[site].is_empty(), "seed {seed}, s{i}");
+        // The last thing that happened to a morph anywhere counts: a forget
+        // hides all of it, an edit keeps all that whoever made it saw.
+        for site in sites.iter().filter(|x| !history[*x].is_empty()) {
+            let last = &history[site].last().unwrap().calls;
+            assert!(!last.is_empty() || now[site].is_empty(), "seed {seed}, {site}: forgotten last");
+            for call in last.iter().filter(|c| !touched.contains(&c.to_string())) {
+                assert!(now[site].contains(call), "seed {seed}, {site}: {call} was there at the last edit");
+            }
         }
         for (site, call, put_in) in added.iter().filter(|(_, c, _)| !touched.contains(&c.to_string())) {
             assert!(history[site].iter().any(|v| v.calls.contains(call)), "seed {seed}: {call} is in the history");
             // Of two changes to one call only the later one shows.
             let Some(at) = put_in else { continue };
-            // A morph started over after a forget leaves out what came before.
-            if fresh.get(site).is_some_and(|f| at < f) {
+            // From before a forget: the check above covers those.
+            if forgot.get(site).is_some_and(|f| at <= f) {
                 continue;
             }
             checked += 1;
-            assert!(now[site].iter().any(|r| r.call == *call), "seed {seed}: {call} is gone from {site}, and nobody removed it");
+            assert!(now[site].contains(call), "seed {seed}: {call} is gone from {site}, and nobody removed it");
         }
-        assert!(checked > 50, "{checked}");
+        assert!(checked > 30, "{checked}");
     };
     std::thread::scope(|s| {
         for seed in 1..=4 {
@@ -859,6 +936,96 @@ fn a_file_changed_right_after_mending_loses_nothing() {
     }
 }
 
+/// Taking a call out, or changing it, right after mending.
+#[test]
+fn a_call_removed_from_the_file_right_after_mending_stays_removed() {
+    for (file, want) in [("1", "b1"), ("13", "b13"), ("2", "b2"), ("12", "b12")] {
+        let c = |s: &str| s.chars().map(css).collect::<Vec<_>>();
+        let p = Folder::new(&format!("n{file}"));
+        let (mut a, mut b) = (dev(1), dev(2));
+        morph(&c("1")).save(&p.0).unwrap();
+        a.absorb(&p.0, NOW).unwrap();
+        meet(&mut a, &mut b, NOW);
+        morph(&c("12")).save(&p.0).unwrap();
+        a.absorb(&p.0, NOW + 9 * DAY).unwrap();
+        b.keep(&morph(&c("b1")), NOW + 1).unwrap();
+        let have = a.have();
+        a.take(b.missing(&have), NOW + 9 * DAY);
+        assert_eq!(a.mend(NOW + 10), [""; 0]);
+        assert_eq!(shown(&a), c("b12"));
+        morph(&c(file)).save(&p.0).unwrap();
+        a.absorb(&p.0, NOW + 20).unwrap();
+        a.write(&p.0).unwrap();
+        meet(&mut a, &mut b, NOW + 20);
+        assert_eq!((on_file(&p), shown(&b)), (c(want), c(want)), "{file}");
+    }
+}
+
+#[test]
+fn mending_keeps_the_setting_that_showed() {
+    let mut a = dev(1);
+    a.set("theme", &Value::Null, NOW).unwrap();
+    let mut b = a.clone();
+    b.me = [2; 16];
+    a.set("theme", &json!("sweater"), NOW + 9 * DAY).unwrap();
+    b.edit(Item::setting("theme"), NOW + 9 * DAY + 5, |e| Ok(e.doc.put(ROOT, "value", "\"velvet\"")?)).unwrap();
+    let have = a.have();
+    a.take(b.missing(&have), NOW + 9 * DAY);
+    assert_eq!(a.setting("theme").unwrap(), Some(json!("sweater")));
+    assert_eq!(a.mend(NOW + 10), [""; 0]);
+    assert_eq!(a.setting("theme").unwrap(), Some(json!("sweater")));
+}
+
+/// Such as a copy made in the Finder. Neither is touched, nor taken for the
+/// morph being gone.
+#[test]
+fn a_second_file_for_a_site_is_left_alone_and_named() {
+    let p = Folder::new("o");
+    let (mut a, mut b) = (dev(1), dev(2));
+    morph(&[css(1)]).save(&p.0).unwrap();
+    a.absorb(&p.0, NOW).unwrap();
+    meet(&mut a, &mut b, NOW);
+    let file = Kept::file(&p.0, SITE);
+    let copy = file.with_file_name("news.test copy.json");
+    std::fs::copy(&file, &copy).unwrap();
+    morph(&[css(1), css("mine")]).save(&p.0).unwrap();
+    b.keep(&morph(&[css("b"), css(1)]), NOW + 1).unwrap();
+    for gone in [false, true] {
+        if gone {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let before = std::fs::read(&file).ok();
+        let wrong = a.absorb(&p.0, NOW + 2).unwrap();
+        assert!(wrong.len() == 1 && wrong[0].contains(SITE), "{wrong:?}");
+        meet(&mut a, &mut b, NOW + 2);
+        assert_eq!(a.write(&p.0).unwrap(), files::Wrote::default());
+        assert_eq!(std::fs::read(&file).ok(), before);
+        assert_eq!(shown(&b), [css("b"), css(1)]);
+    }
+    // Once there's one, by its own name, it counts.
+    std::fs::rename(&copy, &file).unwrap();
+    morph(&[css(1), css("mine")]).save(&p.0).unwrap();
+    assert_eq!(a.absorb(&p.0, NOW + 3).unwrap(), [""; 0]);
+    a.write(&p.0).unwrap();
+    assert_eq!(on_file(&p), [css("b"), css(1), css("mine")]);
+}
+
+/// The next edit there would have to name them all, and be too large to send.
+#[test]
+fn a_change_that_sets_one_place_many_times_is_refused() {
+    let mut a = dev(1);
+    a.keep(&morph(&[css(1)]), NOW).unwrap();
+    let c = raw(&mut a, SITE, |d, _| (0..4000).for_each(|i| d.put(ROOT, "gone", i as i64 + 1).unwrap()));
+    // As if none of them knew of the one before.
+    let mut e = Raw::from_bytes(c.bytes).unwrap().decode();
+    e.operations.iter_mut().for_each(|o| o.pred = vec![].into());
+    e.hash = None;
+    let c = Change { item: c.item, bytes: Raw::from(e).raw_bytes().to_vec() };
+    let report = a.take(vec![c], NOW);
+    assert_eq!((report.new, report.refused.len()), (0, 1), "{report:?}");
+    a.forget(SITE, NOW + 5).unwrap();
+}
+
 /// Files saved, taken away and written at any moment, on three devices.
 #[test]
 fn whatever_happens_to_the_files_all_devices_agree_and_nothing_is_lost() {
@@ -868,12 +1035,19 @@ fn whatever_happens_to_the_files_all_devices_agree_and_nothing_is_lost() {
         let mut s = [dev(1), dev(2), dev(3)];
         let (mut added, mut removed) = (vec![], BTreeSet::new());
         let mut last_forget = 0;
+        // One taken out and one put in between two looks at the file is a call
+        // changed, and of two changes to one call only the later one shows.
+        let mut took_out = [None; 3];
         for n in 0..150u64 {
             let (d, now) = (r.below(3), NOW + n * 1000);
             match r.below(6) {
                 0 | 1 => {
                     let mut c = on_file(&p[d]);
-                    if c.len() > 2 && r.below(2) == 0 {
+                    let out = c.len() > 2 && r.below(2) == 0;
+                    if *took_out[d].get_or_insert(out) != out {
+                        continue;
+                    }
+                    if out {
                         removed.insert(c.remove(r.below(c.len())).to_string());
                     } else if c.len() < 9 {
                         c.insert(r.below(c.len() + 1), css(n));
@@ -890,7 +1064,10 @@ fn whatever_happens_to_the_files_all_devices_agree_and_nothing_is_lost() {
                     }
                 }
                 2 => _ = s[d].write(&p[d].0).unwrap(),
-                3 => assert!(s[d].absorb(&p[d].0, now).unwrap().is_empty()),
+                3 => {
+                    assert!(s[d].absorb(&p[d].0, now).unwrap().is_empty());
+                    took_out[d] = None;
+                }
                 _ => {
                     let to = (d + 1 + r.below(2)) % 3;
                     let have = s[to].have();
