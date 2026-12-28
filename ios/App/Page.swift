@@ -58,6 +58,8 @@ import WebKit
     /// The page in the Back list it's on its way to. WebKit may try a copy
     /// first, give up on that and start over, so this outlives a cancelled load.
     @ObservationIgnored private var step: (item: WKBackForwardListItem?, to: URL?)?
+    /// Where the Back list was when its page had to be brought back.
+    @ObservationIgnored private var broughtBack: WKBackForwardListItem?
     /// You said a form may be sent again: this one, until it's on its way.
     private enum Resend: Equatable { case no, yes(URL?), sent }
     @ObservationIgnored private var resend = Resend.no
@@ -116,6 +118,7 @@ import WebKit
             let w = engine.webView()
             attach(w)
             if let state { w.interactionState = state }
+            broughtBack = w.backForwardList.currentItem
             if w.backForwardList.currentItem?.url == u { waking = true; return }
         }
         asked = web?.load(URLRequest(url: u))
@@ -216,7 +219,7 @@ import WebKit
         w.uiDelegate = nil
         w.stopLoading()
         w.removeFromSuperview()
-        (web, shown, asked, opener) = (nil, nil, nil, nil)
+        (web, shown, asked, opener, broughtBack) = (nil, nil, nil, nil, nil)
         arrivals += 1 // what it still answers doesn't count
         (loading, progress, bar, trouble) = (false, 1, Shrink(), nil)
         (morph, peeking) = (Morphed(), false)
@@ -448,7 +451,8 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
         // Nothing is on screen now, and an empty page's address isn't this one's.
         if shown != nil { state = saved?.state; rememberMorph() }
         (morph, peeking) = (Morphed(), false)
-        shown = nil
+        // A yes was for the load that ended with it.
+        (shown, resend, broughtBack) = (nil, .no, w.backForwardList.currentItem)
         arrivals += 1
         let now = ContinuousClock.now
         if let stopped, now - stopped < .seconds(60) {
@@ -462,8 +466,17 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard ["http", "https", "about", "blob", "data"].contains(a.request.url?.scheme?.lowercased() ?? "") else { return .cancel }
         let u = a.request.url, main = a.targetFrame?.isMainFrame
-        // Loading what came from a form could order a second time.
-        if a.navigationType == .formResubmitted, resend != .sent {
+        let sending = a.request.httpMethod?.uppercased() == "POST"
+        // Going back, the list is already at the page it would go to. With nothing
+        // shown yet, iOS 26 doesn't say that it's going back.
+        let item = w.backForwardList.currentItem
+        if main == true, a.navigationType == .backForward || (shown == nil && item != nil && item !== broughtBack) { step = (item, u) }
+        // Loading what came from a form could order a second time. When a page
+        // is brought back, iOS 26 doesn't say that's what it is. Only then is
+        // nothing shown: a window that a form opens starts with an empty page.
+        // Just looking for a copy sends nothing.
+        let back = shown == nil && sending && a.navigationType != .formSubmitted && a.request.cachePolicy != .returnCacheDataDontLoad
+        if back || a.navigationType == .formResubmitted, resend != .sent {
             guard resend == .yes(u) else {
                 if main != false {
                     (questioned, form) = (step?.to == u ? step?.item : nil, u)
@@ -474,10 +487,7 @@ extension Page: WKNavigationDelegate, WKUIDelegate {
             if main != false { resend = .sent }
         }
         guard main == true else { return .allow }
-        // Going back, the list is already at the page it would go to.
-        if a.navigationType == .backForward { step = (w.backForwardList.currentItem, u) }
         // Moving within the page isn't leaving it.
-        let sending = a.request.httpMethod?.uppercased() == "POST"
         if sending || u?.fragment() == nil || Self.whole(u) != Self.whole(shown) { leaving = Leaving(sending: sending) }
         return .allow
     }
