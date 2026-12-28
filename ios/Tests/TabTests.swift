@@ -916,6 +916,25 @@ import XCTest
         }
     }
 
+    func testReloadTappedTwiceSendsNothing() async throws {
+        let p = page(engine())
+        func orders() async throws -> Int { try await arrived().filter { $0.method == "POST" }.count }
+        try await opened(p, "/form")
+        try await js(p, "document.forms[0].submit()")
+        try await until("the order") { p.title == "/order" && !p.loading }
+        p.reloadTapped()
+        try await until("the question") { p.trouble == .sentForm(site) }
+        p.reloadTapped()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(p.trouble, .sentForm(site))
+        var n = try await orders()
+        XCTAssertEqual(n, 1)
+        p.reload() // "Send again"
+        try await until("the order again") { p.title == "/order" && p.trouble == nil && !p.loading }
+        n = try await orders()
+        XCTAssertEqual(n, 2)
+    }
+
     /// The page under the question ended, so it has to be loaded again.
     func testNoAfterThePageEndedIsThePageThatWasThere() async throws {
         let e = engine()

@@ -140,6 +140,11 @@ import WebKit
         }
     }
 
+    /// The button in the bar. While Morph asks whether to send a form again, only
+    /// "Send again" is a yes: a second tap here may just be an impatient one.
+    func reloadTapped() { if !asking { reload() } }
+
+    /// Also "Try again" and "Send again".
     func reload() {
         stopped = nil
         if case .sentForm = trouble {
@@ -266,7 +271,7 @@ import WebKit
     }
 
     var hasBack: Bool { canGoBack || (trouble != nil && under != nil) || (asking && (shown != nil || ended != nil)) || hasOpener }
-    private var asking: Bool { if case .sentForm = trouble { true } else { false } }
+    var asking: Bool { if case .sentForm = trouble { true } else { false } }
     /// The bar has the address that failed, whatever the page under it does.
     private var failed: Bool { trouble != nil && !asking }
     private var under: URL? { shown?.scheme == "about" || shown == url ? nil : shown }
