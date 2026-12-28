@@ -10,7 +10,7 @@ fixes can go straight to a pull request. Security problems go through [SECURITY.
 ```
 
 This builds everything and runs all the tests, in about 10 minutes on a recent Mac. If you changed something
-the iPhone app uses, it tests that too, which needs Xcode with an iPhone 17 simulator and `brew install xcodegen`. Tests use pages served
+the iPhone app uses, it tests that too, which needs Xcode with an iPhone 17 simulator and `brew install xcodegen`. "Changed" means compared with `origin/main`; without one, it always tests it. Tests use pages served
 from your own machine, and never your browser profile or Keychain. Their windows are invisible and never
 take the focus; `MORPH_TEST_SHOW=1` shows them. One file at a time is quicker:
 
