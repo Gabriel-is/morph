@@ -89,5 +89,5 @@ Tools: `get_url`, `navigate`, `click(ref)`, `type(ref, text)`, `select_option(re
 
 ## Disk
 
-CEF lives in `./.cef` (~500 MB) and the build in `./target` (~2 GB). Both are gitignored and
+CEF lives in `./.cef` (~500 MB) and the build in `./target` (2 to 3 GB, more after many rebuilds). Both are gitignored and
 rebuildable. Delete them to reclaim space.

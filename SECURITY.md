@@ -23,8 +23,9 @@ Any of these failing is a vulnerability:
 - **A program or person without permission controlling Morph:** connecting without the token, impersonating
   Morph to an agent, another user of the same Mac getting in, or getting past the "wants to control Morph"
   question.
-- **A remix or theme:** running scripts, loading anything from the network, changing or reading password and
-  payment fields, relabelling a button, or being kept without the person's click.
+- **A remix or theme:** running scripts, loading anything from the network, reading what's in a
+  password or payment field, rewriting what a field or button says, or being kept without the person's click.
+  A built-in theme changing password or payment fields at all.
 - **Secrets:** passwords, card numbers or one-time codes showing up in snapshots, screenshots, logs or a
   program's arguments; or a kept profile that can be read without the Keychain.
 
@@ -34,6 +35,8 @@ Any of these failing is a vulnerability:
 - An agent you allowed doing something you didn't want. A page can still talk an agent into things; the fence
   lowers the odds and doesn't remove them. Give agents a profile of their own (`morph-mcp --launch`).
 - History and site storage being read from disk. Chromium never encrypts them; use FileVault.
+- A remix hiding or restyling something, even a password field, or covering part of a button. That's what
+  remixes do; you see a mark while one is on, and can turn it off.
 - Being recognised by your IP address or by a site you sign in to. See the
   [tracking matrix](docs/tracking-matrix.md).
 - Anything with `--no-sandbox` or `--insecure-mock-keychain`. They're for debugging and tests.

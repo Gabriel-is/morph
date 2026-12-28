@@ -14,7 +14,7 @@ is missing Chrome's latest security fixes,** so don't use it for sites that matt
 ## What it does
 
 - **Remix any site.** Hide, move, restyle or reword parts of a page, with an agent's help. A remix can't
-  run scripts, load anything or touch a password field, and only your click keeps one for next time.
+  run scripts, load anything from the network or read a password, and only your click keeps one for next time.
 - **Lets agents in, on your terms.** Agents drive real pages through an MCP server. Morph has no open
   debugging port. A program that wants in needs a token, and a window you can see asks you first.
 - **Treats pages as untrusted.** Text a page sends to an agent is fenced off and marked, and text hidden
@@ -35,7 +35,7 @@ is missing Chrome's latest security fixes,** so don't use it for sites that matt
 ## Build it
 
 You need a Mac with Xcode's command line tools, [Rust](https://rustup.rs), CMake, Ninja and Node 22 or
-newer, and about 5 GB of disk. The first build downloads Chromium (through
+newer, and 5 GB of free disk space. The first build downloads Chromium (through
 [CEF](https://bitbucket.org/chromiumembedded/cef) and [cef-rs](https://github.com/tauri-apps/cef-rs)).
 
 ```sh

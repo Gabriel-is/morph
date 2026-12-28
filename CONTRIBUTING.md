@@ -9,7 +9,8 @@ fixes can go straight to a pull request. Security problems go through [SECURITY.
 ./scripts/test.sh
 ```
 
-This builds everything and runs all the tests, in about 10 minutes on a recent Mac. Tests use pages served
+This builds everything and runs all the tests, in about 10 minutes on a recent Mac. If you changed something
+the iPhone app uses, it tests that too, which needs Xcode with an iPhone 17 simulator and `brew install xcodegen`. Tests use pages served
 from your own machine, and never your browser profile or Keychain. Their windows are invisible and never
 take the focus; `MORPH_TEST_SHOW=1` shows them. One file at a time is quicker:
 
@@ -38,3 +39,6 @@ GitHub's own Macs run the whole suite on a pull request from a fork. GitHub may 
 approve the first run. A maintainer's own branch is tested on a Mac of ours instead (`scripts/ci-mini.sh`),
 because GitHub's can take hours to become free. That script refuses commits that aren't on a branch of this
 repository, so **a fork's code never runs on our machines**, and there are no self-hosted runners.
+
+**For maintainers:** a pull request brings its own copy of the checks. Read any change to `.github/`,
+`scripts/` or `tests/` before trusting its green.

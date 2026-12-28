@@ -4,6 +4,8 @@ name: ci
 #   and the job passes only if that Mac reported success for the exact commit.
 # - A pull request from a fork is a stranger's code. It runs here, on GitHub's
 #   own Mac, and never on ours. There are no self-hosted runners.
+#   It brings its own copy of this file, scripts/ and tests/, so green means
+#   little until someone has read what it changes there.
 # After a merge, "e2e-macos" runs everything again on a clean GitHub Mac. Those
 # are often unavailable for hours, so nothing waits for them.
 on:
