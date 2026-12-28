@@ -13,7 +13,7 @@ One page, for the maintainer and the AI agents that write most of Morph. "Gabe" 
 8. **Record.** What changed, what was measured and what's still open go in the design doc.
 
 ## Tests that earned their keep
-- **Real browser, real process:** e2e via the official MCP client and `playwright-core` against the bundled app, on the Mini and in CI.
+- **Real browser, real process:** e2e via the official MCP client and `playwright-core` against the bundled app, on a maintainer's Mac and in CI.
 - **The bug's own scenario:** e.g. "the controller is SIGKILLed, so Morph must exit" (this found that `eprintln!` panics on a broken pipe and left an orphan holding 3.7 GB).
 - **Hostile clients:** a no-token client, a wrong token, slow-drip bytes, a squatter socket, the second user.
 - **Measure, then claim.** Benchmarks (tokens, load time, memory) live in Lab until the method holds up to a red team: n ≥ 5, interleaved runs, a fair control.

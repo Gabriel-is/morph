@@ -17,7 +17,7 @@ for _ in $(seq 50); do [ -s build/port ] && break; sleep 0.1; done
 phone="$(xcrun simctl create "Morph tests $$" "${1:-iPhone 17}")"
 # xcodebuild hands TEST_RUNNER_ variables to the tests, without the prefix.
 if TEST_RUNNER_MORPH_PORT="$(cat build/port)" xcodebuild test -project Morph.xcodeproj -scheme Morph \
-  -destination "platform=iOS Simulator,id=$phone" -derivedDataPath build -parallel-testing-enabled NO -only-testing:MorphTests/FormCheck >build/test.log 2>&1; then ok=1; else ok=0; fi
+  -destination "platform=iOS Simulator,id=$phone" -derivedDataPath build -parallel-testing-enabled NO -only-testing:MorphTests/FormCheck -only-testing:MorphTests/TabTests >build/test.log 2>&1; then ok=1; else ok=0; fi
 grep -v ProcessSuspension build/test.log | grep -E "^Test Case.*(passed|failed)|error:|measured:|\*\* TEST" || true
 [ $ok = 1 ] || { tail -30 build/test.log; exit 1; }
 # Passing without running anything would mean nothing.
