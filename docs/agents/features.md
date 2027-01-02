@@ -36,3 +36,4 @@ Shell files are in `crates/shell/src`, bridge files in `crates/bridge/src`, bund
 | iPhone app | `ios/App`, `crates/phone`, bundle `ios.rs` | `ios/Tests` | `iphone.md` |
 | Risky parts of Chromium switched off | shell `app.rs` (`RISKY_FEATURES`) | 47 | `security.md` |
 | Sync: merging changes made apart (nothing uses it yet) | `crates/sync` | in the crate | `sync.md` |
+| Windows (designed, nothing built) | shell `platform/other.rs`, bundle `main.rs` (its Windows arm) | — | `windows.md` |
