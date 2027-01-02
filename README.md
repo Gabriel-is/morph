@@ -29,7 +29,7 @@ is missing Chrome's latest security fixes,** so don't use it for sites that matt
 |---|---|
 | Mac | Works. Built on Apple silicon; Intel is untested |
 | iPhone | In progress, on Apple's WebKit: tabs, blocking, remixes. No agents ([design](docs/design/iphone.md)) |
-| Windows | Planned |
+| Windows | Designed, not built; see [design](docs/design/windows.md) |
 | Linux | Later. Some of it compiles; nobody tests it |
 
 ## Build it
